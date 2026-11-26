@@ -224,11 +224,18 @@ window.TankMenu = (function(){
   var _viewStyle = null;
   /* Ghost try-on for paints: { id, part } or null. Never saved. */
   var _viewPaint = null;
-  var _scene = null, _camera = null, _renderer = null, _tankGroup = null;
+     var _scene = null, _camera = null, _renderer = null, _tankGroup = null, _ink = null;
+  /* Polished display floor: a planar reflection of the tank, plus the white
+     floor marks. Built once per viewer and torn down with it. */
+  var _floorGroup = null, _floorMat = null, _reflectRT = null, _reflectCam = null;
+  var _reflectTexMatrix = null, _reflectSize = new THREE.Vector2(1, 1);
+  var _floorMarks = [], _floorMarkMats = [], _floorHidden = [];
+  var _reflectTmp = new THREE.Vector3(), _reflectTmp2 = new THREE.Vector3();
   var _previewTank = null;   /* the real Tank the viewer is showing */
   var _viewerHost = null;
   var _dragRoot = null;
   var _bottomRO = null;
+  var _bottomH = 0;         /* px the bottom block covers; see the look target lift */
   var _tankReady = false;   /* tank geometry finished building (model loads async) */
   var _usingModel = false;  /* preview shows the real GLB instead of the box build */
   var _gunBox = null;       /* root-space box covering the gun */
@@ -258,6 +265,11 @@ window.TankMenu = (function(){
   var _placeMode = false;
   var _selectedSpray = null;
   var _sprayMarker = null;
+  /* Placement tools: roll (degrees) and size (multiplier), plus which tool's
+     number bubble is open. Dragging a tool sideways edits its value. */
+  var _sprayRot = 0;
+  var _placeTool = null;
+  var _toolDrag = null;
   var _raycaster = new THREE.Raycaster();
   var _mouse = new THREE.Vector2();
 
@@ -473,9 +485,23 @@ window.TankMenu = (function(){
      after they are in the DOM (drawTreeLinks), so a taller card can never
      leave a line pointing at empty space. */
   var TG = { LANE: 196, TIER: 214, CARD: 176, PADX: 16, PADY: 38 };
+  /* Horizontal mode transposes the graph: progression runs left→right (gy on
+     X) while the four paths still stack top→bottom (gx on Y). Lanes are
+     tighter than tiers because a card is 176 wide but only ~150 tall. */
+  var TGH = { HX: 236, HY: 170, CARD: 176, PADX: 22, PADY: 56 };
+  var RESEARCH_LAYOUT_KEY = 'tankparty_research_layout';
+  function researchHorizontal(){
+    try { return localStorage.getItem(RESEARCH_LAYOUT_KEY) === 'horizontal'; }
+    catch(e){ return false; }
+  }
+  function setResearchHorizontal(on){
+    try { localStorage.setItem(RESEARCH_LAYOUT_KEY, on ? 'horizontal' : 'vertical'); }
+    catch(e){}
+  }
 
   function treeGraphHtml(tankId){
     var T = Progression.TREE, maxX = 0, maxY = 0, cards = '';
+    var horiz = researchHorizontal();
     Object.keys(T).forEach(function(id){
       var n = T[id];
       if(n.gx == null) return;
@@ -483,18 +509,30 @@ window.TankMenu = (function(){
       var st = Progression.nodeState(tankId, id);
       var merge = (n.req && n.req.length > 1)
         ? '<span class="tr-merge">' + (n.orMode ? 'ANY PATH' : 'BOTH PATHS') + '</span>' : '';
-      cards += '<div class="tr-slot" style="left:' + (TG.PADX + n.gx * TG.LANE) + 'px;top:' + (TG.PADY + n.gy * TG.TIER) + 'px">' +
+      var left = horiz ? (TGH.PADX + n.gy * TGH.HX) : (TG.PADX + n.gx * TG.LANE);
+      var top  = horiz ? (TGH.PADY + n.gx * TGH.HY) : (TG.PADY + n.gy * TG.TIER);
+      cards += '<div class="tr-slot" style="left:' + left + 'px;top:' + top + 'px">' +
         merge + trNodeHtml(st) + '</div>';
     });
     var tags = '';
     Progression.COLS.forEach(function(col){
       var root = Object.keys(T).filter(function(id){ return T[id].col === col && T[id].gy === 0; })[0];
       if(!root) return;
-      tags += '<div class="tr-lane-tag" style="left:' + (TG.PADX + T[root].gx * TG.LANE) + 'px">' + Progression.COL_TITLES[col] + '</div>';
+      if(horiz){
+        tags += '<div class="tr-lane-tag horiz" style="left:' + (TGH.PADX - 10) +
+          'px;top:' + (TGH.PADY + T[root].gx * TGH.HY - 26) + 'px">' +
+          Progression.COL_TITLES[col] + '</div>';
+      }else{
+        tags += '<div class="tr-lane-tag" style="left:' + (TG.PADX + T[root].gx * TG.LANE) + 'px">' + Progression.COL_TITLES[col] + '</div>';
+      }
     });
-    var w = TG.PADX * 2 + maxX * TG.LANE + TG.CARD;
-    var h = TG.PADY + maxY * TG.TIER + TG.TIER;
-    return '<div class="tr-graph" style="width:' + w + 'px;height:' + h + 'px">' +
+    var w = horiz
+      ? TGH.PADX * 2 + maxY * TGH.HX + TGH.CARD
+      : TG.PADX * 2 + maxX * TG.LANE + TG.CARD;
+    var h = horiz
+      ? TGH.PADY + maxX * TGH.HY + TGH.HY
+      : TG.PADY + maxY * TG.TIER + TG.TIER;
+    return '<div class="tr-graph' + (horiz ? ' horiz' : '') + '" style="width:' + w + 'px;height:' + h + 'px">' +
       '<svg class="tr-links" width="' + w + '" height="' + h + '" aria-hidden="true"></svg>' +
       tags + cards + '</div>';
   }
@@ -503,12 +541,16 @@ window.TankMenu = (function(){
     var graph = scr.querySelector('.tr-graph');
     var svg = graph && graph.querySelector('.tr-links');
     if(!svg) return;
+    var horiz = graph.classList.contains('horiz');
     var T = Progression.TREE, out = '';
     var box = function(id){
       var el = graph.querySelector('.tp-node[data-node="' + id + '"]');
       var slot = el && el.parentNode;
       if(!el || !slot) return null;
       return { x: slot.offsetLeft + el.offsetLeft + el.offsetWidth / 2,
+               left: slot.offsetLeft + el.offsetLeft,
+               right: slot.offsetLeft + el.offsetLeft + el.offsetWidth,
+               cy: slot.offsetTop + el.offsetTop + el.offsetHeight / 2,
                top: slot.offsetTop + el.offsetTop,
                bottom: slot.offsetTop + el.offsetTop + el.offsetHeight };
     };
@@ -518,10 +560,17 @@ window.TankMenu = (function(){
         var a = box(r.id), b = box(id);
         if(!a || !b) return;
         var on = Progression.nodeBought(tankId, r.id) >= r.lvl;
-        var y1 = a.bottom + 2, y2 = b.top - 4, dy = Math.max(24, (y2 - y1) * 0.5);
-        out += '<path class="tr-link' + (on ? ' on' : '') + '" d="M' + a.x + ' ' + y1 +
-          ' C' + a.x + ' ' + (y1 + dy) + ' ' + b.x + ' ' + (y2 - dy) + ' ' + b.x + ' ' + y2 + '"/>';
-        out += '<circle class="tr-link-end' + (on ? ' on' : '') + '" cx="' + b.x + '" cy="' + y2 + '" r="4"/>';
+        if(horiz){
+          var x1 = a.right + 2, x2 = b.left - 4, dx = Math.max(24, (x2 - x1) * 0.5);
+          out += '<path class="tr-link' + (on ? ' on' : '') + '" d="M' + x1 + ' ' + a.cy +
+            ' C' + (x1 + dx) + ' ' + a.cy + ' ' + (x2 - dx) + ' ' + b.cy + ' ' + x2 + ' ' + b.cy + '"/>';
+          out += '<circle class="tr-link-end' + (on ? ' on' : '') + '" cx="' + x2 + '" cy="' + b.cy + '" r="4"/>';
+        }else{
+          var y1 = a.bottom + 2, y2 = b.top - 4, dy = Math.max(24, (y2 - y1) * 0.5);
+          out += '<path class="tr-link' + (on ? ' on' : '') + '" d="M' + a.x + ' ' + y1 +
+            ' C' + a.x + ' ' + (y1 + dy) + ' ' + b.x + ' ' + (y2 - dy) + ' ' + b.x + ' ' + y2 + '"/>';
+          out += '<circle class="tr-link-end' + (on ? ' on' : '') + '" cx="' + b.x + '" cy="' + y2 + '" r="4"/>';
+        }
       });
     });
     svg.innerHTML = out;
@@ -538,7 +587,8 @@ window.TankMenu = (function(){
     var def = TANKS[tankId];
     var prog = Progression.xpProgress(tankId);
     var rows = treeGraphHtml(tankId);
-    return '<div class="tm-research" id="tm-research">' +
+    var horiz = researchHorizontal();
+    return '<div class="tm-research' + (horiz ? ' horizontal' : '') + '" id="tm-research">' +
       '<div class="tr-ribbon" aria-hidden="true"></div><div class="tr-ribbon soft" aria-hidden="true"></div>' +
       '<div class="tr-head">' +
         '<button class="tr-back" id="tr-back">◀ BACK</button>' +
@@ -547,6 +597,13 @@ window.TankMenu = (function(){
           '<div class="tr-sub">' + (def ? def.name.toUpperCase() : '') + ' · PER-TANK PROGRESSION</div>' +
         '</div>' +
         '<div class="tr-meta">' +
+          '<button class="tr-layout-toggle" id="tr-layout-toggle" title="Switch the upgrade tree between the vertical chain and a left-to-right path">' +
+            '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+              '<path d="M4 5h6M4 12h6M4 19h6M14 5h6M14 12h6M14 19h6" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
+              '<path d="M10 5h4M10 12h4M10 19h4" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 3" stroke-linecap="round"/>' +
+            '</svg>' +
+            '<span>' + (horiz ? 'HORIZONTAL' : 'VERTICAL') + '</span>' +
+          '</button>' +
           '<div class="tr-chips">' +
             '<span class="tr-chip">TANK LEVEL<b>' + prog.level + '</b></span>' +
             '<span class="tr-chip" title="One per bought level — spends on tree nodes">TECH PTS<b>' + prog.tech + '</b></span>' +
@@ -591,6 +648,11 @@ window.TankMenu = (function(){
     setTimeout(reveal, 60);
     var back = document.getElementById('tr-back');
     if(back) back.onclick = closeResearch;
+    var toggle = document.getElementById('tr-layout-toggle');
+    if(toggle) toggle.onclick = function(){
+      setResearchHorizontal(!researchHorizontal());
+      openResearch(tankId);
+    };
     /* REFUND asks twice: the first tap arms it for 3 s, the second refunds. */
     var refund = document.getElementById('tr-refund');
     if(refund) refund.onclick = function(){
@@ -814,6 +876,7 @@ window.TankMenu = (function(){
     loadSprayTextures();
   }
 
+
   /* ============================================================
      STYLES — one texture mapped over the whole tank
      ============================================================ */
@@ -837,12 +900,12 @@ window.TankMenu = (function(){
 
     var html = '<div class="tm-styles-container">';
     html += '<div class="tm-sprays-section">';
-    html += '<div class="tm-sprays-section-title">🎨 Tank Styles</div>';
-    html += '<div class="tm-style-hint">One paint texture over the whole tank. A style lives on one tank at a time — the store sells ' + list.length + '. Click a paint you own to equip it; a paint you do not own can be tried on with <b>View</b>, which paints the tank in front of you and saves nothing.</div>';
+    html += '<div class="tm-sprays-section-title"><span class="tm-ico">🎨</span>Tank Styles' +
+            '<span class="tm-spray-budget">' + list.length + ' styles</span></div>';
     html += '<div class="tm-styles-grid">';
 
     var shown = 0;
-    list.forEach(function(key){
+    list.concat(TankStyles.FX_LIST || []).forEach(function(key){
       var def = defs[key];
       if(!def) return;
       var owned = TankStyles.ownsStyle(key);
@@ -866,6 +929,12 @@ window.TankMenu = (function(){
       }else{
         if(owned && !wornElsewhere){
           html += '<button class="tm-style-btn tm-style-equip" data-style="' + key + '">✨ Equip</button>';
+        }else if(!owned){
+          /* EQUIP IS ON EVERY CARD, owned or not. A card whose only button is
+             View reads as "there is no way to wear this at all"; the locked
+             button says where to get it (the note under the card) and clicking
+             it explains instead of silently doing nothing. */
+          html += '<button class="tm-style-btn tm-style-equip is-locked" data-style="' + key + '" data-locked="1">✨ Equip</button>';
         }
         /* VIEW is offered on everything you are not already wearing — the
            paints you do not own (the point of it) and the ones already on
@@ -881,15 +950,17 @@ window.TankMenu = (function(){
       }
       html += '</div></div>';
     });
-
-    if(!shown){
-      html += '<div class="tm-spray-placeholder">No styles yet.</div>';
-    }
     html += '</div></div></div>';
     body.innerHTML = html;
 
     body.querySelectorAll('.tm-style-equip').forEach(function(btn){
       btn.onclick = function(){
+        var id = btn.dataset.style;
+        if(btn.dataset.locked || !TankStyles.ownsStyle(id)){
+          var d = TankStyles.DEFS[id] || {};
+          if(window.Menu) Menu.toast('🛍️ Buy ' + (d.name || 'this style') + ' in the store — ' + (d.price || 1200) + ' gold');
+          return;
+        }
         var ok = TankStyles.equipStyle(tankId, btn.dataset.style);
         if(ok){
           _viewStyle = null;          /* equipping ends the try-on */
@@ -937,9 +1008,15 @@ window.TankMenu = (function(){
       btn.onclick = function(ev){
         ev.stopPropagation();
         var id = btn.dataset.style;
+        /* Keep the horizontal scroll position of the styles row across the
+           re-render, so clicking View does not jump back to the first card. */
+        var grid = body.querySelector('.tm-styles-grid');
+        var savedScroll = grid ? grid.scrollLeft : 0;
         _viewStyle = (_viewStyle === id) ? null : id;
         applyStyleToPreview();
         renderStylesTab(body);
+        var newGrid = body.querySelector('.tm-styles-grid');
+        if(newGrid) newGrid.scrollLeft = savedScroll;
         if(window.Menu){
           Menu.toast(_viewStyle ? ('👁 Trying on: ' + (defs[_viewStyle].name || _viewStyle) + ' — nothing equipped') : 'Preview off');
         }
@@ -1335,7 +1412,6 @@ window.TankMenu = (function(){
     html += '<div class="tm-sprays-section">';
     html += '<div class="tm-sprays-section-title"><span class="tm-ico">🏷️</span>Your sprays' +
             '<span class="tm-spray-budget">' + worn.length + ' / ' + budget + stampPips(worn.length, budget) + '</span></div>';
-    html += '<div class="tm-spray-hintbar">' + sprayHintText(worn, budget) + '</div>';
 
     if(!owned.length){
       html += '<div class="tm-spray-empty">' +
@@ -1442,6 +1518,7 @@ window.TankMenu = (function(){
     if(!worn.length || !_tankReady){
       bar.innerHTML = '';
       bar.classList.remove('active');
+      renderSprayTools();
       return;
     }
 
@@ -1472,6 +1549,7 @@ window.TankMenu = (function(){
     }
     bar.innerHTML = html;
     bar.classList.add('active');
+    renderSprayTools();
     var clear = document.getElementById('tm-spray-clear');
     if(clear) clear.onclick = function(){ clearSprayPlacement(); };
 
@@ -1486,15 +1564,136 @@ window.TankMenu = (function(){
     }
   }
 
+  /* ============================================================
+     PLACEMENT TOOLS — roll and size, on the left edge.
+
+     Two compact slabs. Clicking one opens its number; dragging it sideways
+     edits that number (right = more, left = less). The change is applied to
+     the hover ghost live and committed to the selected spray's saved stamp
+     when the pointer is released, so a drag never re-projects the tank per
+     pixel. White bold SVG, the same game-style slab as every other control.
+     ============================================================ */
+  var TOOL_ICONS = {
+    rotate: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/><path d="M20 4v6h-6" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+    scale: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  function currentStamp(){
+    if(!_selectedSpray) return null;
+    var p = readPlacement(_currentTank);
+    var list = (p && p.stamps) || [];
+    for(var i = 0; i < list.length; i++) if(list[i].spray === _selectedSpray) return list[i];
+    return null;
+  }
+
+  function toolValue(which){
+    return which === 'rotate' ? Math.round(_sprayRot) + '°' : Math.round(_spraySize * 100) + '%';
+  }
+
+  function renderSprayTools(){
+    var host = document.getElementById('menu-tank');
+    if(!host) return;
+    var rail = document.getElementById('tm-spray-tools');
+    if(!_placeMode || !_selectedSpray || !_tankReady){
+      if(rail) rail.remove();
+      return;
+    }
+    if(!rail){
+      rail = document.createElement('div');
+      rail.id = 'tm-spray-tools';
+      rail.className = 'tm-spray-tools';
+      host.appendChild(rail);
+    }
+    rail.innerHTML = ['rotate','scale'].map(function(which){
+      return '<button type="button" class="tm-stool' + (_placeTool === which ? ' on' : '') + '" data-tool="' + which + '" title="' +
+        (which === 'rotate' ? 'Rotate the stamp — drag right/left' : 'Scale the stamp — drag right/left') + '">' +
+        TOOL_ICONS[which] +
+        '<b class="tm-stool-val">' + toolValue(which) + '</b>' +
+      '</button>';
+    }).join('');
+    rail.querySelectorAll('.tm-stool').forEach(function(btn){ bindSprayTool(btn); });
+  }
+
+  function syncToolValues(){
+    var rail = document.getElementById('tm-spray-tools');
+    if(!rail) return;
+    rail.querySelectorAll('.tm-stool').forEach(function(btn){
+      var which = btn.dataset.tool;
+      btn.classList.toggle('on', _placeTool === which);
+      var val = btn.querySelector('.tm-stool-val');
+      if(val) val.textContent = toolValue(which);
+    });
+  }
+
+  function bindSprayTool(btn){
+    var which = btn.dataset.tool;
+    var moved = false;
+    btn.addEventListener('pointerdown', function(e){
+      e.preventDefault(); e.stopPropagation();
+      _placeTool = which;
+      var st = currentStamp();
+      if(st){
+        if(which === 'rotate' && typeof st.rot === 'number') _sprayRot = st.rot;
+        if(which === 'scale' && st.size && st.size[0]) _spraySize = clampSpraySize(st.size[0] / TankSprays.SPRAY_SIZE);
+      }
+      moved = false;
+      _toolDrag = { which: which, x: e.clientX, rot: _sprayRot, size: _spraySize };
+      try { btn.setPointerCapture(e.pointerId); }catch(err){}
+      syncToolValues();
+    });
+    btn.addEventListener('pointermove', function(e){
+      if(!_toolDrag || _toolDrag.which !== which) return;
+      var dx = e.clientX - _toolDrag.x;
+      if(Math.abs(dx) > 2) moved = true;
+      if(!moved) return;
+      if(which === 'rotate') _sprayRot = _toolDrag.rot + dx * 0.7;
+      else _spraySize = clampSpraySize(_toolDrag.size + dx * 0.005);
+      syncToolValues();
+      updateGhostFromLastPointer();
+    });
+    var end = function(e){
+      if(!_toolDrag || _toolDrag.which !== which) return;
+      _toolDrag = null;
+      if(!moved) return;
+      var stamp = currentStamp();
+      if(stamp) commitStampTransform(stamp);
+      if(_placeTool === 'scale'){
+        var slider = document.getElementById('tm-spray-size');
+        if(slider) slider.value = Math.round(_spraySize * 100);
+        var out = document.getElementById('tm-spray-size-val');
+        if(out) out.textContent = Math.round(_spraySize * 100) + '%';
+      }
+    };
+    btn.addEventListener('pointerup', end);
+    btn.addEventListener('pointercancel', end);
+    btn.addEventListener('click', function(e){ e.stopPropagation(); syncToolValues(); });
+  }
+
+  function commitStampTransform(rec){
+    var z = new THREE.Vector3(0, 0, 1);
+    var q = new THREE.Quaternion().fromArray(rec.quat);
+    q.multiply(new THREE.Quaternion().setFromAxisAngle(z, THREE.MathUtils.degToRad(_sprayRot - (rec.rot || 0))));
+    var s = TankSprays.SPRAY_SIZE * _spraySize;
+    addStampRecord({
+      spray: rec.spray, texture: rec.texture,
+      pos: rec.pos, quat: q.toArray(), rot: _sprayRot,
+      size: [s, s, TankSprays.SPRAY_DEPTH]
+    });
+  }
+
   function armPlacement(key){
     _selectedSpray = key || equippedListFor(_currentTank)[0] || null;
     _placeMode = !!(_selectedSpray && _tankReady);
+    var st = currentStamp();
+    _sprayRot = st && typeof st.rot === 'number' ? st.rot : 0;
+    if(st && st.size && st.size[0]) _spraySize = clampSpraySize(st.size[0] / TankSprays.SPRAY_SIZE);
     hideGhost();
     renderSprayActions();
   }
 
   function exitPlaceMode(){
     _placeMode = false;
+    _placeTool = null;
     hideGhost();
     renderSprayActions();
   }
@@ -1569,6 +1768,8 @@ window.TankMenu = (function(){
 
     var norm = hit.face.normal.clone().transformDirection(mesh.matrixWorld).normalize();
     var quatW = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 0, 1), norm);
+    /* Roll around the stamp's own normal, so the art turns on the panel. */
+    quatW.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(_sprayRot)));
 
     /* The tap lands in world space; the stamp is SAVED in the tank root's own
        space, which is the space the battle replays it in. The turntable spins
@@ -1582,6 +1783,7 @@ window.TankMenu = (function(){
       texture: sprayDef.texture,
       pos:  f.pos.toArray(),
       quat: [f.quat.x, f.quat.y, f.quat.z, f.quat.w],
+      rot: _sprayRot,
       size: [s, s, TankSprays.SPRAY_DEPTH]
     });
   }
@@ -1616,7 +1818,8 @@ window.TankMenu = (function(){
     var parts = TankSprays.project(_previewTank, rec);
     if(!parts.length) return;   /* nothing solid under the projector — no record */
 
-    var saved = { spray: rec.spray, texture: rec.texture, pos: rec.pos, quat: rec.quat, size: rec.size };
+    var saved = { spray: rec.spray, texture: rec.texture, pos: rec.pos, quat: rec.quat, size: rec.size,
+      rot: typeof rec.rot === 'number' ? rec.rot : 0 };
     if(idx >= 0) placement.stamps[idx] = saved;
     else placement.stamps.push(saved);
     setSprayPlacement(_currentTank, placement);
@@ -1744,6 +1947,7 @@ window.TankMenu = (function(){
 
     _sprayGhost.position.copy(hit.point).addScaledVector(norm, 0.05);
     _sprayGhost.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), norm);
+    _sprayGhost.quaternion.multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), THREE.MathUtils.degToRad(_sprayRot)));
     _ghostQuad.scale.set(s, s, 1);
     _ghostFrame.scale.set(s, s, 1);
 
@@ -1866,7 +2070,206 @@ window.TankMenu = (function(){
     });
   }
 
-  /* --- 3D Viewer (fullscreen, night lighting, grid floor) --- */
+  /* ============================================================
+     POLISHED DISPLAY FLOOR
+
+     A real planar reflection without an addon: the scene is rendered once
+     from a camera mirrored through y = 0 into a half-res target, and the
+     floor shader projects that target back onto itself. Because only the
+     tank is left visible during that pass (the floor, marks and lamp are
+     hidden), the plate shows the tank and nothing else — the mirror the
+     screen asks for, not a second world.
+     ============================================================ */
+  function floorLine(points, width, opacity, additive){
+    var geo = new THREE.LineGeometry();
+    geo.setPositions(points);
+    var mat = new THREE.LineMaterial({
+      color: 0xffffff, linewidth: width, transparent: true, opacity: opacity,
+      depthWrite: false, depthTest: true, worldUnits: false,
+      blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending
+    });
+    mat.resolution.set(window.innerWidth || 1, window.innerHeight || 1);
+    var line = new THREE.Line2(geo, mat);
+    line.renderOrder = additive ? 2 : 3;
+    line.frustumCulled = false;
+    _floorMarkMats.push(mat);
+    return line;
+  }
+
+  function buildDisplayFloor(){
+    if(!_scene) return;
+    _floorMarks = [];
+    _floorMarkMats = [];
+    _floorHidden = [];
+    _floorGroup = new THREE.Group();
+    _scene.add(_floorGroup);
+
+    _reflectRT = new THREE.WebGLRenderTarget(512, 512, {
+      minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter,
+      type: THREE.HalfFloatType, depthBuffer: true
+    });
+    _reflectRT.texture.colorSpace = THREE.LinearSRGBColorSpace;
+    _reflectCam = new THREE.PerspectiveCamera(36, 1, 0.1, 200);
+    _reflectCam.up.set(0, -1, 0);
+    _reflectTexMatrix = new THREE.Matrix4();
+
+    _floorMat = new THREE.ShaderMaterial({
+      transparent: false,
+      uniforms: {
+        tReflect: { value: _reflectRT.texture },
+        textureMatrix: { value: _reflectTexMatrix },
+        uTint: { value: new THREE.Color(0x070a10) },
+        uSheen: { value: new THREE.Color(0x8fb6e6) }
+      },
+      vertexShader: [
+        'uniform mat4 textureMatrix;',
+        'varying vec4 vProj;',
+        'varying vec3 vWorld;',
+        'void main(){',
+        '  vec4 wp = modelMatrix * vec4(position, 1.0);',
+        '  vWorld = wp.xyz;',
+        '  vProj = textureMatrix * wp;',
+        '  gl_Position = projectionMatrix * viewMatrix * wp;',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'uniform sampler2D tReflect;',
+        'uniform vec3 uTint;',
+        'uniform vec3 uSheen;',
+        'varying vec4 vProj;',
+        'varying vec3 vWorld;',
+        'void main(){',
+        '  vec2 uv = vProj.xy / max(vProj.w, 0.0001);',
+        '  vec3 refl = texture2D(tReflect, clamp(uv, 0.001, 0.999)).rgb;',
+        '  float r = length(vWorld.xz);',
+        '  float near = 1.0 - smoothstep(10.0, 46.0, r);',
+        '  float fres = pow(1.0 - clamp(vProj.w * 0.008, 0.0, 1.0), 2.0);',
+        '  vec3 base = uTint + refl * (0.42 + 0.26 * fres) * (0.55 + 0.45 * near);',
+        '  base += uSheen * 0.035 * (1.0 - smoothstep(4.0, 34.0, r));',
+        '  base *= 1.0 - smoothstep(46.0, 78.0, r);',
+        '  gl_FragColor = vec4(base, 1.0);',
+        '  #include <tonemapping_fragment>',
+        '  #include <colorspace_fragment>',
+        '}'
+      ].join('\n')
+    });
+    var floor = new THREE.Mesh(new THREE.PlaneGeometry(160, 160), _floorMat);
+    floor.rotation.x = -Math.PI / 2;
+    floor.position.y = 0;
+    floor.renderOrder = -2;
+    _floorGroup.add(floor);
+
+    /* White floor marks: a bold enclosing ring and the hull footprint as a
+       rounded square, each with a wider, faint copy underneath for the
+       emission glow. Line2 keeps the width in screen pixels, so they stay
+       bold at every zoom. */
+    var circle = [], R = 4.6, SEG = 64;
+    for(var i = 0; i <= SEG; i++){
+      var a = i / SEG * Math.PI * 2;
+      circle.push(Math.cos(a) * R, 0.012, Math.sin(a) * R);
+    }
+    var ringGlow = floorLine(circle, 13, 0.16, true);
+    var ring = floorLine(circle, 4.2, 0.95, false);
+    _floorGroup.add(ringGlow); _floorGroup.add(ring);
+    _floorMarks.push({ kind: 'ring', line: ring, glow: ringGlow });
+
+    var box = [], boxGlow = floorLine([0,0.012,0, 1,0.012,0], 12, 0.14, true);
+    var boxLine = floorLine([0,0.012,0, 1,0.012,0], 3.6, 0.92, false);
+    _floorGroup.add(boxGlow); _floorGroup.add(boxLine);
+    _floorMarks.push({ kind: 'box', line: boxLine, glow: boxGlow });
+  }
+
+  function roundedRectPoints(minX, maxX, minZ, maxZ, r, y){
+    var pts = [];
+    var corners = [
+      [maxX - r, maxZ - r, 0],
+      [minX + r, maxZ - r, Math.PI / 2],
+      [minX + r, minZ + r, Math.PI],
+      [maxX - r, minZ + r, Math.PI * 1.5]
+    ];
+    corners.forEach(function(c){
+      for(var s = 0; s <= 6; s++){
+        var a = c[2] + (s / 6) * Math.PI / 2;
+        pts.push(c[0] + Math.cos(a) * r, y, c[1] + Math.sin(a) * r);
+      }
+    });
+    pts.push(pts[0], pts[1], pts[2]);
+    return pts;
+  }
+
+  /* Sized from the same hull box the camera is framed with, so the square is
+     the tank's footprint and the ring encloses that square. */
+  function updateFloorFootprint(){
+    if(!_floorGroup || !_tankBox || _tankBox.isEmpty()) return;
+    var hw = Math.max(1, (_tankBox.max.x - _tankBox.min.x) / 2);
+    var hd = Math.max(1, (_tankBox.max.z - _tankBox.min.z) / 2);
+    var margin = 0.55;
+    var boxPts = roundedRectPoints(-hw - margin, hw + margin, -hd - margin, hd + margin, Math.min(1.1, Math.min(hw, hd) * 0.45), 0.014);
+    var r = Math.max(hw, hd) * 1.42 + 0.9;
+    var circle = [], SEG = 64;
+    for(var i = 0; i <= SEG; i++){
+      var a = i / SEG * Math.PI * 2;
+      circle.push(Math.cos(a) * r, 0.012, Math.sin(a) * r);
+    }
+    _floorMarks.forEach(function(m){
+      var pts = m.kind === 'ring' ? circle : boxPts;
+      try { m.line.geometry.setPositions(pts); } catch(e){}
+      try { m.glow.geometry.setPositions(pts); } catch(e){}
+    });
+  }
+
+  function renderReflection(){
+    if(!_reflectRT || !_reflectCam || !_renderer || !_camera || !_scene) return;
+    var size = _renderer.getDrawingBufferSize(new THREE.Vector2());
+    var rw = Math.max(320, Math.floor(size.x / 2)), rh = Math.max(240, Math.floor(size.y / 2));
+    if(rw !== _reflectSize.x || rh !== _reflectSize.y){
+      _reflectSize.set(rw, rh);
+      _reflectRT.setSize(rw, rh);
+    }
+    _reflectCam.fov = _camera.fov;
+    _reflectCam.aspect = _camera.aspect;
+    _reflectCam.near = _camera.near;
+    _reflectCam.far = _camera.far;
+    _reflectCam.updateProjectionMatrix();
+    var p = _camera.position;
+    _camera.getWorldDirection(_reflectTmp);
+    _reflectTmp2.copy(p).addScaledVector(_reflectTmp, 10);
+    _reflectCam.position.set(p.x, -p.y, p.z);
+    _reflectCam.up.set(0, -1, 0);
+    _reflectCam.lookAt(_reflectTmp2.x, -_reflectTmp2.y, _reflectTmp2.z);
+    _reflectCam.updateMatrixWorld(true);
+    _reflectCam.matrixWorldInverse.copy(_reflectCam.matrixWorld).invert();
+
+    _reflectTexMatrix.set(
+      0.5, 0.0, 0.0, 0.5,
+      0.0, 0.5, 0.0, 0.5,
+      0.0, 0.0, 0.5, 0.5,
+      0.0, 0.0, 0.0, 1.0
+    );
+    _reflectTexMatrix.multiply(_reflectCam.projectionMatrix);
+    _reflectTexMatrix.multiply(_reflectCam.matrixWorldInverse);
+
+    var hidden = [[_floorGroup, _floorGroup.visible]];
+    _floorGroup.visible = false;
+    if(_sprayGhost && _sprayGhost.visible) hidden.push([_sprayGhost, true]);
+    _sprayGhost && (_sprayGhost.visible = false);
+    _floorHidden.forEach(function(o){ if(o && o.visible){ hidden.push([o, true]); o.visible = false; } });
+
+    var bg = _scene.background;
+    _scene.background = null;
+    var prev = _renderer.getRenderTarget();
+    var prevAuto = _renderer.autoClear;
+    _renderer.autoClear = true;
+    _renderer.setRenderTarget(_reflectRT);
+    _renderer.clear();
+    _renderer.render(_scene, _reflectCam);
+    _renderer.setRenderTarget(prev);
+    _renderer.autoClear = prevAuto;
+    _scene.background = bg;
+    hidden.forEach(function(h){ h[0].visible = h[1]; });
+  }
+
+  /* --- 3D Viewer (fullscreen, night lighting, polished floor) --- */
   function initViewer(def){
     var host = document.getElementById('tm-viewer');
     var loading = document.getElementById('tm-viewer-loading');
@@ -1895,7 +2298,7 @@ window.TankMenu = (function(){
       return;
     }
     _renderer.setSize(W, H);
-    _renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    _renderer.setPixelRatio(/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '') ? 1 : Math.min(devicePixelRatio, 2));
     _renderer.shadowMap.enabled = true;
     _renderer.shadowMap.type = THREE.PCFShadowMap;
     _renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1905,6 +2308,18 @@ window.TankMenu = (function(){
     _renderer.setClearAlpha(1.0);
     host.innerHTML = '';
     host.appendChild(_renderer.domElement);
+
+    /* SAME OUTLINES AS THE BATTLE/GARAGE: screen-space ink so the GLB tank reads
+       like the main-menu preview instead of a flat-shaded mesh. Resolves to
+       null on any failure and the viewer keeps drawing the old way. */
+    if(window.InkOutline && typeof window.InkOutline.attach === 'function'){
+      window.InkOutline.attach({
+        renderer: _renderer, scene: _scene, camera: _camera,
+        width: W, height: H,
+        outline: { thickness: 1.6, threshold: 0.022, opacity: 0.95, color: 0x0a0a0c },
+        samples: 0, fxaa: true
+      }).then(function(ink){ _ink = ink || null; }).catch(function(){ _ink = null; });
+    }
 
     /* Night lighting — no directional sun, soft ambient fill */
     var hemi = new THREE.HemisphereLight(0x4466aa, 0x222233, 0.6);
@@ -1928,20 +2343,10 @@ window.TankMenu = (function(){
     rim.position.set(0, -1, -4);
     _scene.add(rim);
 
-    /* Grid floor */
-    var gridHelper = new THREE.GridHelper(30, 30, 0x223344, 0x182030);
-    gridHelper.position.y = -0.01;
-    _scene.add(gridHelper);
-
-    /* Inner glow ring on ground */
-    var ringGeo = new THREE.RingGeometry(1.5, 4, 64);
-    ringGeo.rotateX(-Math.PI/2);
-    var ringMat = new THREE.MeshBasicMaterial({
-      color: 0x223355, transparent: true, opacity: 0.15, side: THREE.DoubleSide
-    });
-    var ring = new THREE.Mesh(ringGeo, ringMat);
-    ring.position.y = 0.01;
-    _scene.add(ring);
+    /* POLISHED FLOOR. The grid is gone: the tank stands on a dark, glossy
+       plate that reflects it, with two white floor marks (an enclosing ring
+       and the hull's footprint as a rounded square). */
+    buildDisplayFloor();
 
     /* --- Overhead lamp -------------------------------------------------
        A fixture hanging above the tank, the pool of light it throws on the
@@ -2019,6 +2424,9 @@ window.TankMenu = (function(){
     pool.rotation.x = -Math.PI / 2;
     pool.position.y = 0.02;
     _scene.add(pool);
+    /* The reflection pass draws the tank only — the fixture, beam and light
+       pool would otherwise paint a second lamp under the floor. */
+    _floorHidden.push(fixture, bulb, beam, pool);
 
     /* ---------------------------------------------------------------
        THE PREVIEW IS A REAL TANK.
@@ -2077,8 +2485,9 @@ window.TankMenu = (function(){
 
     function finishTank(loading){
       _tankReady = true;
-      _tankGroup.position.y = 0.15;   /* same float above the grid as before */
+      _tankGroup.position.y = 0.15;   /* same float above the floor as before */
       frameCamera();
+      updateFloorFootprint();
       computeGunZone();
       restoreStamps();
       /* Style (cosmetics tab): whatever just landed gets the equipped style
@@ -2122,7 +2531,13 @@ window.TankMenu = (function(){
            cannot aim a stamp at, and the rest pose is the one battle sprays
            are authored against. */
         previewDef.playAnims = false;
-        t = new Tank(previewDef, { physicsWorld: null, preview: true });
+        /* The viewer owns a WebGL renderer, so this tank is built in GLSL even when
+           the battle is running WebGPU — see Tank#_nodeMaterials. */
+        /* meshOutlines: the menu viewer is its own little scene and never runs
+           the ink post chain, so the thick silhouette has to come from the
+           tank's own shell. Without it the preview was the one screen where
+           a tank had edge ink but no silhouette around the model. */
+        t = new Tank(previewDef, { physicsWorld: null, materials: 'webgl', meshOutlines: true });
       }catch(err){
         console.warn('Menu tank build failed:', err);
         t = null;
@@ -2192,6 +2607,7 @@ window.TankMenu = (function(){
     if(bottomBlock && menuRoot && window.ResizeObserver){
       var applyBottomGap = function(){
         var h = Math.round(bottomBlock.getBoundingClientRect().height);
+        _bottomH = h;
         menuRoot.style.setProperty('--tm-bottom-h', h + 'px');
       };
       _bottomRO = new ResizeObserver(applyBottomGap);
@@ -2220,6 +2636,8 @@ window.TankMenu = (function(){
     _camera.aspect = w/h;
     _camera.updateProjectionMatrix();
     _renderer.setSize(w, h);
+    if(_ink && typeof _ink.setSize === 'function'){ try { _ink.setSize(w, h); }catch(e){} }
+    _floorMarkMats.forEach(function(m){ m.resolution.set(w, h); });
   }
 
   /* ── turning the tank ────────────────────────────────────────────────
@@ -2240,7 +2658,7 @@ window.TankMenu = (function(){
   var _dragStartX = 0, _dragStartY = 0;
   var _noSprayToastAt = 0;
   var DRAG_BLOCKERS = 'button, input, a, label, .tm-panel, .tm-overlay-top-left, ' +
-    '.tm-overlay-right, .tm-bottom-actions, .tm-cosmetics-bar, .tm-spray-card, .tm-cosmo-tab';
+    '.tm-overlay-right, .tm-bottom-actions, .tm-cosmetics-bar, .tm-spray-card, .tm-cosmo-tab, .tm-spray-tools';
 
   function dragAllowed(target){
     return !(target && target.closest && target.closest(DRAG_BLOCKERS));
@@ -2519,10 +2937,33 @@ window.TankMenu = (function(){
     var clear = _hullClearance(ux, uy, uz);
     if(clear > dist) dist = clear;
     _camera.position.set(ux * dist, _lookY + uy * dist, uz * dist);
-    _camera.lookAt(0, _lookY, 0);
+    /* Lift the tank up the screen by aiming a little BELOW it. The bottom
+       block (actions + cosmetics shelf) owns the lower part of the window, and
+       a tank centred on the free area's middle used to sit half behind it.
+       Converting a share of the block's height to world units at the current
+       orbit distance keeps the lift the same number of PIXELS at every zoom,
+       so the tank never drifts down as the player zooms out. */
+    var liftPx = Math.min(_bottomH * 0.35, 180);
+    var worldPerPx = (2 * dist * Math.tan(36 * Math.PI / 180 / 2)) / Math.max(1, window.innerHeight);
+    _camera.lookAt(0, _lookY - liftPx * worldPerPx, 0);
     _fadeLamp();
 
-    _renderer.render(_scene, _camera);
+    /* The battle rewrites the shared outline width from the camera distance
+       every frame. The viewer never did, so its hull kept the material's
+       default width while battle/garage outlines breathed with the zoom —
+       the same tank read with a different line here. Drive it identically. */
+    if(_previewTank && typeof _previewTank._applyOutlineScale === 'function'){
+      _reflectTmp.set(0, _lookY, 0);
+      var camDistO = _camera.position.distanceTo(_reflectTmp);
+      var outlineS = Math.min(1.8, Math.max(1.0, 0.4 + camDistO * 0.01));
+      _previewTank._applyOutlineScale(1 + (outlineS - 1) * 0.2);
+    }
+
+    /* The floor reflects the tank before the frame's ink pass consumes it. */
+    renderReflection();
+
+    if(_ink){ try { _ink.render(); } catch(e){ _renderer.render(_scene, _camera); } }
+    else { _renderer.render(_scene, _camera); }
   }
 
   function destroy(){
@@ -2544,8 +2985,23 @@ window.TankMenu = (function(){
       _previewTank = null;
     }
     if(_loopId){ cancelAnimationFrame(_loopId); _loopId=null; }
+    if(_ink){ try { if(typeof _ink.dispose === 'function') _ink.dispose(); }catch(e){} _ink = null; }
     /* dispose() alone keeps the WebGL context; browsers only allow about 16. */
     if(_renderer){ _renderer.dispose(); try { _renderer.forceContextLoss(); } catch(e){} _renderer=null; }
+    if(_floorGroup){
+      _floorGroup.traverse(function(o){
+        if(o.geometry) o.geometry.dispose();
+        if(o.material){
+          if(o.material === _floorMat) return;   /* one material, disposed below */
+          o.material.dispose();
+        }
+      });
+      _floorGroup = null;
+    }
+    if(_floorMat){ _floorMat.dispose(); _floorMat = null; }
+    if(_reflectRT){ _reflectRT.dispose(); _reflectRT = null; }
+    _reflectCam = null; _reflectTexMatrix = null;
+    _floorMarks = []; _floorMarkMats = []; _floorHidden = [];
     _scene=null; _camera=null; _tankGroup=null;
     /* The ghost lived in that scene. Dropping the references (rather than
        reusing them) is what makes the next viewer build a fresh one, in ITS
@@ -2553,8 +3009,11 @@ window.TankMenu = (function(){
     _sprayGhost=null; _ghostQuad=null; _ghostFrame=null; _ghostArrow=null;
     _ghostTexFor=null; _ghostOn=false; _lastPointer=null;
     _placeMode=false;
+    _placeTool=null; _toolDrag=null;
+    var toolRail = document.getElementById('tm-spray-tools');
+    if(toolRail) toolRail.remove();
     _dragging=false; _autoRotate=false; _zoom=_ZOOM_HOME; _zoomTarget=_ZOOM_HOME;
-    _camPitch=_CAM_PITCH_HOME; _lampParts=null; _tankBox=null;
+    _camPitch=_CAM_PITCH_HOME; _lampParts=null; _tankBox=null; _bottomH=0;
     window.removeEventListener('resize', onResize);
     if(_dragRoot){
       _dragRoot.removeEventListener('mousedown',onDragStart);

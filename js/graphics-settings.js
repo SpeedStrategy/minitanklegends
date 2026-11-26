@@ -19,7 +19,10 @@ const GraphicsSettings = (() => {
     antialias: true,
     // Shadows
     shadowsEnabled: true,
-    shadowMapSize: 2048,
+    /* 1024, not 2048: this panel's "apply all" is what a player reaches for when
+       the game is slow, and 2048 was the largest single GPU cost in the frame
+       (see World.setQuality -- the battle itself runs 512). */
+    shadowMapSize: 1024,
     shadowBias: -0.001,
     shadowNormalBias: 0.0005,
     shadowColor: '#99aabb',
@@ -206,8 +209,14 @@ const GraphicsSettings = (() => {
         if (!obj.isMesh) return;
         const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
         mats.forEach(m => {
-          if (m.map) m.map.anisotropy = Math.min(r.capabilities.getMaxAnisotropy(), _values.anisotropy);
-          if (m.normalMap) m.normalMap.anisotropy = Math.min(r.capabilities.getMaxAnisotropy(), _values.anisotropy);
+          /* Every map slot, not just colour: a smeared normal map is what makes
+             a flat wall look low-resolution, and the terrain is the surface
+             that suffers most from it. */
+          const maxAniso = Math.min(r.capabilities.getMaxAnisotropy(), _values.anisotropy);
+          ['map', 'normalMap', 'roughnessMap', 'metalnessMap', 'emissiveMap', 'aoMap', 'alphaMap'].forEach(k => {
+            const t = m[k];
+            if (t && t.isTexture && t.anisotropy !== maxAniso) t.anisotropy = maxAniso;
+          });
         });
       });
     }
@@ -266,7 +275,7 @@ const GraphicsSettings = (() => {
           ])}
           ${_section('SHADOWS', 'shadows', [
             _toggle('shadowsEnabled', 'Shadows'),
-            _select('shadowMapSize', 'Shadow Map Size', [[512,'512'],[1024,'1024'],[2048,'2048'],[4096,'4096']]),
+            _select('shadowMapSize', 'Shadow Map Size', [[256,'256 (fastest)'],[512,'512'],[1024,'1024'],[2048,'2048 (heavy)']]),
             _slider('shadowBias', 'Shadow Bias', -0.01, 0.01, 0.0005),
             _slider('shadowNormalBias', 'Normal Bias', 0, 0.01, 0.0001),
             _color('shadowColor', 'Shadow Color'),

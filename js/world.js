@@ -210,6 +210,9 @@ class World {
         try {
           const small = Models._shrinkTexture(t);
           if(!small || small === t) return;
+          /* Crisp texture filtering on the ground: keep white parking lines
+             sharp at tilted camera angles, near-zero FPS cost. */
+          try { small.anisotropy = Math.min(this.scene.__renderer.capabilities.getMaxAnisotropy(), 4); } catch(e){}
           this[slot] = small;
           this.scene.traverse(o => {
             const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
@@ -225,6 +228,13 @@ class World {
     this.texGround = shrink(loader.load(base + 'texture_01.webp'), 'texGround');
     this.texGround.wrapS = this.texGround.wrapT = THREE.RepeatWrapping;
     this.texGround.repeat.set(8, 8);
+    /* Crisp texture filtering: keep the white parking lines on the floor sharp
+       at tilted camera angles. Near-zero FPS cost (sampler property). */
+    try { this.texGround.anisotropy = Math.min(this.scene.__renderer.capabilities.getMaxAnisotropy(), 4); } catch(e){}
+    /* renderer may not be attached to scene yet at _build time; fall back to the game renderer. */
+    if(!this.texGround.anisotropy){
+      try { this.texGround.anisotropy = Math.min(window._game.renderer.capabilities.getMaxAnisotropy(), 4); } catch(e){}
+    }
     this.texWall = shrink(loader.load(base + 'texture_04.webp'), 'texWall');
     this.texWall.wrapS = this.texWall.wrapT = THREE.RepeatWrapping;
     this.texWall.repeat.set(1, 1);
@@ -246,8 +256,36 @@ class World {
     this.scene.add(this.ground);
   }
 
+  /* Load skybox-day once and use it as the void backdrop (every GLB map's
+     surrounding sky). Returns the cached texture synchronously when ready,
+     otherwise kicks off the load and resolves later. */
+  _loadVoidSkybox(onReady){
+    if(this._voidSkybox){ if(onReady) onReady(this._voidSkybox); return; }
+    if(!this._voidSkyboxCallbacks) this._voidSkyboxCallbacks = [];
+    if(onReady) this._voidSkyboxCallbacks.push(onReady);
+    if(this._voidSkyboxLoading) return;
+    this._voidSkyboxLoading = true;
+    const loader = new THREE.TextureLoader();
+    loader.load('skybox-day.png', (tex) => {
+      try { tex.mapping = THREE.EquirectangularReflectionMapping; } catch(e){}
+      try { tex.colorSpace = THREE.SRGBColorSpace; } catch(e){}
+      this._voidSkybox = tex;
+      this._voidSkyboxLoading = false;
+      const cbs = (this._voidSkyboxCallbacks || []).splice(0);
+      for(const cb of cbs){ try { cb(tex); } catch(e){} }
+    }, undefined, () => { this._voidSkyboxLoading = false; });
+  }
+
+  _applyVoidBackground(){
+    if(!this.scene || !this._glbMapActive) return;
+    const apply = (tex) => { if(this.scene && this._glbMapActive) this.scene.background = tex; };
+    if(this._voidSkybox){ apply(this._voidSkybox); }
+    else { this._loadVoidSkybox(apply); if(!(this.scene.background && this.scene.background.isTexture)) this.scene.background = _backdropColor(VOID_BACKDROP); }
+  }
+
   _makeSkybox(){
-    this.scene.background = _backdropColor(this._glbMapActive ? VOID_BACKDROP : ARENA_BACKDROP);
+    if(this._glbMapActive){ this._applyVoidBackground(); }
+    else if(this.scene){ this.scene.background = _backdropColor(ARENA_BACKDROP); }
     /* NO FOG. It was Fog(colour, 350, 500) -- near 350, far 500.
 
        Those numbers were written for a map whose arena is ~300 units across, so
@@ -266,6 +304,9 @@ class World {
   _makeLights(){
     const hemi = new THREE.HemisphereLight(0xdde8f5, 0x666655, 0.6);
     this.scene.add(hemi);
+    /* The handles are kept so a MAP can retune the sky and the key light without
+       rebuilding the scene graph -- see applyMapLighting(). */
+    this.hemiLight = hemi;
     const sun = new THREE.DirectionalLight(0xffffff, 1.2);
     const half = this.size / 2;
     const sx = this.size * 0.55, sy = this.size * 1.05, sz = this.size * 0.28;
@@ -341,11 +382,135 @@ class World {
     const fill = new THREE.DirectionalLight(0xb0c4de, 0.25);
     fill.position.set(-this.size * 0.6, this.size * 0.47, -this.size * 0.6);
     this.scene.add(fill);
+    this.fillLight = fill;
     const rim = new THREE.DirectionalLight(0xf0f0f0, 0.15);
     rim.position.set(-this.size * 0.3, this.size * 0.8, -this.size * 0.5);
     this.scene.add(rim);
+    this.rimLight = rim;
     const amb = new THREE.AmbientLight(0x404040, 0.3);
     this.scene.add(amb);
+    this.ambLight = amb;
+  }
+
+  /* =========================================================================
+     PER-MAP LIGHTING — the time of day a level was designed for.
+
+     Every map used to be lit by the same white midday key: it is what the
+     hardcoded lights in _makeLights() are, and nothing in the game ever moved
+     them. That is right for the forest and snow arenas, and wrong for a level
+     an artist authored for a particular hour — Town is meant to be played in
+     the morning, with a low warm sun and a high blue sky, and under the midday
+     rig it read as another grey noon map.
+
+     THE PRESET WORKS IN RATIOS OF world.size, not absolute units, because the
+     sun has to stay outside the arena and its shadow camera has to keep the
+     whole playable area in its frustum. The default preset reproduces the
+     numbers in _makeLights() exactly, so every map that does not ask for its
+     own weather is untouched — and because this is applied on EVERY map load
+     (not just Town's), a match on Town can never leak its morning into the
+     next map in the same session.
+
+     What is deliberately NOT changed: the renderer's tone mapping, exposure and
+     the toon ramp. Those are game-wide look, and a map is allowed to change the
+     hour, not the art direction.
+     ========================================================================= */
+  refreshMapLighting(){
+    if(!this._mapLightingSet) return false;
+    return this.applyMapLighting(this._mapLightingUrl);
+  }
+
+  applyMapLighting(url){
+    if(!this.sunLight) return false;
+    this._mapLightingSet = true;
+    this._mapLightingUrl = url || null;
+
+    const D = {
+      sky: VOID_BACKDROP,
+      hemiSky: 0xdde8f5, hemiGround: 0x666655, hemiIntensity: 0.6,
+      sun: 0xffffff, sunIntensity: 1.2, sunRatio: {x: 0.55, y: 1.05, z: 0.28},
+      fill: 0xb0c4de, fillIntensity: 0.25,
+      rim: 0xf0f0f0, rimIntensity: 0.15,
+      amb: 0x404040, ambIntensity: 0.3,
+      shadowTint: 0x667788,
+    };
+
+    /* MORNING. The key sits about 31 degrees up (against the default's 59), so
+       shadows run long across the town instead of pooling under the tanks; the
+       colour is a warm haze rather than orange, because at this height a fully
+       orange sun reads as sunset. The sky is a pale, slightly cool blue and the
+       ambient is tinted blue so the shaded side of a building goes cool against
+       the warm key — that colour split is what makes an early sun read as
+       morning rather than as "the same white light, dimmer". */
+    const MORNING = {
+      sky: 0x9ec6e6,
+      hemiSky: 0xcfe4f7, hemiGround: 0x7d7157, hemiIntensity: 0.78,
+      sun: 0xffd9a6, sunIntensity: 1.45, sunRatio: {x: 0.62, y: 0.42, z: -0.32},
+      fill: 0xa9c2e2, fillIntensity: 0.30,
+      rim: 0xffe9c9, rimIntensity: 0.16,
+      amb: 0x46586e, ambIntensity: 0.26,
+      shadowTint: 0x74839a,
+    };
+
+    const preset = /town/i.test(String(url || '')) ? MORNING : D;
+
+    /* The backdrop colour: a GLB map's void uses skybox-day (see _applyVoidBackground);
+       the default (non-GLB) arena keeps its daylight colour; Town keeps its
+       morning sky. */
+    const sky = this._glbMapActive ? preset.sky : ARENA_BACKDROP;
+    if(this._glbMapActive && !/town/i.test(String(url || ''))){
+      this._applyVoidBackground();
+    } else if(this.scene && this.scene.background && this.scene.background.isColor){
+      this.scene.background.setHex(sky);
+    } else if(this.scene){
+      this.scene.background = _backdropColor(sky);
+    }
+
+    if(this.hemiLight){
+      this.hemiLight.color.setHex(preset.hemiSky);
+      this.hemiLight.groundColor.setHex(preset.hemiGround);
+      this.hemiLight.intensity = preset.hemiIntensity;
+    }
+    if(this.ambLight){
+      this.ambLight.color.setHex(preset.amb);
+      this.ambLight.intensity = preset.ambIntensity;
+    }
+    if(this.fillLight) this.fillLight.color.setHex(preset.fill);
+    if(this.fillLight) this.fillLight.intensity = preset.fillIntensity;
+    if(this.rimLight) this.rimLight.color.setHex(preset.rim);
+    if(this.rimLight) this.rimLight.intensity = preset.rimIntensity;
+
+    const sun = this.sunLight;
+    sun.color.setHex(preset.sun);
+    sun.intensity = preset.sunIntensity;
+    if(sun.shadow && sun.shadow.color) sun.shadow.color.setHex(preset.shadowTint);
+
+    /* Position as a ratio of the world, so the light direction is the SAME for
+       any map size. `_sunOff` is what focusShadows() slides the light by, so it
+       has to be rewritten with the new position or the key direction changes
+       the moment the player moves. */
+    const sx = this.size * preset.sunRatio.x;
+    const sy = this.size * preset.sunRatio.y;
+    const sz = this.size * preset.sunRatio.z;
+    sun.position.set(sx, sy, sz);
+    sun.target.position.set(0, 0, 0);
+    sun.target.updateMatrixWorld();
+    this._sunOff = {x: sx, y: sy, z: sz};
+    this._focusX = undefined; this._focusZ = undefined;
+
+    /* The shadow camera is sized in the same breath: a lower sun has to see
+       FURTHER across the arena to still contain the far corner, and the boot
+       bounds were computed for the default angle. */
+    const cam = sun.shadow && sun.shadow.camera;
+    if(cam){
+      const half = this.size / 2;
+      const d = this.size * 0.8;
+      cam.left = -d; cam.right = d; cam.top = d; cam.bottom = -d;
+      cam.near = Math.max(1, sy - half * 0.9);
+      cam.far = Math.ceil(Math.hypot(sx + half, sy, sz + half) + this.size * 0.15);
+      cam.updateProjectionMatrix();
+      sun.shadow.needsUpdate = true;
+    }
+    return true;
   }
 
   // Update sun light position and shadow camera for new world size (e.g. TDM map)
@@ -386,7 +551,11 @@ class World {
   focusShadows(x, z, radius){
     const sun = this.sunLight;
     if(!sun || !this._sunOff) return false;
-    const r = Math.max(60, Math.min(400, radius || 160));
+    /* 45..240, not 60..400. The upper bound is what makes the tighter box
+       actually stick: the old 400 ceiling let a caller ask for a box half the
+       arena wide, which at 512 texels is 0.78 units per texel -- a shadow you
+       can see the steps in. Nothing on this camera needs a box that large. */
+    const r = Math.max(45, Math.min(240, radius || 160));
     if(this._focusX !== undefined &&
        Math.abs(this._focusX - x) < (r * 0.12) && Math.abs(this._focusZ - z) < (r * 0.12)) return false;
     this._focusX = x; this._focusZ = z;
@@ -459,6 +628,10 @@ class World {
     }
     if(this._lakeMesh) this._lakeMesh.visible = true;
     if(this.scene) this.scene.background = _backdropColor(ARENA_BACKDROP);
+    /* Back to the plain arena, so back to plain midday light -- otherwise a
+       morning key and a warm ambient would still be running over a map that
+       never asked for them. */
+    this.applyMapLighting(null);
   }
 
   _makeWalls(){
@@ -1569,7 +1742,7 @@ class World {
     this._glbMapActive = true;
     if(this.ground) this.ground.visible = false;
     if(this._lakeMesh) this._lakeMesh.visible = false;
-    if(this.scene) this.scene.background = _backdropColor(VOID_BACKDROP);
+    if(this.scene){ this._glbMapActive = true; this._applyVoidBackground(); }
     this.walls.forEach(w => { if(w.mesh) w.mesh.visible = false; });
     this.walls = [];
     this.bushes = [];
@@ -1653,9 +1826,16 @@ class World {
       const nameLower = (o.name || '').toLowerCase();
       if(nameLower.includes('bush') || nameLower.includes('pine') || nameLower.includes('tree') || nameLower.includes('forest')) return;
       if(o.userData && (o.userData.isCollider || o.userData.noPhysics)) return;
-      // Helper / trigger meshes must never become cover walls (and therefore
-      // never become solid Rapier boxes in the middle of the arena).
-      if(/barrier|void|collider|hitbox|detection|zone|trigger|sensor|spawn|cube/i.test(nameLower)) return;
+      /* Helper / trigger meshes must never become cover walls (and therefore
+         never become solid Rapier boxes in the middle of the arena).
+
+         `cube` is NOT in this list: a Blender default mesh name is ordinary
+         scenery on every map, and skipping it here also removed every crate and
+         building from the bots' cover map. Testgrounds' trigger cube is already
+         excluded by the noPhysics check above. `barrier` stays out because its
+         bounding box spans the whole arena -- it is solid in the trimesh, not a
+         tank-sized cover box. */
+      if(/barrier|void|collider|hitbox|detection|zone|trigger|sensor|spawn/i.test(nameLower)) return;
       let root = o;
       while(root.parent && root.parent !== grp) root = root.parent;
       if(visited.has(root)) return;
@@ -1683,6 +1863,102 @@ class World {
     });
     /* New cover walls just landed in this.walls. */
     this.invalidateIndex();
+  }
+
+  /* A FLOATING `Plane` IN A MAP IS A RAMP WHOSE FOOT IS IN THE AIR.
+
+     Cargo ships four 25 x 2.7 unit sheets (Plane.001 ... Plane.004) 7.2 units
+     up, tipped 2.7 degrees, and each one ends exactly where a container roof
+     begins (cargo.005 and cargo.001 top out at y 8.1). They were authored as
+     ramps onto those roofs -- with their lower edge floating. Measured live in
+     the physics world: the sheets ARE in the map trimesh (a ray fired upward
+     from the ground stops at y 7.5, a dropped tank-sized box rests on them),
+     but a tank driving at ground level simply passes underneath, which reads as
+     "these planes are not collidable".
+
+     This lowers the LOW edge of such a sheet to the map floor (y = 0, the
+     plane every map is built on) and leaves the high edge exactly where the
+     author put it. The footprint does not change, so a sheet becomes the ~19
+     degree ramp it was drawn to be -- driven up, not merely shot at.
+
+     Deliberately narrow, because `Plane` is Blender's default name and every
+     other map's Plane is something else: Testgrounds' is its full-size flat
+     kill plane, Spacestation's the station floor, Kaukaz's a 76-triangle
+     terrain sheet. A candidate must be a THIN, SLOPED, FLOATING rectangle,
+     measured against the map's own diagonal so the test does not depend on the
+     map's scale. Flat, huge or grounded sheets are left untouched. */
+  _lowerFloatingRamps(grp){
+    if(!grp || typeof THREE === 'undefined') return 0;
+    const targets = [];
+    try{
+      grp.updateMatrixWorld(true);
+      const scale = Math.abs(grp.scale.y) || 1;
+      const toLocal = new THREE.Matrix4().copy(grp.matrixWorld).invert();
+      const _diag = Math.max(1, new THREE.Box3().setFromObject(grp).getSize(new THREE.Vector3()).length());
+      grp.traverse(o => {
+        if(!o.isMesh || o.isInstancedMesh || !o.geometry || !o.name) return;
+        if(o.userData && (o.userData.noPhysics || o.userData.isCollider)) return;
+        /* GLTFLoader sanitises node names, so Blender's `Plane.001` arrives
+           here as `Plane001` -- both spellings have to match. */
+        if(!/^plane[\d._]*$/i.test(o.name.trim())) return;
+        const pos = o.geometry.attributes.position;
+        /* A quad (two triangles, four to six vertices). Anything heavier is a
+           modelled surface, not a sheet someone dropped in to drive on. */
+        if(!pos || pos.count < 3 || pos.count > 8) return;
+        o.updateWorldMatrix(true, false);
+        const rel = new THREE.Matrix4().multiplyMatrices(toLocal, o.matrixWorld);
+        const pts = [];
+        let minY = Infinity, maxY = -Infinity;
+        for(let i = 0; i < pos.count; i++){
+          const p = new THREE.Vector3().fromBufferAttribute(pos, i).applyMatrix4(rel);
+          pts.push(p);
+          if(p.y < minY) minY = p.y;
+          if(p.y > maxY) maxY = p.y;
+        }
+        const lift = minY * scale;
+        const span = (maxY - minY) * scale;
+        let long = 0;
+        for(let i = 0; i < pts.length; i++) for(let j = i + 1; j < pts.length; j++){
+          long = Math.max(long, Math.hypot(pts[i].x - pts[j].x, pts[i].z - pts[j].z));
+        }
+        long *= scale;
+        let area = 0;
+        for(let i = 1; i + 1 < pts.length; i++){
+          const a = pts[0], b = pts[i], c = pts[i + 1];
+          const ux = b.x - a.x, uy = b.y - a.y, uz = b.z - a.z;
+          const vx = c.x - a.x, vy = c.y - a.y, vz = c.z - a.z;
+          area += 0.5 * Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx);
+        }
+        const width = long > 1e-4 ? (area * scale * scale) / long : 0;
+        if(lift < 1.5) return;                  /* foot already on the floor */
+        if(span < 0.2 || span > 3.0) return;    /* a flat ceiling, or a real wall */
+        if(long < _diag * 0.02 || long > _diag * 0.35) return;
+        if(width < 0.5 || width > _diag * 0.025) return;
+        targets.push({ mesh: o, pos, rel, minY, maxY });
+      });
+      for(const t of targets){
+        const geo = t.mesh.geometry.clone();
+        const pos = geo.attributes.position;
+        const invRel = t.rel.clone().invert();
+        /* y = minY -> 0 (the floor), y = maxY -> maxY (where it was drawn). */
+        const k = t.maxY / ((t.maxY - t.minY) || 1);
+        for(let i = 0; i < pos.count; i++){
+          const p = new THREE.Vector3().fromBufferAttribute(t.pos, i).applyMatrix4(t.rel);
+          p.y = (p.y - t.minY) * k;
+          p.applyMatrix4(invRel);
+          pos.setXYZ(i, p.x, p.y, p.z);
+        }
+        geo.attributes.position.needsUpdate = true;
+        geo.computeVertexNormals();
+        geo.computeBoundingBox();
+        geo.computeBoundingSphere();
+        t.mesh.geometry = geo;
+      }
+      if(targets.length){
+        console.log('[map] lowered ' + targets.length + ' floating ramp plane(s) to the floor: ' + targets.map(t => t.mesh.name).join(', '));
+      }
+    } catch(e){ console.warn('[map] ramp fix skipped:', e); }
+    return targets.length;
   }
 
   loadGLBModel(url, scale){
@@ -1743,8 +2019,11 @@ grp.traverse(o => {
                 opts.side = THREE.DoubleSide;
               }
               o.material = Toon.mat(opts);
-               /* FIELDS: ground mask -> stylized grass/dirt texture blend. */
-               if (m && m.map && (m.name === 'Material.001' || (m.map.name && /grass/i.test(m.map.name)) || (m.name && /grass/i.test(m.name)))) {
+               /* FIELDS: ground mask -> stylized grass/dirt texture blend.
+                  Scoped to the fields map only: cargo (and others) ship a
+                  mesh whose material happens to be named Material.001, and
+                  running this blend on it turned the cargo ground green. */
+               if (/fields/i.test(String(url || '')) && m && m.map && (m.name === 'Material.001' || (m.map.name && /grass/i.test(m.map.name)) || (m.name && /grass/i.test(m.name)))) {
                  (function(mesh, maskTex, grassTex, dirtTex){
                    var _doBlend = function() {
                      try {
@@ -1830,13 +2109,49 @@ grp.traverse(o => {
            identical parts still batch into single draw calls. The async
            grass-mask blend below only swaps MATERIALS, so it stays valid. */
         try { if(typeof Toon !== 'undefined' && Toon.flatten) Toon.flatten(grp); } catch(_e){}
-        /* Barrier / helper meshes are authored into these maps as authoring
-           helpers, not as geometry: a big cage to mark the playable volume, a
-           flat plane for the kill zone, a cube bounding a bot's patrol area.
-           They must never be seen, never enter the physics trimesh, never be
-           cover, and -- the part that was missing -- never become a SOLID box.
 
-           There are two different things under the old single regex, and
+        /* TOWN'S ALBEDO LIFT — the map is a two-colour blockout.
+
+           town.glb ships ONE 512x512 texture containing exactly two colours,
+           #2d2d2f and #333335 (measured by reading the decoded palette in the
+           engine, not assumed). Every wall, roof and paving stone is one of
+           those two 18% greys, so under any lighting the town renders as a
+           near-black silhouette: a bird's-eye capture of the loaded map read a
+           mean pixel of (66,66,67), with the buildings at 31-57.
+
+           The fix is an ALBEDO MULTIPLY, not more light: the sun and ambient
+           are already tuned for the morning, and raising them further would
+           blow out every other prop on the map (tanks, flags, FX). Colour is
+           multiplied in linear space, which is exactly the knob for "this
+           surface is darker than the light says it should be" — 2.3x takes 18%
+           grey to 41% and warms it a little, which is what sunlit pale stone
+           looks like. Measured after the lift: mean (113,110,108) from above,
+           the layout legible at a glance.
+
+           Scoped to Town by URL and deduped by material uuid, because every
+           mesh in this map shares that one material and multiplying it per mesh
+           would compound. */
+        if(/town/i.test(String(url || ''))){
+          try {
+            const seen = new Set();
+            grp.traverse(o => {
+              if(!o.isMesh || !o.material) return;
+              const mats = Array.isArray(o.material) ? o.material : [o.material];
+              for(const m of mats){
+                if(!m || !m.color || seen.has(m.uuid)) continue;
+                seen.add(m.uuid);
+                m.color.setRGB(2.30, 2.20, 2.05);
+                m.needsUpdate = true;
+              }
+            });
+          } catch(e){}
+        }
+        /* Helper meshes are authored into these maps as authoring helpers,
+           not as geometry: a flat plane for the kill zone, a volume bounding a
+           bot's patrol area. They must never be seen, never enter the physics
+           trimesh, never be cover, and never become a SOLID box.
+
+           There are THREE different things under the old single regex, and
            conflating them is what put an invisible wall in the middle of the
            map:
 
@@ -1846,27 +2161,35 @@ grp.traverse(o => {
                                 the trimesh, isCollider turns them into the one
                                 cheap box collider _sandboxBuildTrimesh builds.
 
-             barrier / void / zone / trigger / sensor / spawn / detection
+             void / zone / trigger / sensor / spawn / detection
                                 pure helpers. Rapier built a 10-unit-tall box
                                 around every one of them, and they are not
-                                small: Spacestation's BARRIER is 218 x 114 x 218
-                                world units sitting on the arena centre, and
-                                Prototype's is 247 x 48 x 240. A tank spawning
-                                inside one is inside a solid block; driving
-                                across the map, it is the wall players hit with
-                                nothing in front of them. Testgrounds' bot
-                                detection cube (47 units, ~40 units off centre)
-                                is the one they hit in the tutorial.
+                                small. Testgrounds' bot detection cube (47
+                                units, ~40 units off centre) is the one players
+                                hit in the tutorial.
 
-           So only the proxy names get isCollider. Helpers get noPhysics alone,
-           which every consumer already respects: the trimesh skips them, the
-           cover list skips them (noPhysics || isCollider), and the box-collider
-           registration has nothing to build. */
+             barrier            THE OPPOSITE: authored perimeter geometry, not
+                                a helper. Spacestation's BARRIER is four walls
+                                around the arena (218 x 114 x 218 world units at
+                                scale 109) and Prototype ships the same kind of
+                                four-wall perimeter. Hiding it and flagging it
+                                noPhysics is what deleted the visible edge of
+                                the station and let tanks drive straight into
+                                the void. It stays visible and it goes into the
+                                trimesh like any other wall; only its oversized
+                                bounding box is kept out of the cover list by
+                                _registerGLBCoverPoints.
+
+           So only the proxy names get isCollider. Pure helpers get noPhysics
+           alone, which every consumer already respects: the trimesh skips
+           them, the cover list skips them (noPhysics || isCollider), and the
+           box-collider registration has nothing to build. */
         try { grp.traverse(o => {
           if(!o || !o.isMesh || !o.name) return;
           const nm = o.name;
           const isProxy = /collider|hitbox/i.test(nm);
-          const isHelper = /barrier|void|detection|zone|trigger|sensor|spawn/i.test(nm);
+          /* `barrier` is deliberately NOT in this list -- see the note above. */
+          const isHelper = /void|detection|zone|trigger|sensor|spawn/i.test(nm);
           if(!isProxy && !isHelper) return;
           o.visible = false;
           o.castShadow = false; o.receiveShadow = false;
@@ -1881,17 +2204,61 @@ grp.traverse(o => {
             if(isProxy) c.userData.isCollider = true;
           });
         }); } catch(e){}
-        // `Cube` is the generic Blender name for the tutorial zone helper (and
-        // similar authoring helpers). It must not be solid physics, but we keep
-        // it visible so a genuinely authored cube building is not silently
-        // hidden.
-        try { grp.traverse(o => {
-          if(!o || !o.isMesh || !o.name) return;
-          if(!/^cube(\.\d+)?$/i.test(o.name.trim())) return;
-          o.userData = o.userData || {};
-          o.userData.noPhysics = true;
-          o.traverse(c => { if(c.isMesh){ c.userData = c.userData || {}; c.userData.noPhysics = true; } });
-        }); } catch(e){}
+        /* A BARE `Cube` IS NOT AUTOMATICALLY A HELPER.
+
+           This used to flag every mesh whose name matched
+           /^cube(\.\d+)?$/i -- which in Blender means `Cube`, `Cube.001`,
+           `Cube.002` ... i.e. almost every crate, platform and building ever
+           authored with the default object name. On Spacestation that is the
+           raised platform in the middle of the station; on the other maps it is
+           whole city blocks. They were all left out of the physics trimesh, so
+           tanks drove through solid-looking scenery like ghosts and the centre
+           of the map looked like it had an invisible object in it.
+
+           Only Testgrounds uses that default name for an actual trigger volume
+           (its bot-detection cube), so the exception is scoped to that map
+           instead of being applied to every level. */
+        /* THE TOWN'S `barrier` IS A BOUNDARY, NOT SCENERY — hide it, keep it
+           solid.
+
+           town.glb authors a four-wall `barrier` box at ±120 world units, 89
+           units tall, around a town whose own ground runs out to ±186. That is
+           the level's arena edge: it is where the ground stops being walkable
+           and where this file's ten spawn markers sit (the furthest blue pad is
+           6 units inside it).
+
+           What it CANNOT be is visible, because a third-person camera does not
+           fit inside a 240-unit box when the player spawns 6 units from one
+           wall: measured live, the camera parks 53 units BEYOND the wall at
+           spawn and the wall fills the top 60% of the screen, town and tank
+           hidden behind it. Hiding the mesh keeps every one of its triangles in
+           the physics trimesh below — this sets `visible` only and never
+           `noPhysics`, which is the distinction the helper rules above get
+           wrong for a wall you still want to collide with. */
+        const hideBarrier = /town|cargo/i.test(String(url || ''));
+        if(hideBarrier){
+          try { grp.traverse(o => {
+            if(!o || !o.name || o.name.toLowerCase() !== 'barrier') return;
+            o.visible = false;
+            o.castShadow = false; o.receiveShadow = false;
+            o.traverse(c => { if(c.isMesh) c.visible = false; });
+          }); } catch(e){}
+        }
+
+        const isTutorialMap = /testgrounds|tutorial/i.test(String(url || ''));
+        if(isTutorialMap){
+          try { grp.traverse(o => {
+            if(!o || !o.isMesh || !o.name) return;
+            if(!/^cube(\.\d+)?$/i.test(o.name.trim())) return;
+            o.userData = o.userData || {};
+            o.userData.noPhysics = true;
+            o.traverse(c => { if(c.isMesh){ c.userData = c.userData || {}; c.userData.noPhysics = true; } });
+          }); } catch(e){}
+        }
+        /* The cargo sheets are ramps onto the containers; their feet float --
+           see _lowerFloatingRamps above for the measurements and the tests a
+           mesh has to pass before it is touched. */
+        try { this._lowerFloatingRamps(grp); } catch(e){}
         // Replace the previous map only now that the replacement is ready, so
         // the arena is never empty between maps. hideDefaults() is deliberately
         // here too (not in the mode-start functions): hiding the default arena
@@ -1899,6 +2266,12 @@ grp.traverse(o => {
         // as the GLB took to download — with no previous GLB to cover it, that
         // was a blank void behind the HUD.
         this.hideDefaults();
+        /* The loaded map's own time of day, applied after hideDefaults() so it
+           wins over the void backdrop that call just installed. Every map load
+           goes through here, so this also RESETS the rig for a map that does
+           not ask for weather of its own -- Town's morning can never leak into
+           the next match. */
+        this.applyMapLighting(url);
         this._disposeGLBGroup();
         this.scene.add(grp);
         this._glbGroup = grp;
@@ -2023,6 +2396,30 @@ grp.traverse(o => {
               c.userData.noPhysics = true;
               c.userData.isVoid = true;
             });
+          }
+
+          /* TEAM-NAMED FLAGS: `blueflag` / `redflag`.
+
+             THE FLAG BRANCH BELOW CANNOT SEE THESE. It is anchored to
+             `^flag[.\d]*$`, so a map that labels its objective by team -- which
+             is the clearest way to author a capture-the-flag map, and what
+             town.glb does -- matched nothing at all. Worse than nothing: the
+             spawn classification further down tests `lower.includes('blue')`,
+             so `blueflag` was collected as a SIXTH BLUE SPAWN POINT and a tank
+             respawned standing on top of its own objective.
+
+             Recorded here, with the team carried on the mark, and RETURNED
+             before the spawn loop can claim it. StealFlag._resolveFlags reads
+             `m.team` first, so these now land on the right side by name instead
+             of by whichever spawn cluster happens to be nearer. */
+          const teamFlag = /^(blue|red)[._\s-]?flag[.\d]*$/.exec(lower);
+          if(teamFlag){
+            const tp = new THREE.Vector3();
+            o.getWorldPosition(tp);
+            if(!this._glbFlags) this._glbFlags = [];
+            this._glbFlags.push({ x: tp.x, y: tp.y, z: tp.z, team: teamFlag[1], name: o.name });
+            if(!this._glbFlag) this._glbFlag = this._glbFlags[0];
+            return;
           }
 
           if(/^flag[.\d]*$/.test(lower)){
@@ -2315,12 +2712,21 @@ grp.traverse(o => {
 
   setQuality(quality){
     this._quality = quality || 'default';
-    // Fancy gets the 2048 map, everything else 1024. This used to be
-    // 4096 / 2048 — a 4096 shadow map re-renders the entire scene from the
-    // light every single frame and was the single largest GPU cost in the
-    // game, for detail nobody can see at this camera distance.
+    /* Fancy gets 1024, everything else 512. This used to be 4096 / 2048, then
+       2048 / 1024 — and 1024 still measured at roughly TEN MILLISECONDS per
+       shadow update on a Radeon Vega M at 1920x1080, because the cost of this
+       pass is depth fill into the map, not the geometry drawn into it (ninety
+       casters and eleven thousand triangles were not the problem; four
+       megapixels of depth buffer were). It fires every third frame, so it was
+       also the source of the periodic 25 ms stalls that made the adaptive
+       scaler give up and drop the whole game to 60% resolution.
+
+       512 with a tighter focus box (see focusShadows) keeps 0.29 units per
+       texel — slightly sharper than the 1024 map it replaces — for a quarter
+       of the pixels. */
     if(this.sunLight){
-      const s = this._quality === 'fancy' ? 2048 : 1024;
+      this.sunLight.castShadow = (this._quality !== 'low' && this._quality !== 'ultralow');
+      const s = this._quality === 'ultra' ? 1024 : 512;
       if(this.sunLight.shadow.mapSize.width !== s){
         this.sunLight.shadow.mapSize.set(s, s);
         this.sunLight.shadow.map = null;

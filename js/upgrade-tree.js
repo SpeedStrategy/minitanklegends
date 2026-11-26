@@ -46,6 +46,10 @@ window.Progression = (function () {
     EXEC_PCT: 25,           /* Executioner, % more damage vs targets <30%  */
     SHELL_VEL_PCT: 12,      /* Shell velocity, % faster shells             */
     MAX_HP_BONUS: 7,        /* Health node         */
+    DEFENSE_HP: 6,          /* Armor plating node  */
+    BULWARK_PCT: 4,         /* Bulwark, % less damage taken */
+    REPAIR_PCT: 2,          /* Auto-repair, % max HP/s */
+    MEDKIT_PCT: 10,         /* Repair kit, % max HP per kill */
     MAX_DMG_BONUS: 3,       /* Damage node         */
     SPD_BONUS: 3,           /* Speed node, km/h    */
     RICO_BONUS: 4,          /* Ricochet angle, deg */
@@ -209,10 +213,35 @@ window.Progression = (function () {
       max: 1, cost: 1, desc: '- 0.1s fire cooldown',
       req: [{ id: 'regenstr', lvl: 1 }, { id: 'passive', lvl: 2 }], per: { fireS: 0.1 },
     },
+
+    /* ---- DEFENSE PATH (far-right column) ----
+       A survivability branch for the heavy hulls. It deliberately trades
+       tempo for staying power: no damage, no speed, and every number is
+       small enough that a light tank can still out-trade it from cover. */
+    defense: {
+      name: 'Armor plating', col: 'defense', row: 0, gx: 6.5, gy: 0,
+      max: 3, cost: 1, desc: '+ 6 HP',
+      req: [], per: { defHp: 6 },
+    },
+    bulwark: {
+      name: 'Bulwark', col: 'defense', row: 1, gx: 6.5, gy: 1,
+      max: 3, cost: 2, desc: 'Take 4% less damage',
+      req: [{ id: 'defense', lvl: 2 }], per: { bulwark: 4 },
+    },
+    repair: {
+      name: 'Auto-repair', col: 'defense', row: 2, gx: 6.5, gy: 2,
+      max: 2, cost: 3, desc: 'Repair 2% HP/s after 8s out of fire',
+      req: [{ id: 'defense', lvl: 2 }], per: { repairPct: 2 },
+    },
+    medkit: {
+      name: 'Repair kit', col: 'defense', row: 3, gx: 6.5, gy: 3,
+      max: 1, cost: 3, desc: 'Each kill repairs 10% HP',
+      req: [{ id: 'bulwark', lvl: 1 }], per: { medkit: 10 },
+    },
   };
 
-  var COLS = ['health', 'speed', 'damage'];
-  var COL_TITLES = { health: 'SURVIVAL PATH', speed: 'MOBILITY PATH', damage: 'FIREPOWER PATH' };
+  var COLS = ['health', 'speed', 'damage', 'defense'];
+  var COL_TITLES = { health: 'SURVIVAL PATH', speed: 'MOBILITY PATH', damage: 'FIREPOWER PATH', defense: 'DEFENSE PATH' };
   /* Level that finally UNLOCKS the third upgrade tier on the 🌳 radio. */
   var TABS = [
     /* ---- tree opens with the window itself (a level-0 tank has no tech
@@ -374,7 +403,7 @@ window.Progression = (function () {
     var n = {};
     Object.keys(TREE).forEach(function (id) { n[id] = st.nodes[id] || 0; });
 
-    var hpBonus = n.health * KNOBS.MAX_HP_BONUS;
+    var hpBonus = n.health * KNOBS.MAX_HP_BONUS + n.defense * KNOBS.DEFENSE_HP;
     var dmgBonus = n.damage * KNOBS.MAX_DMG_BONUS;
     var speedBonus = n.speed * KNOBS.SPD_BONUS;
     var reverseKmh = n.reverse * KNOBS.REVERSE_BONUS;
@@ -390,6 +419,12 @@ window.Progression = (function () {
        repairing 2.5s sooner; Regen strength adds to the heal rate. */
     var regenDelayS = n.regen > 0 ? KNOBS.REGEN_DELAY - 2.5 * (n.regen - 1) : 0;
     var regenPctS = n.regen > 0 ? KNOBS.REGEN_BASE_PCT + 3 * n.regenstr : 0;
+    /* Auto-repair opens the regen mechanic on its own path, at the standard
+       8s delay; if Field repairs is already running it only adds its rate. */
+    if (n.repair > 0) {
+      if (!regenDelayS) regenDelayS = KNOBS.REGEN_DELAY;
+      regenPctS += n.repair * KNOBS.REPAIR_PCT;
+    }
 
     return {
       levels: n, hpBonus: hpBonus, dmgBonus: dmgBonus, speedBonus: speedBonus,
@@ -399,9 +434,9 @@ window.Progression = (function () {
       chargeMult: chargeMult, passiveRate: passiveRate,
       fireCdS: fireCdS,
       regenDelayS: regenDelayS, regenPctS: regenPctS,
-      armorPct: n.armor * KNOBS.ARMOR_PCT,
+      armorPct: n.armor * KNOBS.ARMOR_PCT + n.bulwark * KNOBS.BULWARK_PCT,
       lastStandPct: n.laststand * KNOBS.LASTSTAND_PCT,
-      scavengePct: n.scavenger * KNOBS.SCAVENGER_PCT,
+      scavengePct: n.scavenger * KNOBS.SCAVENGER_PCT + n.medkit * KNOBS.MEDKIT_PCT,
       overdriveS: n.overdrive * KNOBS.OVERDRIVE_S,
       critPct: n.critical * KNOBS.CRIT_PCT,
       lifestealPct: n.lifesteal * KNOBS.LIFESTEAL_PCT,

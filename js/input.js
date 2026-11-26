@@ -503,15 +503,44 @@ class Input {
       const isFirstMove = (this._camSwipeMouseLastX === 0 && this._camSwipeMouseLastY === 0);
       const dx = e.clientX - this._camSwipeMouseLastX;
       const dy = e.clientY - this._camSwipeMouseLastY;
-      // Capture mouse delta for camera rotation
-      // Dynamic mode: always capture (Tanki Online style - mouse rotates camera)
-      // Other modes: only capture when cameraMouseRotate setting is on and LMB not held
-      if((isDynamic || this.settings.cameraMouseRotate) && !this._camSwipeMouseDown){
+      /* Capture mouse delta for camera rotation.
+
+         Dynamic mode: ALWAYS capture, including while the fire button is
+         held. `!this._camSwipeMouseDown` used to gate this branch, which was
+         right for the drag-to-swipe cameras below (LMB drag = look there) but
+         wrong for the relative-mouse cameras: in dynamic / follow-turret the
+         LMB is the trigger, and the trigger being down is exactly when a
+         player still needs to track the target. Holding fire froze the gun and
+         the whole view until the button came up.
+
+         Other modes: only capture when cameraMouseRotate is on and LMB is not
+         held, because those modes aim with the CURSOR, and dragging must not
+         fight it. */
+      if((isDynamic || this.settings.cameraMouseRotate) && (isDynamic || !this._camSwipeMouseDown)){
         if(!isFirstMove){
           this._camMouseRotateAccum += dx;
         }
         /* Same delta, same dynamic-mode-only gate, for the artillery range. */
         if(isDynamic && !isFirstMove) this._aimRangeAccum += dy;
+        /* THE PITCH AXIS NEEDS THE UNLOCKED PATH TOO.
+
+           It used to be fed only by the pointer-locked branch above, so the
+           vertical half of the aim worked exclusively while the OS pointer was
+           captured. Whenever the lock was refused, dropped on Escape, or the
+           browser simply never granted it, mouse-X still turned the gun (its
+           delta is collected right here) while mouse-Y did nothing at all —
+           which reads exactly as "I cannot move the aim up or down any more".
+
+           Same raw screen delta, same accumulator, same mortar exemption as
+           the locked branch: the artillery owns mouse-Y for range, so the two
+           axes can never fight. */
+        if(isDynamic && !isFirstMove){
+          const gm = this._game();
+          const lt = gm && gm.localTank;
+          if(lt && lt.alive && lt.def && lt.def.shellType !== 'mortar'){
+            this._aimPitchAccum += dy;
+          }
+        }
       }
       this._camSwipeMouseLastX = e.clientX;
       this._camSwipeMouseLastY = e.clientY;
@@ -686,7 +715,27 @@ class Input {
      axis must all follow the LIVE mode, not what the settings screen says. */
   _isEffDynamic(){
     const gm = this._game();
-    if(gm && gm.cameraMode) return gm.cameraMode === 'dynamic';
+    if(gm && gm.cameraMode){
+      if(gm.cameraMode === 'dynamic') return true;
+      /* FOLLOW-TURRET IS A RELATIVE-MOUSE CAMERA TOO, even though the game
+         stores it as 'strategic' + settings.camFollowTurret.
+
+         This predicate is what feeds mouse DELTAS to game.js: the camera
+         rotation accumulator, the artillery range axis, and the pointer-lock
+         request on a canvas click. It used to answer "dynamic" and nothing
+         else, which was true when the follow cameras were still a separate
+         'dynamic' variant. When the view moved behind the gun and became the
+         default, the game kept reading the deltas -- _needsPointerLock(),
+         _updateCrosshair() and the turret-target block in _update all treat
+         strategic+followTurret as dynamic -- but nothing fed them any more.
+
+         The result was a dead mouse in the DEFAULT camera: the cursor was
+         hidden, the view never turned, and the gun could not be swung, which
+         reads as "I can't rotate my camera at all". Anything that asks the
+         game what camera it is really using gets the same answer here. */
+      if(typeof gm._turretFollow === 'function' && gm._turretFollow()) return true;
+      return false;
+    }
     return !!(this.settings && this.settings.cameraMode === 'dynamic');
   }
 

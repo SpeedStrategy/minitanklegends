@@ -18,7 +18,7 @@
    WHAT HAPPENS TO A FLAG THAT IS OUT IN THE FIELD
    ───────────────────────────────────────────────
      carrier dies                   -> flag drops where they fell
-     TEAMMATE touches a dropped own flag -> picks it up
+     TEAMMATE touches a dropped own flag -> flag returns to its spawn
      ENEMY touches a dropped flag   -> flag returns to ITS OWN base
      ENEMY touches our flag at home -> they steal it
      TEAMMATE touches our flag at home -> nothing to do
@@ -108,10 +108,14 @@ const StealFlag = (() => {
     const out = [];
 
     for(const m of (marks || [])){
-      let team = null;
+      /* THE MAP'S OWN SIDE WINS. world.js records `team` for a flag whose node
+         is named after one (`blueflag` / `redflag`), which is the unambiguous
+         case — it should never be second-guessed by a distance test. The name
+         string is kept as the fallback for marks loaded from anywhere else. */
+      let team = (m.team === 'blue' || m.team === 'red') ? m.team : null;
       const lower = ((m.name || '') + '').toLowerCase();
-      if(lower.includes('blue')) team = 'blue';
-      else if(lower.includes('red')) team = 'red';
+      if(!team && lower.includes('blue')) team = 'blue';
+      else if(!team && lower.includes('red')) team = 'red';
       if(!team && blueC && redC){
         const dBlue = Math.hypot(m.x - blueC.x, m.z - blueC.z);
         const dRed  = Math.hypot(m.x - redC.x,  m.z - redC.z);
@@ -390,10 +394,32 @@ const StealFlag = (() => {
         );
         ray.camera = _game.camera;
         const hits = ray.intersectObject(_game.scene, true);
+        /* A TANK IS NOT THE GROUND.
+
+           The probe runs after the tanks are spawned, and on a map that authors
+           its flags INSIDE the spawn cluster -- town.glb puts `blueflag` in the
+           middle of the five blue markers -- the first hit under the flag was a
+           tank roof. The flag was then built on top of that tank (measured:
+           7.5 units up on Town, against a ground plane at 0) and hovered there
+           for the whole match, because groundY is fixed at init. */
+        const tankRoots = [];
+        for(const t of (_game.tanks || [])){ if(t && t.root) tankRoots.push(t.root); }
+        const underTank = (obj) => {
+          for(let o = obj; o; o = o.parent){ if(tankRoots.indexOf(o) >= 0) return true; }
+          return false;
+        };
         for(const h of hits){
           const o = h.object;
           if(!o.visible) continue;
           if(o.isSprite || o.isPoints || o.isLine) continue;
+          if(underTank(o)) continue;
+          /* AN OVERLAY IS NOT THE GROUND EITHER. The fog-of-war plane is a
+             map-sized quad floating above the terrain with depthTest off, and
+             it was the first hit under every flag -- so the flags were built on
+             top of it, 5.8 units in the air, on every map. A surface that does
+             not depth-test is drawn on top of the world, not part of it. */
+          const mats = o.material ? (Array.isArray(o.material) ? o.material : [o.material]) : [];
+          if(mats.some(m => m && (m.depthTest === false || (m.transparent && m.depthWrite === false)))) continue;
           if(o.userData && o.userData.noPhysics) continue;
           if(o.userData && o.userData.isVoid) continue;
           /* Skip our own glow discs / sprites from a previous match, if any. */
@@ -555,7 +581,7 @@ const StealFlag = (() => {
     f.groundY = f.homeGroundY;
     if(f.grp){ f.grp.position.set(f.homeX, f.homeGroundY, f.homeZ); f.grp.rotation.y = 0; }
     if(!silent){
-      Menu.toast(f.team === _myTeam() ? 'Your flag is back at base' : 'A dropped flag went back to its base');
+      Menu.toast(f.team === _myTeam() ? 'Your flag is back at its spawn' : 'A dropped flag went back to its base');
       console.log('[flags]', f.team, 'flag returned to base');
     }
   }
@@ -685,9 +711,17 @@ const StealFlag = (() => {
           if(d > r) continue;
 
           if(t.team === f.team){
-            /* TEAMMATE: picks a DROPPED own flag up; at home a teammate's
-               touch does nothing. */
-            if(f.dropped){ _takeFlag(t, f); break; }
+            /* TEAMMATE: TOUCHING A DROPPED OWN FLAG SENDS IT HOME.
+
+               A flag only leaves its base two ways — an enemy carries it, or it
+               drops where its carrier fell — and in both cases what a defender
+               wants is the flag back on its pole. This used to hand a dropped
+               own flag to the teammate instead, who then had to drive it home
+               and wait for a capture; touching it now resets it to the spawn
+               point its base marker already marks, so a defender's one useful
+               move is the one that just works. At home a teammate's touch
+               still does nothing. */
+            if(f.dropped){ _returnFlag(f, false); break; }
             continue;
           }
           /* ENEMY: steals from home; touching a DROPPED flag returns it to

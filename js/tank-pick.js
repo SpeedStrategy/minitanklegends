@@ -15,11 +15,21 @@ window.TankPick = (function(){
 
   var R = null, _scene = null, _cam = null;
   var _thumbs = {};           /* id -> data URL */
+  var _thumbSig = '';         /* cosmetics the cached icons were drawn with */
   var _thumbPending = {};     /* id -> the promise already drawing it */
   var _queue = Promise.resolve();
   var _game = null, _panel = null;
   var _shown = null, _model = null, _yaw = 0.6, _dragging = false, _lastSpin = 0;
   var _raf = 0, _rosterHash = '', _token = 0;
+
+  /* Chrome for the picker. Emoji glyphs (the old \u2694 and trophy) were a font,
+     not an icon: they changed shape per OS and could not take the panel's tint. */
+  var _SVG = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+  /* A chunky star, not crossed swords: the blades read as a close control in the
+     title bar, and a star is the same shape the favourite marker on the cards
+     uses, so the title says "pick a favourite" in one glance. */
+  var ICON_SWORDS = '<svg viewBox="0 0 24 24" fill="currentColor" stroke="#000" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="m12 2.6 2.9 6 6.6 1-4.8 4.6 1.2 6.5-5.9-3.1-5.9 3.1 1.2-6.5L2.5 9.6l6.6-1z"/></svg>';
+  var ICON_TROPHY = '<svg ' + _SVG + '><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 5.5H4.5V8A3.5 3.5 0 0 0 8 11.5M17 5.5h2.5V8A3.5 3.5 0 0 1 16 11.5"/><path d="M12 14v3M9 20h6M10 17h4"/></svg>';
 
   /* ------------------------------------------------------------
      THE ROSTER ICON POSE.
@@ -161,6 +171,87 @@ window.TankPick = (function(){
     return R;
   }
 
+  /* WHAT THE ICONS ARE DRAWN FROM, AND WHY IT CHANGED.
+
+     The cards used to load the raw GLB. That is not what any other screen
+     shows: the garage and the battle build a Tank, which hides the authored
+     HITBOX helpers, converts the materials to toon, draws the ink outlines and
+     stamps the player's style, paints and sprays. The raw load skipped all of
+     it, so a card could show grey collision cubes floating in the hull and a
+     sprayed tank looked bare next to its own hangar model.
+
+     So an icon is now a real Tank, exactly like the main menu garage builds —
+     then the overlay group (health bar, labels) is switched off, because a
+     thumbnail is the tank and nothing else. */
+  function buildPreviewTank(def, id){
+    /* `Tank` is a CLASS DECLARATION, not a window property: it is reachable as
+       the bare identifier and NOT as window.Tank. Asking window for it silently
+       returned undefined and every icon fell back to the raw model — the exact
+       thing this function exists to replace. */
+    var TankCtor = null;
+    try { if(typeof Tank !== 'undefined') TankCtor = Tank; } catch(e){}
+    if(!TankCtor) return null;
+    var t;
+    try {
+      t = new TankCtor(Object.assign({}, def, { playAnims: false }), { physicsWorld: null, materials: 'webgl', meshOutlines: true });
+    } catch(e){ return null; }
+    if(!t || !t.root) return null;
+    var ready = (t._modelReady && t._modelReady.then) ? t._modelReady : Promise.resolve();
+    return ready.catch(function(){ return null; }).then(function(){
+      if(!t.root) return null;
+      /* No overlay for an icon: the HP bar, the drown bar and anything else the
+         battle hangs over a tank are not part of its silhouette. */
+      if(t._overlayGroup) t._overlayGroup.visible = false;
+      /* COSMETICS, IN BATTLE ORDER: style, then paint, then sprays. The Tank
+         constructor already kicks these off; running them again is a no-op for
+         style and paint (both remember what they applied) and gives sprays a
+         promise that resolves once the decals are stamped. */
+      var jobs = [];
+      try {
+        if(window.TankStyles && TankStyles.applyToPreview) jobs.push(TankStyles.applyToPreview(t.root, id));
+      } catch(e){}
+      try {
+        if(window.TankSprays && TankSprays.apply) jobs.push(TankSprays.apply(t, { preview: true }));
+      } catch(e){}
+      return Promise.all(jobs).catch(function(){}).then(function(){
+        if(!t.root) return null;
+        /* Fit by the model's own footprint: Tank has already scaled/oriented
+           the model the way battle does, so this only normalises the size. */
+        var holder = new THREE.Group();
+        t.root.position.set(0, 0, 0);
+        var box = new THREE.Box3().setFromObject(t.root);
+        var size = box.getSize(new THREE.Vector3());
+        var foot = Math.max(size.x, size.z);
+        if(foot > 0.001) t.root.scale.multiplyScalar(4.4 / foot);
+        box = new THREE.Box3().setFromObject(t.root);
+        var c = box.getCenter(new THREE.Vector3());
+        t.root.position.sub(c);
+        holder.add(t.root);
+        return holder;
+      });
+    });
+  }
+
+  /* What the icons depend on besides the tank id. Any of these changing means
+     every cached icon is out of date: the player just equipped a style, a spray
+     or a paint and expects the cards (and the end-of-battle cards, which use
+     the same thumbnails) to show it. */
+  function cosmeticsSig(){
+    try {
+      var styles = window.TankStyles ? (localStorage.getItem('tankparty_styles') || '') : '';
+      var sprays = window.TankSprays ? (localStorage.getItem(TankSprays.KEY || 'tankparty_sprays') || '') : '';
+      var paints = window.TankPaints ? (localStorage.getItem('tankparty_paints') || '') : '';
+      return styles + '|' + sprays + '|' + paints;
+    } catch(e){ return ''; }
+  }
+  function dropStaleIcons(){
+    var sig = cosmeticsSig();
+    if(sig === _thumbSig) return;
+    _thumbSig = sig;
+    _thumbs = {};
+    _thumbPending = {};
+  }
+
   /* The tank as a group: nose toward +Z, longest side 4.4 units, centred. */
   function buildModel(id){
     var def = TANKS[id];
@@ -197,6 +288,10 @@ window.TankPick = (function(){
       var probed = Models._probePromise ? Promise.resolve(Models._probePromise).catch(function(){}) : Promise.resolve();
       return probed.then(function(){
         if(!Models.hasModel(def.model)) return fallback();
+        var built = buildPreviewTank(def, id);
+        if(built) return built.then(function(g){ return g || fallback(); }).catch(fallback);
+        /* No Tank class on this page (a stripped build): the raw model is still
+           closer than a box, just without the cosmetics. */
         return Models.load(def.model).then(function(g){ return g ? fit(g) : fallback(); }).catch(fallback);
       }).catch(fallback);
     }
@@ -207,6 +302,7 @@ window.TankPick = (function(){
      they all share the one WebGL context, and the result is cached as a
      data URL - a card never costs a second render. */
   function thumb(id){
+    dropStaleIcons();
     if(_thumbs[id]) return Promise.resolve(_thumbs[id]);
     if(_thumbPending[id]) return _thumbPending[id];
     var job = _queue.then(function(){
@@ -238,8 +334,21 @@ window.TankPick = (function(){
     return job;
   }
 
+  /* EVERY CARD IN ALPHABETICAL ORDER.
+
+     TANK_ORDER is the roster's authoring order, which is roughly by tier and
+     reads as random on a wall of thumbnails: "predator" sat between
+     "demolisher" and "grom", and finding a known tank meant reading every
+     card. The strip is now sorted by the NAME THE CARD PRINTS (def.name, not the
+     id), so the screen reads like a list and the same tank is in the same place
+     every match. localeCompare, not <, because it has to agree with the sort
+     players expect for names (and not throw on a missing name). */
   function pickableIds(){
-    return TANK_ORDER.filter(function(id){ return id !== 'tankdisplay' && id !== 'dummy' && TANKS[id]; });
+    return TANK_ORDER
+      .filter(function(id){ return id !== 'tankdisplay' && id !== 'dummy' && TANKS[id]; })
+      .sort(function(a, b){
+        return String(TANKS[a].name || a).localeCompare(String(TANKS[b].name || b), undefined, { sensitivity: 'base' });
+      });
   }
 
   function esc(v){ return String(v == null ? '' : v).replace(/[&<>"]/g, function(c){ return { '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]; }); }
@@ -305,12 +414,18 @@ window.TankPick = (function(){
     var strip = _panel.querySelector('.tkp-strip');
     var cur = _game.localTank ? _game.localTank.def.id : null;
     var favs = _game._tankFavorites || [];
-    var ids = pickableIds().sort(function(a, b){ return (favs.indexOf(a) >= 0 ? 0 : 1) - (favs.indexOf(b) >= 0 ? 0 : 1); });
+    /* Sorted by name already (see pickableIds). Favourites used to be hoisted to
+       the front here, which undid that order on the very screen it was for; the
+       star is a marker now, not a sort key. */
+    var ids = pickableIds();
     var keep = strip.scrollLeft;
-    strip.innerHTML = ids.map(function(id){
-      return '<div class="tkp-card' + (id === cur ? ' on' : '') + '" data-id="' + id + '">' +
-        '<span class="tkp-star' + (favs.indexOf(id) >= 0 ? ' on' : '') + '" data-star="' + id + '">★</span>' +
-        '<img alt="" draggable="false"><em>' + esc(TANKS[id].name) + '</em></div>';
+    strip.innerHTML = ids.map(function(id, i){
+      return '<div class="tkp-card' + (id === cur ? ' on' : '') + '" data-id="' + id + '" style="--i:' + i + '">' +
+        '<span class="tkp-star' + (favs.indexOf(id) >= 0 ? ' on' : '') + '" data-star="' + id + '" title="Favourite">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3.4 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8L3.5 9.6l5.9-.9z"/></svg>' +
+        '</span>' +
+        '<img alt="" draggable="false"><em>' + esc(TANKS[id].name) + '</em>' +
+      '</div>';
     }).join('');
     strip.scrollLeft = keep;
     strip.querySelectorAll('.tkp-card').forEach(function(card){
@@ -388,8 +503,13 @@ window.TankPick = (function(){
     if(!_panel) return;
     if(!_panel.querySelector('.tkp-stage')){
       _panel.innerHTML =
-        '<div class="tkp-title"><span class="tkp-title-icon">\u2694</span> PICK YOUR TANK <span class="tkp-title-icon">\u2694</span></div>' +
-        '<div class="tkp-team"><div class="tkp-head">\u{1F3C6} YOUR SQUAD</div><div class="tkp-team-list"></div></div>' +
+        '<div class="tkp-title">' +
+          '<span class="tkp-title-icon">' + ICON_SWORDS + '</span>' +
+          '<span class="tkp-title-text">PICK YOUR TANK</span>' +
+          '<span class="tkp-title-icon">' + ICON_SWORDS + '</span>' +
+          '<span class="tkp-count">' + pickableIds().length + ' TANKS \u00b7 A\u2013Z</span>' +
+        '</div>' +
+        '<div class="tkp-team"><div class="tkp-head">' + ICON_TROPHY + ' YOUR SQUAD</div><div class="tkp-team-list"></div></div>' +
         '<div class="tkp-main">' +
           '<div class="tkp-stage" title="Drag to spin"></div>' +
           '<div class="tkp-info"><div class="tkp-name"></div><div class="tkp-desc"></div><div class="tkp-bars"></div><div class="tkp-super"></div></div>' +
@@ -459,5 +579,9 @@ window.TankPick = (function(){
     if(el && el.parentNode) el.parentNode.removeChild(el);
   }
 
-  return { open: open, refreshTeam: renderRoster, showVs: showVs, hideVs: hideVs, thumb: thumb };
+  /* Exposed so a screen that changes cosmetics can force the next thumb() to
+     redraw without knowing how the cache is keyed. */
+  function invalidate(){ _thumbSig = ''; _thumbs = {}; _thumbPending = {}; }
+
+  return { open: open, refreshTeam: renderRoster, showVs: showVs, hideVs: hideVs, thumb: thumb, invalidate: invalidate };
 })();

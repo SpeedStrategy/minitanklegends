@@ -1,0 +1,497 @@
+/* ============================================================================
+   ui-pro-settings-cartoon.css — settings menu in the game's cartoon language
+   ----------------------------------------------------------------------------
+   Replaces the neon/HUD skin from ui-pro.css's settings block with the game's
+   own cartoon language (Lilita One labels, 3px black outlines, hard offset
+   shadows, orange accent) and restores the original, working layout: a
+   fullscreen card with a left tab rail and a content column. The SVG tab icons
+   added by Menu._decorateSettings() are kept; only their colouring changes.
+
+   Loaded AFTER ui-pro.css so these rules win. Clan briefing keeps ui-pro.css.
+   ========================================================================= */
+
+#menu-settings .menu-card{
+  width: 100%;
+  max-width: 100vw;
+  height: 100vh;
+  max-height: 100vh;
+  margin: 0;
+  padding: 14px 20px 16px;
+  border-radius: 0;
+  border: 0;
+  background: linear-gradient(180deg, #2a2a2e 0%, #17171a 100%);
+  box-shadow: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+}
+
+#menu-settings h2{
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 26px;
+  letter-spacing: 3px;
+  text-transform: uppercase;
+  color: #fff;
+  line-height: 1.05;
+  text-shadow: 0 3px 0 #000;
+  margin: 0;
+}
+#menu-settings h2::before{
+  content: '⚙';
+  display: block;
+  margin-bottom: 6px;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 11px;
+  letter-spacing: 2.4px;
+  color: #ffd24a;
+  text-shadow: 0 2px 0 #000;
+}
+
+#menu-settings .settings-topbar{ margin: 0; gap: 8px; }
+#menu-settings .settings-btn{
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  color: #fff;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 12px;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  text-shadow: 0 2px 0 #000;
+  box-shadow: 0 4px 0 rgba(0,0,0,.85);
+  cursor: pointer;
+  transition: transform .12s, box-shadow .12s, background .12s;
+}
+#menu-settings .settings-btn:hover{
+  transform: translateY(-2px);
+  box-shadow: 0 6px 0 rgba(0,0,0,.85);
+  background: #3a3a40;
+}
+#menu-settings .settings-btn:active{
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 rgba(0,0,0,.85);
+}
+#menu-settings .settings-btn-primary{
+  background: linear-gradient(180deg, #ffab2e 0%, #f07f0d 100%);
+  color: #1c1206;
+  text-shadow: 0 1px 0 rgba(255,255,255,.4);
+}
+#menu-settings .settings-btn-primary:hover{
+  background: linear-gradient(180deg, #ffc04a 0%, #f58a18 100%);
+  color: #1c1206;
+}
+
+#menu-settings .settings-layout{
+  display: flex;
+  gap: 0;
+  min-height: 0;
+  flex: 1;
+  overflow: hidden;
+}
+
+#menu-settings .settings-tabs{
+  flex-shrink: 0;
+  width: 170px;
+  padding: 6px 4px 6px 0;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  border-right: 3px solid #000;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+}
+
+#menu-settings .settings-tab{
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 11.5px;
+  letter-spacing: 1.4px;
+  text-transform: uppercase;
+  color: #fff;
+  opacity: 1;
+  text-shadow: 0 2px 0 #000;
+  box-shadow: 0 4px 0 #000;
+  cursor: pointer;
+  transition: transform .12s, box-shadow .12s, background .12s, color .12s;
+}
+#menu-settings .settings-tab:hover{
+  transform: translateY(-2px);
+  box-shadow: 0 6px 0 #000;
+  background: #3a3a40;
+}
+#menu-settings .settings-tab:active{
+  transform: translateY(2px);
+  box-shadow: 0 1px 0 #000;
+}
+#menu-settings .settings-tab.active{
+  color: #1c1206;
+  font-weight: 700;
+  background: linear-gradient(180deg, #ffab2e 0%, #f07f0d 100%);
+  border: 3px solid #000;
+  box-shadow: 0 4px 0 #000, inset 0 0 0 2px #ffd88a;
+}
+#menu-settings .settings-tab-idx{
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: #6a6a72;
+  text-shadow: none;
+}
+#menu-settings .settings-tab.active .settings-tab-idx{ color: #1c1206; }
+#menu-settings .settings-tab-ico{
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  color: #fff;
+  filter: drop-shadow(0 2px 0 #000);
+  transition: color .14s, filter .14s;
+}
+#menu-settings .settings-tab-ico svg{ width: 18px; height: 18px; }
+#menu-settings .settings-tab:hover .settings-tab-ico{ color: #fff; }
+#menu-settings .settings-tab.active .settings-tab-ico{
+  color: #fff;
+  filter: drop-shadow(0 1px 0 rgba(0,0,0,.5));
+}
+#menu-settings .settings-tab-label{
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#menu-settings .settings-content{
+  flex: 1;
+  min-width: 0;
+  padding: 4px 0 0 18px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+#menu-settings .settings-content::-webkit-scrollbar{ width: 8px; }
+#menu-settings .settings-content::-webkit-scrollbar-track{ background: #131316; }
+#menu-settings .settings-content::-webkit-scrollbar-thumb{
+  background: #4a4a50;
+  border: 2px solid #131316;
+  border-radius: 999px;
+}
+
+/* grid host: dense collage of varied-size cards (photo-album feel) */
+#menu-settings .set-grid{
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-auto-flow: dense;
+  gap: 8px;
+  align-content: start;
+}
+#menu-settings .set-grid > .set-card:nth-child(3n){
+  grid-column: span 2;
+}
+@media (max-width: 1320px){
+  #menu-settings .set-grid{ grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #menu-settings .set-grid > .set-card:nth-child(3n){ grid-column: span 1; }
+}
+@media (max-width: 820px){
+  #menu-settings .set-grid{ grid-template-columns: minmax(0,1fr); }
+}
+
+#menu-settings .set-card{
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 8px 10px 9px 10px;
+  border-radius: 10px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  box-shadow: 0 3px 0 rgba(0,0,0,.85);
+  transition: transform .12s, box-shadow .12s, background .12s;
+}
+#menu-settings .set-card:hover{
+  transform: translateY(-2px);
+  box-shadow: 0 6px 0 rgba(0,0,0,.85);
+  background: #3a3a40;
+}
+#menu-settings .set-card-wide{ grid-column: 1 / -1; }
+#menu-settings .set-card:empty{ display: none; }
+
+#menu-settings .set-card::before{ display: none; }
+
+#menu-settings .set-card label{
+  display: block;
+  margin: 0;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 11.5px;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  line-height: 1.4;
+  color: #fff;
+  text-shadow: 0 2px 0 #000;
+}
+#menu-settings .set-card label b,
+#menu-settings .set-card label span{ color: #ffd24a; }
+#menu-settings .set-card-toggle label,
+#menu-settings .set-card label:has(input[type="checkbox"]){
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 13px;
+  letter-spacing: 0;
+  text-transform: none;
+  text-shadow: none;
+  color: #e8e8ec;
+}
+#menu-settings .set-card .hint{
+  margin: 0;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #b0b0b8;
+}
+#menu-settings .set-card input[type="color"]{
+  width: 100%;
+  height: 34px;
+  border-radius: 8px;
+  border: 3px solid #000;
+  background: #1a1a1d;
+  cursor: pointer;
+  box-shadow: 0 3px 0 rgba(0,0,0,.85);
+}
+#menu-settings .set-card input[type="range"]{ width: 100%; }
+#menu-settings .set-card .seg{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(58px, 1fr));
+  gap: 5px;
+  margin: 0;
+}
+#menu-settings .set-card .seg-opt{
+  padding: 8px 6px;
+  border-radius: 8px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  color: #fff;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 10.5px;
+  letter-spacing: .8px;
+  text-transform: uppercase;
+  text-align: center;
+  text-shadow: 0 2px 0 #000;
+  box-shadow: 0 3px 0 rgba(0,0,0,.85);
+  cursor: pointer;
+  transition: transform .12s, box-shadow .12s, background .12s;
+}
+#menu-settings .set-card .seg-opt:hover{
+  transform: translateY(-2px);
+  box-shadow: 0 5px 0 rgba(0,0,0,.85);
+  background: #3a3a40;
+}
+#menu-settings .set-card .seg-opt.active{
+  background: linear-gradient(180deg, #ffab2e 0%, #f07f0d 100%);
+  color: #1c1206;
+  border: 3px solid #000;
+  text-shadow: 0 1px 0 rgba(255,255,255,.4);
+  box-shadow: 0 3px 0 rgba(0,0,0,.85), inset 0 0 0 2px #ffd88a;
+}
+#menu-settings .set-card .aim-styles-btn{
+  align-self: flex-start;
+  border-radius: 10px;
+  padding: 8px 14px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  color: #fff;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 11px;
+  letter-spacing: 1px;
+  text-transform: uppercase;
+  text-shadow: 0 2px 0 #000;
+  box-shadow: 0 4px 0 rgba(0,0,0,.85);
+  cursor: pointer;
+}
+#menu-settings .set-card .settings-action-row{
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 2px dashed #4a4a50;
+  background: rgba(255,255,255,.04);
+}
+#menu-settings .set-card input[type="range"]{
+  accent-color: #ffab2e;
+}
+
+/* bind list: pack keybinds into two columns so the controls tab fits without scroll */
+#menu-settings #bind-list{
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 4px 12px;
+  align-content: start;
+}
+#menu-settings .bind-row{
+  padding: 5px 8px;
+  min-height: 0;
+  border-radius: 8px;
+  border: 2px solid #000;
+  background: #2c2c30;
+  box-shadow: 0 2px 0 rgba(0,0,0,.85);
+}
+#menu-settings .bind-row .bl{
+  font-size: 11px;
+  letter-spacing: .6px;
+}
+
+/* back button inside content */
+#menu-settings .settings-content > .btn-back{
+  position: sticky;
+  bottom: 0;
+  margin-top: 12px;
+  align-self: flex-start;
+  padding: 9px 16px;
+  border-radius: 10px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  color: #fff;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 12px;
+  letter-spacing: 1.2px;
+  text-transform: uppercase;
+  text-shadow: 0 2px 0 #000;
+  box-shadow: 0 4px 0 rgba(0,0,0,.85);
+  cursor: pointer;
+}
+#menu-settings .settings-content > .btn-back:hover{
+  transform: translateY(-2px);
+  box-shadow: 0 6px 0 rgba(0,0,0,.85);
+  background: #3a3a40;
+}
+
+/* tab content entrance */
+@keyframes setCardIn{
+  from{ opacity: 0; transform: translateY(10px) scale(.985); }
+  to  { opacity: 1; transform: none; }
+}
+#menu-settings .tab-content.active .set-card{
+  animation: setCardIn .3s cubic-bezier(.22,.8,.28,1) both;
+}
+
+@media (max-width: 980px){
+  #menu-settings .settings-layout{
+    flex-direction: column;
+  }
+  #menu-settings .settings-tabs{
+    width: 100%;
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    border-right: 0;
+    border-bottom: 3px solid #000;
+    padding: 0 0 6px 0;
+  }
+  #menu-settings .settings-tab{
+    flex: 0 0 auto;
+    border-radius: 10px;
+  }
+  #menu-settings .settings-tab.active{ border-right-color: transparent; }
+}
+
+@media (prefers-reduced-motion: reduce){
+  #menu-settings .tab-content.active .set-card{ animation: none !important; }
+}
+
+/* ==========================================================================
+   CLAN BRIEFING — same cartoon language, toned-down neon
+   ========================================================================= */
+
+#clan-intro{
+  background: rgba(8,8,10,.92);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+#clan-intro .ci-shell{
+  border-radius: 16px;
+  border: 3px solid #000;
+  background: linear-gradient(180deg, #2a2a2e 0%, #17171a 100%);
+  box-shadow: 0 12px 0 rgba(0,0,0,.85);
+}
+#clan-intro .ci-scan{ display: none; }
+#clan-intro .ci-kicker{
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 10.5px;
+  letter-spacing: 2.4px;
+  color: #ffd24a;
+  text-shadow: 0 2px 0 #000;
+}
+#clan-intro .ci-live{
+  background: #ffab2e;
+  box-shadow: 0 0 8px rgba(255,171,46,.8);
+}
+#clan-intro .ci-title{
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  color: #fff;
+  text-shadow: 0 3px 0 #000;
+  letter-spacing: 2.5px;
+}
+#clan-intro .ci-title em{
+  background: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  color: #ffd24a;
+  font-style: normal;
+}
+#clan-intro .ci-sub{ color: #b0b0b8; font-family: 'Fredoka', 'Nunito', sans-serif; }
+#clan-intro .ci-step{
+  border-radius: 12px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  box-shadow: 0 4px 0 rgba(0,0,0,.85);
+}
+#clan-intro .ci-step::after{ background-image: repeating-linear-gradient(90deg, #ffd24a 0 6px, transparent 6px 12px); }
+#clan-intro .ci-step-no{ color: #ffd24a; font-family: 'Lilita One', 'Fredoka', sans-serif; }
+#clan-intro .ci-step b{ font-family: 'Lilita One', 'Fredoka', sans-serif; color: #fff; text-shadow: 0 2px 0 #000; }
+#clan-intro .ci-step span:last-child{ color: #b0b0b8; }
+#clan-intro .ci-panel{
+  border-radius: 12px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  box-shadow: 0 4px 0 rgba(0,0,0,.85);
+}
+#clan-intro .ci-panel-crate{ box-shadow: 0 4px 0 rgba(0,0,0,.85), inset 0 0 0 2px #ffd24a; }
+#clan-intro .ci-panel-head b{ font-family: 'Lilita One', 'Fredoka', sans-serif; color: #fff; text-shadow: 0 2px 0 #000; }
+#clan-intro .ci-panel-head span{ color: #b0b0b8; }
+#clan-intro .ci-ico{
+  border-radius: 10px;
+  border: 3px solid #000;
+  background: #1a1a1d;
+  color: #ffd24a;
+  box-shadow: 0 3px 0 rgba(0,0,0,.85);
+}
+#clan-intro .ci-panel-crate .ci-ico{ color: #ffab2e; }
+#clan-intro .ci-bar{ border: 3px solid #000; background: #1a1a1d; border-radius: 999px; }
+#clan-intro .ci-bar-fill{ background: linear-gradient(90deg,#ffab2e,#ffd24a); box-shadow: none; }
+#clan-intro .ci-bar-tag{ color: #fff; text-shadow: 0 1px 0 #000; }
+#clan-intro .ci-facts li{ color: #b0b0b8; border-bottom: 2px dashed #4a4a50; }
+#clan-intro .ci-facts li b{ color: #ffd24a; }
+#clan-intro .ci-drop, #clan-intro .ci-drops li{ border: 2px solid #000; background: #2c2c30; border-radius: 8px; color: #e8e8ec; }
+#clan-intro .ci-drops b{ color: #ffab2e; }
+#clan-intro .ci-note{ color: #b0b0b8; }
+#clan-intro .ci-chip{
+  border-radius: 999px;
+  border: 3px solid #000;
+  background: #2c2c30;
+  color: #fff;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  text-shadow: 0 2px 0 #000;
+  box-shadow: 0 3px 0 rgba(0,0,0,.85);
+}
+#clan-intro .ci-chip svg{ color: #ffd24a; }
+#clan-intro .ci-foot{ border-top: 3px solid #000; }
+#clan-intro .ci-go{ border-radius: 10px; }
+#clan-intro .ci-alt{ border-radius: 10px; }

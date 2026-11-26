@@ -191,47 +191,38 @@ const BaseDefend = (() => {
     const grp = new THREE.Group();
     grp.position.set(spot.x, groundY, spot.z);
 
-    /* Core. The hit volume (HIT_R) is derived from `s`, so this box and the
-       shell test are the same size by construction. */
-    const coreMat = Toon.mat({
-      color: teamHex, emissive: teamHex, emissiveIntensity: 0.18,
-      transparent:true, opacity:0.94,
-    });
-    const core = new THREE.Mesh(new THREE.BoxGeometry(s, s * 0.82, s), coreMat);
-    core.position.y = s * 0.41 + s * 0.06;
-    core.castShadow = true; core.receiveShadow = true;
-    grp.add(core);
+    /* THE BASE IS THE MODEL NOW.
+
+       It used to be a team-coloured cube in a cage of posts. It is now
+       assets/basedefendturret.glb — a hull with a working cannon on top — and
+       the hit volume (HIT_R, derived from `s`) is still the thing the shell
+       test measures, so the model is SCALED ONTO that footprint rather than
+       the other way round. What can be shot at and what is drawn stay the same
+       object, which is the only reason the old cube was sized from `s` too.
+
+       The GLB arrives asynchronously and may not arrive at all. The plinth and
+       the team ring below carry the silhouette in the meantime, so an objective
+       is never invisible. */
 
     /* Plinth. Dark, wider and flatter, so the base reads as a building standing
-       on the ground rather than a cube hovering over it. */
+       on the ground rather than a turret parked on the terrain. */
     const plinthMat = Toon.mat({ color: 0x1b2030, emissive: 0x000000, emissiveIntensity: 0 });
     const plinth = new THREE.Mesh(new THREE.BoxGeometry(s * 1.16, s * 0.14, s * 1.16), plinthMat);
     plinth.position.y = s * 0.07;
     plinth.receiveShadow = true;
     grp.add(plinth);
 
-    /* Corner posts + top rail, in a brighter tint of the team colour. These are
-       what make the silhouette legible from across the arena, which is the whole
-       job of an objective marker in a mode where the camera is behind a tank. */
-    const trimMat = Toon.mat({
+    /* Team ring, painted on the plinth's top face. Footprint marker, fallback
+       silhouette, and the surface the hit flash is read on. */
+    const coreMat = Toon.mat({
       color: teamHex, emissive: teamHex, emissiveIntensity: 0.55,
+      transparent:true, opacity:0.95,
     });
-    const t = s * 0.075;
-    const postH = s * 0.9;
-    for(const sx of [-1, 1]) for(const sz of [-1, 1]){
-      const post = new THREE.Mesh(new THREE.BoxGeometry(t, postH, t), trimMat);
-      post.position.set(sx * (half - t), s * 0.06 + postH / 2, sz * (half - t));
-      post.castShadow = true;
-      grp.add(post);
-    }
-    const railGeoLR = new THREE.BoxGeometry(s, t, t);
-    const railGeoFB = new THREE.BoxGeometry(t, t, s);
-    const railY = s * 0.06 + postH;
-    const railA = new THREE.Mesh(railGeoLR, trimMat); railA.position.set(0, railY,  half - t);
-    const railB = new THREE.Mesh(railGeoLR, trimMat); railB.position.set(0, railY, -(half - t));
-    const railC = new THREE.Mesh(railGeoFB, trimMat); railC.position.set( half - t, railY, 0);
-    const railD = new THREE.Mesh(railGeoFB, trimMat); railD.position.set(-(half - t), railY, 0);
-    grp.add(railA, railB, railC, railD);
+    const ring = new THREE.Mesh(new THREE.RingGeometry(s * 0.42, s * 0.5, 64), coreMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = s * 0.141;
+    ring.renderOrder = 2;
+    grp.add(ring);
 
     /* Ground glow — a soft disc of team colour under the whole thing. */
     const glowTex = _radialGlow();
@@ -267,14 +258,286 @@ const BaseDefend = (() => {
       x: spot.x, z: spot.z, y: groundY,
       hp: MAX_HP(), maxHp: MAX_HP(),
       alive: true, deadAt: 0,
-      grp, core, plinth, glow, sprite,
-      mats: [coreMat, plinthMat, trimMat],
+      grp, core: null, plinth, ring, glow, sprite,
+      mats: [coreMat, plinthMat],
       tex, canvas, glowTex,
       /* Runtime-only animation state. */
       _flash: 0, _shake: 0, _wobble: Math.random() * Math.PI * 2,
       _smoke: null, _smokeT: 0,
       _drawKey: '',
+      /* The cannon. `_rig` is fitted by _attachTurret once the GLB lands; until
+         then every turret field below is inert and the base is a static ring. */
+      _rig: null, _rigMats: [], _teamMat: coreMat, _owner: null,
+      _muzzle: new THREE.Vector3(spot.x, groundY + s * 0.5, spot.z),
+      _yaw: 0, _pitch: 0, _target: null,
+      _fireCd: 0.8 + Math.random() * 1.4,
     };
+  }
+
+  /* ── the base cannon (assets/basedefendturret.glb) ───────────────────── */
+
+  /* ONE MODEL, CLONED PER BASE.
+
+     Both bases are the same GLB and differ only in the `%teamcolor%` material,
+     so the file is parsed once and `clone(true)`d. The clone SHARES geometry
+     with the prototype on purpose: geometry is identical and static, and
+     disposing it when one base dies would corrupt the next base built from the
+     same prototype. Only the cloned team materials are per-base, and only those
+     are disposed.
+
+     The nodes that matter are the ones the model was authored with:
+       turret — the rotating mass (yaw)
+       gun    — the barrel (elevation, and the recoil kick back down its own
+                axis, exactly what a tank's gun does when it fires)
+       Empty  — the muzzle, sitting at the barrel's tip */
+  let _proto = null;        // the parsed scene every base clones
+  let _protoBox = null;     // its unscaled bounds, for fitting onto SIZE()
+  let _loading = false;
+  let _loadFailed = false;
+  const _tmpV = (typeof THREE !== 'undefined') ? new THREE.Vector3() : null;
+
+  function _cfg(key, dflt){
+    const cfg = (typeof GAMEMODES !== 'undefined' && GAMEMODES.baseDefend) || {};
+    const v = cfg[key];
+    return (typeof v === 'number' && isFinite(v)) ? v : dflt;
+  }
+
+  function _modelUrl(){
+    const cfg = (typeof GAMEMODES !== 'undefined' && GAMEMODES.baseDefend) || {};
+    return cfg.turretModel || 'assets/basedefendturret.glb';
+  }
+
+  function _loadTurret(){
+    if(_proto || _loading || _loadFailed) return;
+    if(typeof THREE === 'undefined') return;
+    _loading = true;
+    try {
+      const Loader = THREE.GLTFLoader || (typeof window !== 'undefined' && window.GLTFLoader);
+      if(!Loader) throw new Error('GLTFLoader is not available');
+      new Loader().load(_modelUrl(), gltf => {
+        _loading = false;
+        _proto = gltf.scene || (gltf.scenes && gltf.scenes[0]) || null;
+        if(!_proto){ _loadFailed = true; return; }
+        _proto.updateMatrixWorld(true);
+        _protoBox = new THREE.Box3().setFromObject(_proto);
+        /* Bases built while the file was in flight get their cannon now. */
+        for(const b of (_state ? _state.bases : [])) if(!b._rig) _attachTurret(b);
+      }, undefined, err => {
+        _loading = false; _loadFailed = true;
+        console.warn('[base] ' + _modelUrl() + ' failed to load:', err);
+      });
+    } catch(e){
+      _loading = false; _loadFailed = true;
+      console.warn('[base] ' + _modelUrl() + ' failed to load:', e);
+    }
+  }
+
+  /* Name lookup that does not care about the exporter's casing: the model was
+     described as `empty` and Blender wrote `Empty`. */
+  function _findNode(root, name){
+    const want = String(name).toLowerCase();
+    let hit = null;
+    root.traverse(o => { if(!hit && String(o.name || '').toLowerCase() === want) hit = o; });
+    return hit;
+  }
+
+  function _attachTurret(b){
+    if(!_proto || !b || b._rig) return;
+    const s = SIZE();
+    const rig = _proto.clone(true);
+
+    /* Fit the longer horizontal axis onto the base footprint. The model is
+       authored ~2.7 units nose to tail; the cube it replaces was `s` across, and
+       HIT_R is derived from `s`, so this is what keeps the drawn gun inside the
+       volume a shell actually stops at. */
+    const size = new THREE.Vector3();
+    if(_protoBox) _protoBox.getSize(size);
+    const span = Math.max(size.x || 1, size.z || 1);
+    const k = (s * 0.98) / span;
+    rig.scale.setScalar(k);
+    rig.position.y = s * 0.14;                 // standing on the plinth
+
+    /* TEAM COLOUR. `%teamcolor%` is the one material the model leaves white for
+       the game to decide; everything else is authored (metal, running gear) and
+       is left alone. It is CLONED first: the prototype's material is shared by
+       both bases, so tinting it in place would paint whichever team was built
+       last onto both. */
+    const teamMats = [];
+    rig.traverse(o => {
+      if(!o.isMesh) return;
+      if(/hitbox/i.test(o.name || '')){ o.visible = false; return; }
+      o.castShadow = true; o.receiveShadow = true;
+      o.userData.noPhysics = true;
+      const list = Array.isArray(o.material) ? o.material : [o.material];
+      let changed = false;
+      const next = list.map(m => {
+        if(!m || !/teamcolor/i.test(m.name || '')) return m;
+        const c = m.clone();
+        c.name = m.name + '|team';
+        if(c.color) c.color.setHex(b.teamHex);
+        if(c.emissive){ c.emissive.setHex(b.teamHex); c.emissiveIntensity = 0.28; }
+        if('metalness' in c) c.metalness = 0.25;
+        if('roughness' in c) c.roughness = 0.5;
+        teamMats.push(c);
+        changed = true;
+        return c;
+      });
+      if(changed) o.material = Array.isArray(o.material) ? next : next[0];
+    });
+
+    const turret = _findNode(rig, 'turret');
+    const gun    = _findNode(rig, 'gun');
+    const empty  = _findNode(rig, 'empty');
+
+    b.grp.add(rig);
+    /* `core` is what the hit flash tints and what a destroyed base removes — the
+       model is now that object, so both keep working without a second path. */
+    b.core = rig;
+    b._rig = {
+      root: rig, turret, gun, empty,
+      gunHome: gun ? gun.position.clone() : null,
+      scale: k,
+      recoil: 0,
+    };
+    b._rigMats = teamMats;
+    if(teamMats.length) b._teamMat = teamMats[0];
+  }
+
+  /* A BASE GUN'S OWNER IS NOT A TANK, but Shell only asks three things of an
+     owner: which team it is on (`Shell.isAlly`, so base shells cannot hit their
+     own side), where it is (the fallback hit test skips its owner), and the
+     bookkeeping `Tank.takeDamage` does when a shell lands. This stub answers all
+     three, which is why a base shell is an ordinary Shell on the ordinary damage
+     path — no second projectile type and no second damage rule. */
+  function _turretOwner(b){
+    if(b._owner) return b._owner;
+    b._owner = {
+      id: 'baseturret_' + b.team,
+      name: (b.team === 'blue' ? 'Blue' : 'Red') + ' base turret',
+      team: b.team,
+      isBaseTurret: true, isDummy: false, isLocal: false, isBot: false,
+      alive: true, hp: 1, maxHp: 1,
+      kills: 0, assists: 0, score: 0, damageDealt: 0,
+      x: b.x, y: b.y, z: b.z,
+      root: { position: { x: b.x, y: b.y, z: b.z } },
+      upStats: null,
+      _damagedBy: new Map(),
+      _chargeSuper(){}, heal(){}, healBy(){}, applyPower(){},
+    };
+    return b._owner;
+  }
+
+  function _fireTurret(b, target){
+    if(!_game || !_state || _state._client || _state.winner || !b.alive) return false;
+    const R = b._rig;
+    if(!R || !b._muzzle) return false;
+    const muzzle = b._muzzle.clone();
+    const aimY = (target.root ? target.root.position.y : 0) + (target.colOffY || 1.2);
+    const dir = new THREE.Vector3(target.x, aimY, target.z).sub(muzzle);
+    if(dir.lengthSq() < 1e-4) return false;
+    dir.normalize();
+
+    const owner = _turretOwner(b);
+    const def = {
+      shellSpeed: _cfg('turretShellSpeed', 150),
+      shellRange: _cfg('turretRange', 78),
+      damage: Math.round(_cfg('turretDamage', 34)),
+    };
+    const shell = new Shell(owner, muzzle, dir, def, _game.physicsWorld, new THREE.Vector3());
+    shell.attach(_game.scene);
+    _game.projectiles.push(shell);
+
+    /* KNOCKBACK, the tank's recoil. The gun is kicked back down its own axis
+       and eases home in _updateTurret; the brief base shake is the same trick
+       the hit reaction uses, so a base firing reads as something heavy having
+       happened at that spot even off-screen. */
+    R.recoil = 1;
+    b._shake = Math.max(b._shake, 0.45);
+    if(_game.spawnExplosion) _game.spawnExplosion(muzzle.x, muzzle.y, muzzle.z, b.teamHex, 3, 'boom');
+    if(_game.spawnBurst) _game.spawnBurst(muzzle.x, muzzle.y, muzzle.z, {
+      count: 10, tex: ['spark', 'ember'], color: b.teamHex, speed: 16, size: 0.7,
+      life: 0.3, rise: 2, gravity: 6, blend: 'add',
+    });
+    if(_game.addShake){
+      const me = _game.localTank;
+      if(me){
+        const d = Math.hypot(me.x - b.x, me.z - b.z);
+        if(d < 60) _game.addShake(0.5 * (1 - d / 60));
+      }
+    }
+    return true;
+  }
+
+  function _updateTurret(b, dt, t){
+    const R = b._rig;
+    if(!R) return;
+
+    /* Recoil eases home even on a dead base, so a base that dies mid-kick does
+       not leave its barrel hanging off the trunnions. */
+    if(R.recoil > 0){
+      R.recoil = Math.max(0, R.recoil - dt * 3.2);
+      if(R.gun && R.gunHome) R.gun.position.z = R.gunHome.z - R.recoil * R.recoil * 0.55;
+    }
+
+    if(!b.alive || _state.winner) return;
+
+    /* Muzzle position, in world space, from the model's own `empty` node. Read
+       BEFORE the pose is changed this frame; one frame of lag at 1.9 rad/s is
+       under two degrees and the shell is aimed from the same point either way. */
+    if(R.empty){
+      R.empty.getWorldPosition(_tmpV);
+      b._muzzle.copy(_tmpV);
+    }
+
+    const range = _cfg('turretRange', 78);
+    let best = null, bestD = range * range;
+    const tanks = (_game && _game.tanks) || [];
+    for(const tk of tanks){
+      if(!tk || !tk.alive || tk.dying) continue;
+      if(tk.team && tk.team === b.team) continue;
+      const dx = tk.x - b.x, dz = tk.z - b.z;
+      const d2 = dx * dx + dz * dz;
+      if(d2 < bestD){ bestD = d2; best = tk; }
+    }
+    b._target = best;
+
+    let wantYaw = 0, wantPitch = 0;
+    if(best){
+      const dx = best.x - b.x, dz = best.z - b.z;
+      wantYaw = Math.atan2(dx, dz);
+      const horiz = Math.max(0.001, Math.hypot(dx, dz));
+      const aimY = (best.root ? best.root.position.y : 0) + (best.colOffY || 1.2);
+      wantPitch = Math.atan2(aimY - b._muzzle.y, horiz);
+    }
+
+    /* Yaw. Shortest way round, rate-limited, so a base cannot snap-shoot a tank
+       that just drove behind it. */
+    const yawMax = _cfg('turretTurnSpeed', 1.9) * dt;
+    if(R.turret){
+      const cur = R.turret.rotation.y;
+      const d = Math.atan2(Math.sin(wantYaw - cur), Math.cos(wantYaw - cur));
+      R.turret.rotation.y = cur + Math.max(-yawMax, Math.min(yawMax, d));
+      b._yaw = R.turret.rotation.y;
+    }
+
+    /* Elevation. Rotating the gun by -pitch raises its +Z barrel. */
+    const pitchMax = _cfg('turretElevSpeed', 1.3) * dt;
+    if(R.gun){
+      const cur = R.gun.rotation.x;
+      const d = (-wantPitch) - cur;
+      R.gun.rotation.x = cur + Math.max(-pitchMax, Math.min(pitchMax, d));
+      b._pitch = -R.gun.rotation.x;
+    }
+
+    b._fireCd = (b._fireCd || 0) - dt;
+    if(!best || b._fireCd > 0) return;
+
+    /* Only shoot what the barrel is actually pointing at. */
+    const errYaw = Math.abs(Math.atan2(Math.sin(wantYaw - b._yaw), Math.cos(wantYaw - b._yaw)));
+    if(errYaw > 0.14) return;
+    if(Math.abs(wantPitch - b._pitch) > 0.22) return;
+
+    if(_fireTurret(b, best)) b._fireCd = _cfg('turretFireInterval', 1.8);
   }
 
   /* ── the panel above the base ────────────────────────────────────────── */
@@ -369,10 +632,14 @@ const BaseDefend = (() => {
     };
 
     _state = { bases: [], winner: null, endedAt: 0, _client: false };
+    /* Start the cannon model now; it attaches itself to every base that exists
+       when it lands (see _loadTurret), so the build loop below does not wait. */
+    _loadTurret();
     for(const spot of spots){
       const b = _buildBase(spot, groundY(spot));
       _state.bases.push(b);
       _game.scene.add(b.grp);
+      if(_proto) _attachTurret(b);
     }
 
     /* HUD. */
@@ -388,11 +655,19 @@ const BaseDefend = (() => {
     if(!b || !_game || !_game.scene) return;
     if(!b.grp) return;
     _game.scene.remove(b.grp);
+    /* The cannon shares its geometry with the prototype every base clones from,
+       so the rig leaves the group BEFORE the geometry sweep below — otherwise a
+       match ending would dispose buffers the next match's bases still draw. */
+    if(b._rig && b._rig.root && b._rig.root.parent) b._rig.root.parent.remove(b._rig.root);
     const seen = new Set();
     b.grp.traverse(o => {
       if(o.geometry && !seen.has(o.geometry)){ seen.add(o.geometry); o.geometry.dispose(); }
     });
     for(const m of b.mats) if(m) m.dispose();
+    /* Only the CLONED team materials are per-base (one per base); the rest of
+       the rig's materials belong to the shared prototype and must survive. */
+    if(b._rigMats) for(const m of b._rigMats) if(m) m.dispose();
+    b._rigMats = null; b._rig = null; b._owner = null;
     if(b.sprite && b.sprite.material) b.sprite.material.dispose();
     if(b.tex) b.tex.dispose();
     if(b.glowTex) b.glowTex.dispose();
@@ -459,6 +734,68 @@ const BaseDefend = (() => {
     return true;
   }
 
+  /* ── the bang ────────────────────────────────────────────────────────── */
+
+  /* A BASE IS AN OBJECTIVE, so its death has to be the loudest thing in the
+     match. It is the SAME explosion a destroyed tank gets — CartoonFX, the
+     pooled fire/smoke/debris/shock-ring system `Game._killVfx` uses — scaled
+     up to the base's own footprint and fired in stages: the hull goes first,
+     then a couple of secondary blasts a beat later as the turret comes apart,
+     and the wreck smoke the base already keeps for the rest of the match.
+
+     Staged rather than simultaneous: everything in one frame reads as a single
+     sprite, while three blasts 0.1-0.4s apart read as a machine coming apart. */
+  function _blowUp(b){
+    if(!b || !_game || !_game.scene) return;
+    const s = SIZE();
+    const gy = b.y;
+    const core = gy + s * 0.55;
+    const fx = (typeof CartoonFX !== 'undefined' && CartoonFX.explosion) ? CartoonFX.explosion : null;
+    const blast = (x, y, z, radius) => {
+      if(fx) fx(_game.scene, x, y, z, radius, { groundY: gy });
+      else if(_game.spawnExplosion) _game.spawnExplosion(x, y, z, 0xffb347, Math.round(radius * 2.2), 'boom');
+    };
+
+    /* The hit itself, at hull height. */
+    blast(b.x, core, b.z, s * 1.15);
+
+    const stages = [
+      [0.10, 0.85, 0.28],
+      [0.24, 1.00, 0.06],
+      [0.42, 0.62, 0.46],
+    ];
+    for(const st of stages){
+      setTimeout(() => {
+        if(!_game || !_game.scene) return;
+        blast(b.x + (Math.random() - 0.5) * s * 0.3, gy + s * st[2],
+              b.z + (Math.random() - 0.5) * s * 0.3, s * st[1]);
+      }, st[0] * 1000);
+    }
+
+    /* Extra layers on top of the cartoon blast: a white-hot flash, a shower of
+       sparks, and a column of smoke that outlives the fire. */
+    if(_game.spawnExplosion) _game.spawnExplosion(b.x, core, b.z, 0xfff2d0, 34, 'boom');
+    if(_game.spawnBurst){
+      _game.spawnBurst(b.x, core, b.z, {
+        count: 42, tex: ['spark', 'ember'], speed: 30, size: 0.9, life: 1.1,
+        rise: 8, gravity: 22, blend: 'add',
+      });
+      _game.spawnBurst(b.x, gy + s * 0.3, b.z, {
+        count: 28, tex: 'smoke', speed: 6, size: 2.6, life: 2.8, rise: 5, gravity: -0.8,
+        grow: 3.4, blend: 'normal', fade: 0.55,
+      });
+    }
+
+    /* THE CAMERA. Worth feeling from across the map: a longer reach than a tank
+       kill (75) and a harder kick up close. */
+    if(_game.addShake){
+      const me = _game.localTank;
+      const d = me ? Math.hypot(me.x - b.x, me.z - b.z) : 999;
+      const reach = 140;
+      if(d < reach) _game.addShake(8.0 * (1 - d / reach) * (1 - d / reach));
+    }
+  }
+
   function _onBaseDestroyed(b){
     if(!b || !_state) return;
     b.alive = false;
@@ -470,20 +807,7 @@ const BaseDefend = (() => {
     if(b.core && b.core.parent) b.core.parent.remove(b.core);
     b.core = null;
 
-    if(_game){
-      _game.spawnExplosion(b.x, b.y + SIZE() * 0.4, b.z, b.teamHex, 26, 'boom');
-      _game.spawnBurst && _game.spawnBurst(b.x, b.y + SIZE() * 0.4, b.z, {
-        count: 26, tex:'spark', speed: 22, size: 0.8, life: 0.9, rise: 6, gravity: 20, blend:'add',
-      });
-      _game.spawnBurst && _game.spawnBurst(b.x, b.y + SIZE() * 0.3, b.z, {
-        count: 18, tex:'smoke', speed: 5, size: 2.2, life: 2.4, rise: 4, gravity: -0.8, grow: 3.2, blend:'normal', fade: 0.55,
-      });
-      if(_game.addShake){
-        const me = _game.localTank;
-        const d = me ? Math.hypot(me.x - b.x, me.z - b.z) : 999;
-        if(d < 90) _game.addShake(4.0 * (1 - d / 90));
-      }
-    }
+    if(_game) _blowUp(b);
 
     /* THE MATCH IS OVER — and the winner is the OTHER team.
 
@@ -681,7 +1005,8 @@ const BaseDefend = (() => {
          toward it, so a rapid second hit cannot leave the base stuck pale. */
       if(b._flash > 0){
         b._flash = Math.max(0, b._flash - dt * 4);
-        const m = b.core && b.core.material;
+        /* The model's team material, when there is one; the ring before that. */
+        const m = b._teamMat || (b.core && b.core.material);
         if(m && m.color){
           m.color.setHex(WHITE).lerp(new THREE.Color(b.teamHex), 1 - b._flash);
           if(m.emissive) m.emissive.setHex(WHITE).lerp(new THREE.Color(b.teamHex), 1 - b._flash);
@@ -700,6 +1025,9 @@ const BaseDefend = (() => {
 
       /* Panel redraw, gated on the value having changed. */
       _drawPanel(b, b.hp / b.maxHp);
+
+      /* The cannon: aim, fire, recoil. */
+      _updateTurret(b, dt, t);
     }
 
     _updateHud();

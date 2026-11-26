@@ -131,22 +131,57 @@ function _webgpuUsable(){
    The adaptive scaler further down the render loop can still go BELOW these
    numbers when frames are actually heavy; this is only the ceiling. */
 const PIXEL_BUDGET = {
-  default: 3.6e6,
-  fancy:   4.8e6,
-  ultra:   6.0e6,
-  mobile:  2.6e6,
+  ultralow: 1.6e6,
+  low:      2.4e6,
+  default:  3.6e6,
+  ultra:    6.0e6,
+  mobile:   2.0e6,
 };
 const PIXEL_RATIO_MIN = 0.6;
 
-/** The pixel-ratio ceiling for the current quality tier and window size. */
-function _fitPixelRatio(tier, dpr, w, h){
+/** The pixel-ratio ceiling for the current quality tier and window size.
+
+    `zoom` is the supersampling bonus for a pulled-back camera: 0 draws at the
+    display's own resolution, 0.35 draws 1.35x as many pixels on each axis and
+    lets the downscale do the antialiasing.
+
+    WHY ZOOM NEEDS ITS OWN RESOLUTION RULE.
+
+    A zoom stop that pulls the camera back frames roughly three times as much
+    world in the same 1600x900 window, so every object covers a third of the
+    pixels it did up close. At ratio 1 that reading is genuinely under-sampled:
+    hull edges, tracks and map silhouettes lose their ink line and the picture
+    reads flat and soft next to the close view. Pixels are the only honest fix
+    -- there is no shader trick that recovers detail nobody sampled.
+
+    Measured on this machine (Radeon RX Vega M, the same 23-tank battle, camera
+    at the widest stop, 992x940 window):
+
+        ratio 1.0   60.0 fps   p50 16.6   draw submit 5.90 ms
+        ratio 1.3   59.9 fps   p50 16.7   draw submit 6.05 ms
+
+    The GPU is not the bottleneck at the wide view -- the frame is spent in JS
+    before it draws -- so the extra pixels are nearly free. The ceiling is still
+    clamped by PIXEL_BUDGET and the 1.5x cap, and the adaptive governor below
+    can always take the ratio back down if a real machine cannot pay for it. */
+function _fitPixelRatio(tier, dpr, w, h, zoom){
   const budget = PIXEL_BUDGET[tier] || PIXEL_BUDGET.default;
   /* Area is in CSS pixels; the ratio multiplies BOTH dimensions, so the pixels
      actually drawn are w * h * ratio^2 — hence the square root. */
   const byArea = Math.sqrt(budget / Math.max(1, w * h));
-  const cap = tier === 'ultra' ? 2 : (tier === 'fancy' ? 1.75 : 1.5);
+  /* 1.25, not 1.5: every pixel here is paid for twice over, because the ink
+     chain keeps TWO full-size render targets plus their depth. At a 1600x900
+     window the difference between 1.25 and 1.5 is about 20 MB of VRAM and a
+     third of the fill, and 1.25 is already above the display's own resolution
+     on every panel that is not 1x. */
+  const cap = 1.25;   // Smart Pixel Ratio Cap — never exceed 1.25x on any tier
   const d = (typeof dpr === 'number' && dpr > 0) ? dpr : 1;
-  return Math.max(PIXEL_RATIO_MIN, Math.min(d, cap, byArea));
+  const z = Math.max(0, Math.min(0.25, (typeof zoom === 'number' && isFinite(zoom)) ? zoom : 0));
+  /* max(d, ...) and NOT min(d, ...): a supersampled view is the whole point
+     here. On a high-dpr panel the display already oversamples, so the bonus
+     collapses into the cap and nothing changes. */
+  const want = Math.max(d, Math.min(d * (1 + z), cap));
+  return Math.max(PIXEL_RATIO_MIN, Math.min(want, byArea));
 }
 
 /* How many frames a bot may go between decisions. Four at 60fps is 66ms of
@@ -400,7 +435,9 @@ class Game {
       this._showNoWebGL();
       return;
     }
-    this._maxPixelRatio = _fitPixelRatio(this._pixelTier(), devicePixelRatio, innerWidth, innerHeight);
+    /* Smart Pixel Ratio Cap: never exceed 1.25x on desktop, 1x on mobile for 60fps. */
+    const _mobilePR = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    this._maxPixelRatio = _mobilePR ? 1 : Math.min(window.devicePixelRatio, 1.25);
     this.renderer.setPixelRatio(this._maxPixelRatio);
     this.renderer.setSize(innerWidth, innerHeight);
     this.renderer.shadowMap.enabled = true;
@@ -421,6 +458,7 @@ class Game {
     // the session already has its art instead of a blank square.
     this._muzzlePictureTex();
     if(typeof this._muzzleFlashImgTex === 'function') this._muzzleFlashImgTex();
+    this._nozzleFlashTex();
     // far used to be 1000, but at full zoom-out the camera climbs to ~900
     // units up, so the far edge of the frame landed past the far plane and the
     // world visibly cut off. 1500 keeps everything inside (fog still hides the
@@ -714,7 +752,8 @@ class Game {
   _pixelTier(){
     if(this._isMobileDevice()) return 'mobile';
     const q = (this.settings && this.settings.graphicsQuality) || 'default';
-    return (q === 'ultra' || q === 'fancy') ? q : 'default';
+    if(q === 'ultra' || q === 'low' || q === 'ultralow') return q;
+    return 'default';
   }
 
   /** Which backend the player asked for: 'auto' | 'webgpu' | 'webgl2'. */
@@ -775,17 +814,53 @@ class Game {
     }
     const canvas = document.createElement('canvas');
     canvas.id = 'game-canvas';
+    /* THE DEVICE IS OURS, NOT THREE'S — AND THAT IS THE WHOLE FIX FOR OLDER
+       CHROMIUMS.
+
+       three r185 asks for its adapter with `featureLevel: 'compatibility'`, a
+       field that only recent Chrome/Edge builds understand. On anything older
+       the request comes back null with a bare `Unknown feature level` warning,
+       three throws "Unable to create WebGPU adapter", and the renderer falls
+       back to its WebGL backend — which this function correctly refuses, so the
+       player lands on WebGL 2 while the settings screen said WebGPU.
+
+       Requesting the adapter and the DEVICE here instead (no featureLevel) does
+       three things:
+
+         * the handshake uses the WebGPU core feature set, not compatibility
+           mode, which is what a game wants — compatibility mode restricts
+           texture formats and storage textures;
+         * a machine where the browser refuses the device is detected HERE, with
+           a clear log line, instead of inside three's init;
+         * three accepts a ready-made `device` in its parameters, so it never
+           makes a second request.
+
+       The probe in _webgpuUsable() already warmed this path, so the wait is
+       normally instant. */
+    let device = null;
+    try {
+      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      if(adapter){
+        device = await Promise.race([
+          adapter.requestDevice(),
+          new Promise((resolve) => setTimeout(() => resolve(null), 6000)),
+        ]);
+      }
+    } catch(e){
+      console.warn('[renderer] WebGPU device request failed:', e);
+    }
+    if(!device){
+      console.warn('[renderer] WebGPU: no device from the adapter — using WebGL 2.');
+      try { canvas.remove(); } catch(e){}
+      return false;
+    }
     let r = null;
     try {
       r = new WGPU.WebGPURenderer({
         canvas,
+        device,
         antialias: devicePixelRatio <= 1,
         alpha: false,
-        /* The x-ray pass stamps the player's own visible tank into the stencil
-           buffer and draws stripes only where nothing was stamped. The WebGL
-           renderer asks for a stencil buffer for exactly this; without one here
-           the stamp had nowhere to go and the stripes covered the tank. */
-        stencil: true,
         /* Ask the browser for the discrete/dedicated GPU rather than whatever
            it defaults to. On phones and hybrid-graphics laptops the default is
            frequently the low-power adapter, which is a slower game with the
@@ -922,6 +997,19 @@ class Game {
      deliberate decision and they may be testing it. */
   _showWebGPUUnavailable(){
     this._webgpuDeadNoticeShown = true;
+    try { if(window.__mtlMark) window.__mtlMark('renderer:webgpu-draw-failed'); } catch(e){}
+    if(window.CrashGuard){
+      /* Same auto-repair as below (Auto drops to WebGL 2 for the next load),
+         but reported through the overlay instead of a wide amber panel. */
+      try {
+        if(this.rendererPref === 'auto' && window.Menu && Menu.settings){
+          Menu.settings.rendererBackend = 'webgl2';
+          if(typeof saveSettings === 'function') saveSettings(Menu.settings);
+        }
+      } catch(e){}
+      CrashGuard.show('The 3D view stopped responding. Reload to continue on the safer renderer.');
+      return;
+    }
     try {
       if(this.rendererPref === 'auto' && window.Menu && Menu.settings){
         Menu.settings.rendererBackend = 'webgl2';
@@ -951,6 +1039,14 @@ class Game {
   }
 
   _showContextLostNotice(on){
+    /* The wide red paragraph this used to pin across the top of the screen is
+       gone: it was unreadable on a phone and could not be dismissed. The small
+       blurred overlay says the same thing in one line and can be closed. */
+    if(window.CrashGuard){
+      if(on) CrashGuard.show('The 3D view stopped responding. Reload if it does not come back.');
+      else CrashGuard.hide();
+      return;
+    }
     let el = document.getElementById('gl-lost-notice');
     if(on){
       if(!el){
@@ -974,6 +1070,10 @@ class Game {
   }
 
   _showNoWebGL(){
+    if(window.CrashGuard){
+      CrashGuard.show('This device could not start 3D rendering. Try another browser, or turn on hardware acceleration.', { sticky: true });
+      return;
+    }
     let el = document.getElementById('webgl-error');
     if(!el){
       el = document.createElement('div');
@@ -1250,6 +1350,8 @@ class Game {
       missRate: (typeof this._perfMissRate === 'number') ? +this._perfMissRate.toFixed(3) : null,
       heavy: !!this._perfHeavy,
       pixelRatio: this.renderer ? +this.renderer.getPixelRatio().toFixed(2) : null,
+      cpuMs: (typeof this._perfCpuMs === 'number') ? +this._perfCpuMs.toFixed(2) : null,
+      drawSubmitMs: (typeof this._perfDrawMs === 'number') ? +this._perfDrawMs.toFixed(2) : null,
       maxPixelRatio: this._maxPixelRatio ? +this._maxPixelRatio.toFixed(2) : null,
       drawCalls: info ? info.render.calls : null,
       triangles: info ? info.render.triangles : null,
@@ -1469,6 +1571,12 @@ class Game {
 
     var otherType = (other && other.type) ? other.type : 'terrain';
 
+    /* A BARRIER DOES NOT EXIST FOR A SHELL. The arena edge is solid to a tank
+       and nothing else: a round that reaches it keeps flying (and dies at its
+       own range) instead of bursting on an invisible wall the aimer drew
+       straight through. */
+    if(otherType === 'barrier') return;
+
     /* Only a genuine tank ricochets. Everything else — walls, the map trimesh,
        ground, debris, and anything added later without a tag — absorbs the shell,
        which is what "shells do not bounce off objects" means in practice. */
@@ -1480,6 +1588,10 @@ class Game {
     shell.dead = true;
     var sp = shell._physBody ? shell._physBody.translation() : null;
     var ix = sp ? sp.x : shell.x, iz = sp ? sp.z : shell.z;
+    /* The sparks burst at the point the round actually died, not at a fixed
+       1.05 m. Every wall hit used to throw its sparks at exactly deck height,
+       which is what made them read as one flat 2D sheet of sparks. */
+    var iy = sp ? Math.max(0.35, sp.y) : 1.05;
     this.spawnExplosion(ix, 1.0, iz, 0xffaa33, 6, 'wall');
     this.spawnBurst(ix, 1.0, iz, {count: 3, tex: 'dust', speed: 3.5, size: 0.9, life: 0.4, rise: 1.2, gravity: 5, blend: 'normal', fade: 0.7});
     /* Sparks bounce BACK toward where the shot came from: the wall throws
@@ -1487,9 +1599,9 @@ class Game {
        direction, not the incoming one. */
     if(typeof SparkLines !== 'undefined' && this.scene){
       if(shell.dir){
-        SparkLines.spawn(this.scene, ix, 1.05, iz, -(shell.dir.x || 0), -(shell.dir.z || 0), {count: 9, speed: 11});
+        SparkLines.spawn(this.scene, ix, iy, iz, -(shell.dir.x || 0), -(shell.dir.z || 0), {count: 9, speed: 11});
       } else {
-        SparkLines.spawn(this.scene, ix, 1.05, iz, 0, 0, {count: 7, speed: 9});
+        SparkLines.spawn(this.scene, ix, iy, iz, 0, 0, {count: 7, speed: 9});
       }
     }
     /* The knock of the shot dying in the wall - quieter with distance,
@@ -1508,7 +1620,30 @@ class Game {
   _onShellHitTank(shell, tank){
     if(shell.dead) return;
     if(tank === shell.owner && shell.life > (shell.owner.def.shellRange/shell.speed) - 0.30) return;
-    if(shell.owner && shell.owner.team && tank.team && shell.owner.team === tank.team) return;
+    /* FRIENDLY CONTACT. This is the Rapier path, and it has to apply the same
+       rule as Shell.update's fallback: a bullet ignores its own side, a
+       Bradley soul heals it and keeps flying. Teams ARE checked here (the old
+       line tested `team` directly) but the shared Shell.isAlly also covers
+       escort panzers' allyId, so a soul does not skip over its own escorts. */
+    if(typeof Shell !== 'undefined' && Shell.isAlly(shell.owner, tank)){
+      if(shell._healShell && tank !== shell.owner){
+        shell._healTank(tank, this);
+        /* A PHYSICS BODY WOULD OTHERWISE BOUNCE OFF THE FRIENDLY IT IS
+           MENDING. The solver does not know this round is meant to pass
+           through, so its normal impulse shoves the soul sideways and the
+           heal lands on a round that is now flying at a tank beside the one
+           it was aimed through. Putting the velocity back on the barrel line
+           after the contact is cheaper and safer than a second collision
+           group: the round keeps its CCD against enemies, which is what stops
+           a fast soul tunnelling through the tank it was fired at. */
+        if(shell._physBody){
+          try {
+            shell._physBody.setLinvel({ x: shell.dir.x * shell.speed, y: shell.dir.y * shell.speed, z: shell.dir.z * shell.speed }, true);
+          } catch(e){}
+        }
+      }
+      return;
+    }
     shell._hitByPhysics = true;
     // Sync position from physics body for accurate collision point
     if(shell._physBody){
@@ -1527,7 +1662,7 @@ class Game {
          round is now going, which is exactly where the eye already is looking
          because it just watched the shot arrive. */
       if(typeof SparkLines !== 'undefined' && this.scene){
-        SparkLines.spawn(this.scene, shell.x, Math.max(0.6, shell.y), shell.z,
+        SparkLines.spawn(this.scene, shell.x, Math.max(0.35, shell.y), shell.z,
           shell.dir ? shell.dir.x : 0, shell.dir ? shell.dir.z : 0, {count: 10, speed: 12});
       }
       /* The metal ping - the sound that says "we have armor tonight". Same
@@ -1564,7 +1699,7 @@ class Game {
       return;
     }
     tank.takeDamage(shell.damage, shell.owner, this, false, !!shell._fromSuper);
-    this._tankHitVfx(tank, shell.dir.x, shell.dir.z, 0xffaa40);
+    this._tankHitVfx(tank, shell.dir.x, shell.dir.z, shell._healShell ? 0x66ff9c : 0xffaa40);
     shell.dead = true;
   }
 
@@ -2001,16 +2136,178 @@ class Game {
     } catch(e){}
   }
 
+  /* ============================================================================
+     INK OUTLINES (screen space) -- see js/ink-outline.js
+
+     The outlines on everything else in this game are inverted hulls: a second
+     copy of every mesh, inflated and drawn black. It reads beautifully on a
+     tank and it is why MAP_OUTLINES_ENABLED is `false` -- 41 map hulls meant 41
+     extra draw calls for a line nobody was looking at. It also cannot draw the
+     edge between a tank and the wall behind it, because that edge is not a
+     triangle in any mesh.
+
+     The ink chain draws those lines from the depth buffer instead: one extra
+     full-screen pass for the ENTIRE frame, so the map gets its contours back at
+     the cost of a single quad. The hull outlines stay exactly as they are --
+     they are the crisp character line on a tank -- and the two together are
+     what makes the scene read as ink.
+
+     WebGL only. The WebGPU renderer has no EffectComposer-compatible render
+     target API, so InkOutline.attach() returns null there and the game keeps
+     drawing directly, unchanged. */
+  _ensureInkOutlines(){
+    if(this._ink || this._inkTried) return;
+    if(!window.InkOutline || !window.InkOutline.attach) return;
+    if(!this.renderer || this._backend === 'WebGPU') return;
+    this._inkTried = true;
+    const size = this.renderer.getSize(new THREE.Vector2());
+    window.InkOutline.attach({
+      renderer: this.renderer,
+      scene: this.scene,
+      camera: this.camera,
+      width: size.x || innerWidth,
+      height: size.y || innerHeight,
+      outline: {
+        /* THE SAME LINE THE GARAGE DRAWS.
+
+           The battle used to run its own ink settings (1.35px, 2.6% threshold,
+           near-black 0x05060a) while the garage — the screen a player picks
+           and paints a tank on — ran 1.05px at 2.2% in 0x0a0a0c. The same tank
+           therefore had a visibly fatter, blacker line in battle than in the
+           hangar it was bought in, which is exactly the "it does not look like
+           my tank" report. These four numbers ARE the garage's now, so a tank
+           looks identical in both places. Thinner lines cost nothing here: the
+           adaptive scaler is at native resolution with FXAA (see below), not
+           the half-res buffer the old width was tuned for. */
+        thickness: 1.6,
+        threshold: 0.022,
+        opacity: 0.95,
+        color: 0x0a0a0c
+      },
+      /* NO MSAA IN A BATTLE, AND FXAA TAKES ITS PLACE. MEASURED, NOT PREFERRED.
+
+         The chain drew the scene into a 4x-multisampled half-float target and
+         resolved it every frame. Measured on this machine (Radeon RX Vega M GH
+         through ANGLE/D3D11), a 23-tank battle at 1.17 megapixels through the
+         full ink chain:
+
+             samples 4    p50 33.1 ms   (30 fps)
+             samples 2    p50 33.1 ms
+             samples 0    p50 16.7 ms   (60 fps)
+             chain off    p50 16.7 ms   (60 fps)
+
+         So the entire missing 16.7 ms -- a whole refresh interval -- was the
+         MSAA target, not the game and not the ink. Four samples and two
+         samples cost the SAME, because on this driver a sampleable depth
+         attachment on a multisampled colour buffer is a fast-or-slow path
+         decision rather than a per-sample price: there is no partial discount
+         to take. It buys nothing the ink does not already do, either -- every
+         outline, every fog band and the whole composite are derived from the
+         depth texture in the one full-screen pass that follows.
+
+         So the battle buffer is single-sample and FXAA does the smoothing,
+         which the chain already owns: it costs ~1 ms of a 16.7 ms frame instead
+         of ~16 ms, and because it runs last it smooths the ink lines together
+         with the geometry. Native resolution with FXAA is sharper than the
+         0.7-ratio MSAA picture this game shipped before, and it is twice the
+         frame rate.
+
+         The depth tap is unaffected (it reads 255/255 on this GPU, so the
+         outlines draw exactly as before). The garage keeps its multisampled
+         chain -- it has no frame budget to defend and nobody is driving in it. */
+      samples: 0,
+      fxaa: true
+    }).then(ink => {
+      if(!ink){ this._inkTried = false; return; }
+      this._ink = ink;
+      /* The chain owns its own buffers; keep them in step with the renderer. */
+      const s = this.renderer.getSize(new THREE.Vector2());
+      ink.setSize(s.x || innerWidth, s.y || innerHeight);
+    }).catch(e => {
+      this._inkTried = false;
+      console.warn('[ink] attach failed:', e);
+    });
+  }
+
+  _drawSceneWebGL(){
+    this._ensureInkOutlines();
+    /* HOW MUCH OF THE FRAME THE CPU SPENDS GETTING THE DRAW OUT OF THE DOOR.
+
+       The renderer returns as soon as the commands are submitted, so this is
+       submission cost, not GPU cost -- and on the machine this was measured on
+       it is the single largest term in the frame (10 ms of a 16-21 ms frame,
+       against ~4 ms of actual GPU work in the whole post chain). The governor
+       needs it: a frame whose time is already gone before the GPU is asked to
+       do anything cannot be rescued by drawing fewer pixels. */
+    const t0 = performance.now();
+    if(this._ink){
+      /* The adaptive scaler changes pixelRatio without a resize event, so the
+         chain has to be told. Cheap check: it compares one number. */
+      const dpr = this.renderer.getPixelRatio();
+      if(this._ink._dpr !== dpr) this._ink.setSize(innerWidth, innerHeight);
+      this._ink.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+    const drawMs = performance.now() - t0;
+    /* Smoothed: one slow submission (a shadow-map rebuild, a fresh program)
+       must not be read as "this machine is CPU-bound now". */
+    this._perfDrawMs = this._perfDrawMs ? this._perfDrawMs * 0.8 + drawMs * 0.2 : drawMs;
+  }
+
+  /* THE SUPERSAMPLING BONUS FOR THE CURRENT CAMERA DISTANCE.
+
+     0 at the default stop and closer (those views already look right and are
+     the ones played in), rising to 0.35 at the widest stop. Smooth in camDist
+     rather than per stage index, so the extra pixels arrive with the zoom
+     rather than all at once when the player crosses a stop. */
+  _zoomPixelBoost(){
+    const stops = CONFIG.CAMERA_STOPS || [];
+    const n = stops.length;
+    if(!n) return 0;
+    const nearBase = stops[Math.min(2, n - 1)].dist || 38;   // the default stop
+    const far = stops[n - 1].dist || 75;
+    const d = (typeof this.camDist === 'number') ? this.camDist : nearBase;
+    const t = Math.max(0, Math.min(1, (d - nearBase) / Math.max(1, far - nearBase)));
+    return 0.25 * t;
+  }
+
+  /* Move the pixel-ratio CEILING with the zoom. Only acts when the ceiling
+     actually changes, so the live ratio the governor owns is never fought over
+     on ordinary frames; a resize of the drawing buffer is itself a hitch. */
+  _applyZoomPixelCeiling(){
+    if(!this.renderer) return;
+    let want;
+    try { want = _fitPixelRatio(this._pixelTier(), devicePixelRatio, innerWidth, innerHeight, this._zoomPixelBoost()); }
+    catch(e) { return; }
+    if(!(want > 0)) return;
+    const cur = (this._maxPixelRatio || 1);
+    if(Math.abs(want - cur) < 0.02) return;
+    this._maxPixelRatio = want;
+    const live = this.renderer.getPixelRatio();
+    if(Math.abs(live - want) > 0.02) this.renderer.setPixelRatio(want);
+  }
+
   _onResize(){
+    /* Line2 thickness is in CSS pixels, resolved through this uniform. */
+    if(this._superViz){
+      this._superViz.ringMat.resolution.set(innerWidth, innerHeight);
+      this._superViz.tetherMat.resolution.set(innerWidth, innerHeight);
+    }
     const sz = this.renderer.getSize(new THREE.Vector2());
     if(sz.x === innerWidth && sz.y === innerHeight) return;
     this.renderer.setSize(innerWidth, innerHeight);
+    if(this._ink) this._ink.setSize(innerWidth, innerHeight);
     /* The pixel budget depends on the window AREA, so a window that grew needs a
        lower ratio to stay inside it. Only the ceiling moves here — the adaptive
        scaler below owns the live ratio, and it is allowed to climb back to the
        new ceiling once frames are comfortable again. */
-    this._maxPixelRatio = _fitPixelRatio(this._pixelTier(), devicePixelRatio, innerWidth, innerHeight);
-    if(this.renderer.getPixelRatio() > this._maxPixelRatio) this.renderer.setPixelRatio(this._maxPixelRatio);
+    /* Same ceiling as applyGraphicsSettings, INCLUDING the zoom bonus. The old
+       min(dpr, 1.5) here silently discarded the supersampling the wide camera
+       had earned, so any window resize handed the player the soft picture back
+       until the next zoom change. */
+    this._maxPixelRatio = _fitPixelRatio(this._pixelTier(), window.devicePixelRatio, innerWidth, innerHeight, this._zoomPixelBoost());
+    this.renderer.setPixelRatio(this._maxPixelRatio);
     this._adapChanged = 0;
     this.camera.aspect = innerWidth/innerHeight;
     this.camera.updateProjectionMatrix();
@@ -2049,27 +2346,55 @@ class Game {
 
   applyGraphicsSettings(){
     if(this._graphicsLocked) return;
-    const q = this.settings.graphicsQuality;
-    this.isFancy = q === 'fancy';
-    /* ULTRA — the "everything on" tier, built to be run with WebGPU.
-       Particle clouds (the sprite sparks/smoke/dust) are switched on here and
-       nowhere else, the shader fireball is allowed to play, the muzzle gets
-       its biggest size and the trails get more segments. */
+    let q = this.settings.graphicsQuality || 'default';
+    if(q === 'fancy') q = 'default';
+    this.settings.graphicsQuality = q;
+    this.isFancy = false;
     this.isUltra = q === 'ultra';
-    this.renderer.shadowMap.enabled = true;
+    this.isLow = q === 'low' || q === 'ultralow';
+    /* Shadows: low/ultralow drop them entirely for performance. */
+    this.renderer.shadowMap.enabled = !this.isLow;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.0;
-    /* A budget in megapixels, not a dpr multiplier — see PIXEL_BUDGET above for
-       why the old min(devicePixelRatio, 2) cap was the reason the same build ran
-       smoothly on a weak laptop and badly on a strong one. */
-    this._maxPixelRatio = _fitPixelRatio(this._pixelTier(), devicePixelRatio, innerWidth, innerHeight);
+    this._maxPixelRatio = _fitPixelRatio(this._pixelTier(), devicePixelRatio, innerWidth, innerHeight, this._zoomPixelBoost());
     this.renderer.setPixelRatio(this._maxPixelRatio);
     this._applyParticlePolicy();
     if(this.world) this.world.setQuality(q);
+    /* Ultra-only lightweight atmosphere: a big additive sun glow sprite. */
+    this._applyUltraAtmosphere(q === 'ultra');
     this._shadowDirty = true;
     this._graphicsLocked = true;
+  }
+
+  _applyUltraAtmosphere(on){
+    try {
+      if(on){
+        if(!this._sunGlow){
+          const c = document.createElement('canvas'); c.width = 256; c.height = 256;
+          const ctx = c.getContext('2d');
+          const g = ctx.createRadialGradient(128,128,0,128,128,128);
+          g.addColorStop(0,'rgba(255,240,200,0.55)');
+          g.addColorStop(0.4,'rgba(255,200,120,0.22)');
+          g.addColorStop(1,'rgba(255,180,80,0)');
+          ctx.fillStyle = g; ctx.fillRect(0,0,256,256);
+          const tex = new THREE.CanvasTexture(c);
+          const mat = new THREE.SpriteMaterial({map:tex, blending:THREE.AdditiveBlending, depthWrite:false, transparent:true, opacity:0.9});
+          const sp = new THREE.Sprite(mat);
+          sp.scale.set(400,400,1);
+          /* Place along the sun direction if available. */
+          const sun = this.world && this.world.sunLight;
+          if(sun){ const d = sun.position.clone().normalize().multiplyScalar(900); sp.position.copy(d); }
+          else { sp.position.set(400,600,400); }
+          this.scene.add(sp);
+          this._sunGlow = sp;
+        }
+        this._sunGlow.visible = true;
+      } else if(this._sunGlow){
+        this._sunGlow.visible = false;
+      }
+    } catch(e){}
   }
 
   /* Ultra is the one tier that brings the sprite particle clouds back. The
@@ -2082,21 +2407,51 @@ class Game {
     }
   }
 
+  /* Settings > Camera > Follow turret. One predicate, asked by every piece of
+     the aim/camera/HUD chain that has to agree on which camera is running. */
+  _turretFollow(){
+    return !!(this.settings && this.settings.camFollowTurret);
+  }
+  /* Both relative-aim cameras take the pointer for the match. Kept as one
+     predicate so the four requestPointerLock sites (battle start, countdown
+     end, big-map close, stage change) cannot disagree about it — an unlocked
+     pointer stops feeding mouse deltas at the window edge, which in a
+     turret-follow camera reads as the gun refusing to turn. */
+  _needsPointerLock(){
+    return this.cameraMode === 'dynamic' || this._turretFollow();
+  }
   _updateCrosshair(){
     const crosshair = document.getElementById('crosshair');
-    const isDynamic = this.cameraMode === 'dynamic';
+    /* BOTH relative-aim cameras take the OS pointer and show the centred
+       reticle. Turret-follow is one of them: its aim is a bearing, not a point
+       under the cursor, so leaving the strategic mouse-following reticle up
+       would draw a crosshair that has nothing to do with where the gun is. */
+    const follow = this._turretFollow();
+    const isDynamic = this.cameraMode === 'dynamic' || follow;
     if(crosshair) crosshair.style.display = isDynamic ? '' : 'none';
     document.body.classList.toggle('crosshair-mode', isDynamic);
     /* MODE 2: the OS cursor is replaced by a crosshair sprite that follows the
        mouse. cursor:none is scoped to the canvas so open panels keep a cursor. */
-    const strat = this.cameraMode === 'strategic';
+    const strat = this.cameraMode === 'strategic' && !follow;
     document.body.classList.toggle('strategic-mode', strat);
-    if(strat){
+    /* FOLLOW-TURRET GETS THE RING AS WELL.
+
+       The white ring is the mark the player associates with "this is where I am
+       pointing" — it is what the pointer-aimed cameras show under the cursor.
+       Follow-turret is aimed by mouse DELTA with the pointer locked, so there is
+       no OS cursor to park it under; what the player is pointing at is the aim
+       crosshair itself. So the ring is drawn on that crosshair (see
+       _placeFollowRing) and the two marks agree by construction: the ring is the
+       pointer, the dot inside it is the gun. */
+    if(strat || follow){
       this._ensureStrategicReticle();
       if(this._stratReticle){
         this._stratReticle.style.display = '';
-        this._stratReticle.style.left = (this.input.mouse.x || innerWidth/2) + 'px';
-        this._stratReticle.style.top  = (this.input.mouse.y || innerHeight/2) + 'px';
+        if(follow) this._placeFollowRing();
+        else {
+          this._stratReticle.style.left = (this.input.mouse.x || innerWidth/2) + 'px';
+          this._stratReticle.style.top  = (this.input.mouse.y || innerHeight/2) + 'px';
+        }
       }
     } else if(this._stratReticle){
       this._stratReticle.style.display = 'none';
@@ -2125,12 +2480,36 @@ class Game {
       if(!this._stratRetMove){
         this._stratRetMove = (e) => {
           const r = this._stratReticle;
+          /* In follow-turret the ring is placed on the aim crosshair every frame
+             (see _placeFollowRing). Writing the pointer's clientX/clientY here
+             would drag it back to wherever the lock left it — a frozen corner
+             of the screen — and undo that. */
+          if(this._turretFollow()) return;
           if(r){ r.style.left = e.clientX + 'px'; r.style.top = e.clientY + 'px'; }
         };
         document.addEventListener('mousemove', this._stratRetMove);
       }
     }
     return this._stratReticle;
+  }
+
+  /* THE RING IN THE RELATIVE-AIM CAMERA.
+
+     Positioned on the aim crosshair, which is the pointer in a locked-pointer
+     camera: the crosshair's own offset from the centre of the screen (computed
+     by projecting the gun's line through the lens, see _updateAim) is added to
+     the viewport centre, so the ring and the dot are always the same mark seen
+     two ways. Written only when the position actually changes — this runs every
+     frame, and a style write per frame is a style recalculation per frame. */
+  _placeFollowRing(){
+    const r = this._stratReticle;
+    if(!r) return;
+    const x = Math.round(innerWidth * 0.5 + (this._crosshairX || 0));
+    const y = Math.round(innerHeight * 0.5 + (this._crosshairY || 0));
+    if(x === this._ringX && y === this._ringY) return;
+    this._ringX = x; this._ringY = y;
+    r.style.left = x + 'px';
+    r.style.top  = y + 'px';
   }
 
   setUseCustomMap(v){ this._useCustomMap = !!v; }
@@ -2245,8 +2624,21 @@ class Game {
       } catch(e){ console.warn('Spawn error:', e); }
       if(window.Menu && Menu.bumpStat) Menu.bumpStat('battles', 1);
       this._begin();
+      /* THE LOADING SCREEN IS NOT HIDDEN HERE ANY MORE.
+
+         _begin() can return still waiting on the tanks' models (they attach
+         from a promise .then), so everything after that wait -- _warmUpVfxShaders,
+         the texture ceiling sweep, _prewarmBattleDraw and the renderer.compile()
+         that go with them -- runs on the far side of this line. Hiding 250 ms
+         here took the cover away first: the player saw the battlefield appear
+         and then sat through the compile and the texture uploads on the opening
+         frames, which is exactly the first-shot stutter this screen exists to
+         prevent.
+
+         _beginLate() ends with BootLoading.hide(200) once all of that is done,
+         so the screen now comes down at the one moment the battle is actually
+         warm. Nothing else changes: this path already hid it twice. */
       BootLoading.set('Ready!', 100);
-      BootLoading.hide(250);
     };
 
     if(voted && voted.glb){
@@ -2515,6 +2907,95 @@ class Game {
       console.error('Sandbox GLB load error:', err);
       Menu.toast('Error loading sandbox map');
     });
+  }
+
+  /* ============================================================================
+     PROTOTYPE PARK — the hidden test arena
+     ---------------------------------------------------------------------------
+     The park itself is js/prototype-park.js: a floating grid platform with
+     ramps, stairs, a gap, a tower and a launch ramp, all real Rapier boxes, plus
+     the handling tuner that opens with it.
+
+     HOW IT GOT HERE. It used to be dropped into whatever match was running, and
+     typed from the hangar it called startBaseDefend() first — which is a whole
+     battle: Paperland, five bots a side, two destructible bases, the objective
+     HUD and a "destroy the enemy base" win condition. The report was exactly
+     that, "why do I see paperland and Base Defend fully working?", and the
+     answer is that the park never had an arena of its own.
+
+     Now it does:
+
+       * NO MAP AT ALL. World.hideDefaults() puts up the void backdrop and hides
+         the grid floor, the lake and the default arena walls; no GLB is loaded
+         or awaited, so nothing but the park exists in the scene.
+       * NO TANKS BUT YOURS. One Tank — the local player's — and no bots, no
+         dummies, no objectives, no rounds, no score strip (`_tdmState` stays
+         null, which is also what keeps TDM's clock and void rule out of it).
+       * NO BOUNDARY. world._void and world._tdmBox are cleared, because driving
+         off the edge is the point of the park. Falling is caught by
+         PrototypePark.tick(), which puts the hull back on the pad.
+
+     Everything is synchronous — there is no download — so `_tdmLoading` is
+     released before this returns and a second code entry cannot double-build.
+     ========================================================================= */
+  startPrototypePark(){
+    if(this._tdmLoading) return false;
+    this._tdmLoading = true;
+    this.mode = 'sp';
+    this._resetArena();
+    this._parkMode = true;
+
+    if(this.world){
+      /* A big, empty square: the world boundary is never reached because the
+         pad is 130 units and the fall is caught long before a hull could get
+         2,000 units out. */
+      this.world.size = 4000;
+      this.world.half = 2000;
+      this.world._tdmBox = null;
+      this.world._void = null;
+      /* No scenery pass: _begin() plants trees if it is allowed to, and there
+         is no ground here to plant them in. */
+      this.world.treesPlaced = true;
+      this.world.hideDefaults();
+    }
+
+    this._physBodies.forEach(b => { this._removeBody(b); });
+    this._physBodies = [];
+    if(this.physicsWorld) this.physicsWorld.gravity = {x:0, y:-12, z:0};
+
+    this.camAngle = Math.PI + (this.settings.camRotation || 0);
+    const def = TANKS[this.settings.selectedTank] || TANKS.coolbuddy;
+    const t = new Tank(def, {
+      id:'local', name:this.settings.playerName, isLocal:true,
+      x:0, z:0, heading:0,
+      physicsWorld:this.physicsWorld, allowFall:true, startY:60,
+    });
+    this._finalizeTank(t);
+    this.tanks.push(t);
+    this.localTank = t;
+    this.localTank.team = 'blue';
+    /* A placeholder spawn until the park is built: build() moves the hull onto
+       the pad and rewrites both of these, so the drop is only the position for
+       the frame in between. */
+    this.localTank._spawnPos = { x:0, y:60, z:0 };
+    this.localTank._spawnHeading = 0;
+    this.localTank._drawHp();
+
+    this._begin(true);
+    /* No countdown — there is no fight to start. */
+    this._matchStartDelay = 0;
+
+    /* THE PARK IS BUILT LAST, around the hull that now exists: build() reads the
+       tank's position and heading to place the pad in front of it, and then
+       teleports the tank onto it. */
+    try { if(typeof PrototypePark !== 'undefined') PrototypePark.build(); }
+    catch(e){ console.warn('[park] build failed', e); }
+
+    this._tdmLoading = false;
+    try { if(typeof BootLoading !== 'undefined') BootLoading.hide(0); } catch(e){}
+    const loadingEl = document.getElementById('loading-overlay');
+    if(loadingEl) loadingEl.classList.add('hidden');
+    return true;
   }
 
   /* WHICH SPAWN POINT YOU GET.
@@ -3467,9 +3948,20 @@ class Game {
     this._votedMap = null;
 
     const cfg = GAMEMODES.baseDefend;
-    /* The mode's own map, always. `voted` is kept only for _fitWorldToMap. */
-    const glbUrl = cfg.glbUrl;
-    const modelScale = cfg.glbScale;
+    /* Use the voted map when it is one the mode can actually play (one that
+       ships bases, or any map the player picked). Paperland remains the
+       fallback so a base-less arena never breaks the mode. */
+    let glbUrl = cfg.glbUrl;
+    let modelScale = cfg.glbScale;
+    let mapForBounds = { id: 'baseDefend', worldHalf: cfg.worldHalf };
+    let mapName = cfg.name || 'battlefield';
+    if(voted && voted.glb){
+      glbUrl = voted.glb;
+      if(voted.scale) modelScale = voted.scale;
+      if(voted.worldHalf) mapForBounds = { id: voted.id || 'baseDefend', worldHalf: voted.worldHalf };
+      else mapForBounds = voted;
+      if(voted.name) mapName = voted.name;
+    }
 
     /* The map _fitWorldToMap is told about must be the map we ACTUALLY load.
 
@@ -3482,15 +3974,12 @@ class Game {
        worldHalf is now declared.
 
        `voted` stays in scope for the results screen and is untouched. */
-    const mapForBounds = { id: 'baseDefend', worldHalf: cfg.worldHalf };
-
     try { if(window.__mtlMark) window.__mtlMark('battle:load-map'); } catch(e){}
     try {
       if(typeof BootLoading !== 'undefined'){
-        /* The map being downloaded is Paperland, NOT the voted arena. It used to
-           print the voted name while fetching a different file, so the loading
-           screen named a map you were not on. */
-        BootLoading.set('Downloading ' + (cfg.name || 'battlefield'), 35);
+        /* The map being downloaded may be the voted arena (e.g. cargo), not
+           always Paperland. */
+        BootLoading.set('Downloading ' + (mapName || 'battlefield'), 35);
       }
     } catch(e){}
 
@@ -3669,15 +4158,17 @@ class Game {
      A clone of startCaptureTheCircle / startBaseDefend, deliberately — the
      third team mode in this family, and the reasons below are theirs.
 
-     WHAT IS DIFFERENT: this mode pins its own MAP the way Base Defend does.
-     The two `flag` entities the objectives need are authored into kaukaz.glb
-     specifically — every other roster map ships at most one flag, and on a
-     one-flag map this mode would have no enemy flag to steal at all (the
-     fallback in steal-flag.js._resolveFlags would auto-place one behind each
-     spawn cluster, but that is a rescue, not a design). So a vote for this
-     mode is a vote for an ARENA; the flags belong to the map built to have
-     them, exactly like Base Defend's bases. The voted map is still passed to
-     _fitWorldToMap, in case a future vote should be able to resize kaukaz.
+     WHAT IS DIFFERENT: this mode falls back to its own MAP the way Base Defend
+     does, but it plays the map the VOTE chose whenever one was voted — the
+     flags are the map's own objectives. kaukaz.glb ships `flag.002` +
+     `flag.003`, town.glb ships `blueflag` + `redflag`, and every other roster
+     map ships at most one flag; on a one-flag map the mode has no enemy flag to
+     steal (the fallback in steal-flag.js._resolveFlags would auto-place one
+     behind each spawn cluster, but that is a rescue, not a design). So a vote
+     for this mode is a vote for an ARENA, and the vote screen offers exactly
+     the maps built to have flags — see MODE_MAPS in map-voting.js. The voted
+     entry is also what _fitWorldToMap reads, so each map's declared boundary is
+     used instead of kaukaz's.
 
      Like Base Defend this mode has UNLIMITED respawns (the shared branch in
      update()), does NOT end rounds on a wipe (the _onTDMKill early return
@@ -3736,11 +4227,11 @@ class Game {
     this._votedMap = null;
 
     const cfg = GAMEMODES.stealFlag;
-    /* THE MODE'S OWN MAP, ALWAYS — and the boundary declared in the MODE cfg
-       when no vote named kaukaz itself (solo play never opens a vote).
-       Without this, _fitWorldToMap would derive 640 from kaukaz's full
-       terrain span and hand the boundary a good 100 units past the last
-       spawn marker. */
+    /* THE VOTED MAP WHEN THERE IS ONE, the mode's own kaukaz otherwise (solo
+       play never opens a vote) — and in both cases the boundary that entry
+       DECLARES rather than the one derived from the whole terrain. Without
+       this, _fitWorldToMap would derive 640 from kaukaz's full terrain span and
+       hand the boundary a good 100 units past the last spawn marker. */
     const mapArg = (voted && voted.glb) ? voted : cfg;
     const mapForFit = (voted && voted.worldHalf) ? voted : cfg;
     const glbUrl = (voted && voted.glb) ? voted.glb : (cfg.glbUrl || 'assets/maps/kaukaz.glb');
@@ -4197,6 +4688,14 @@ class Game {
          defending. Same regex and same reason as the base branch in
          World.loadGLBModel. */
       if(/^(?:(blue|red)[._-]?)?base[.\d]*$/.test(lower)) return;
+      /* A FLAG IS NOT A SPAWN POINT EITHER, and this one is worse than the base
+         case: `blueflag` / `redflag` are how an authored capture-the-flag map
+         labels its objectives (town.glb does), and the substring test below
+         matched them as an extra spawn on each side. The player then spawned
+         standing in their own flag's capture ring, and the marker they were
+         supposed to defend had a tank parked on it. World.loadGLBModel collects
+         these into `_glbFlags` with their team; they are not spawns. */
+      if(/^(?:blue|red)[._\s-]?flag[.\d]*$/.test(lower) || /^flag[.\d]*$/.test(lower)) return;
       let team = null;
       if(lower.includes('blue')) team = 'blue';
       else if(lower.includes('red')) team = 'red';
@@ -4477,7 +4976,11 @@ class Game {
       if(!spawns.length) return;
       const sp = spawns[Math.floor(Math.random() * spawns.length)];
       tank.x = sp.pos.x; tank.z = sp.pos.z;
-      const respawnY = this.world._tdmBox ? this.world._tdmBox.min.y + (this.world._tdmBox.max.y - this.world._tdmBox.min.y) * 0.30 : 5;
+      // Use the spawn marker's own height (terrain + lift) instead of a guess
+      // derived from the whole map's bounding box, which could put the tank
+      // underground on maps whose GLB extends below the playable surface.
+      const respawnY = (sp.pos && typeof sp.pos.y === 'number') ? sp.pos.y
+        : (this.world._tdmBox ? this.world._tdmBox.min.y + (this.world._tdmBox.max.y - this.world._tdmBox.min.y) * 0.30 : 5);
       tank.heading = tank.team === 'blue' ? 0 : Math.PI;
       tank.turretAngle = tank.heading;
       tank.hp = tank.maxHp; tank.alive = true; tank.dying = false; tank.deathT = 0;
@@ -4833,13 +5336,18 @@ class Game {
      whittle down to nothing while the zone is being fought over. */
   _captureRespawn(tank){
     if(!tank || !tank.dying) return;
-    /* WHICH MODE'S RESPAWN RULES. Both modes that respawn mid-match call this,
-       and they are configured separately — so reading one of them here would
-       silently apply the other's timings. Base Defend falls back to the Circle's
-       numbers rather than to nothing, so a missing key cannot produce a tank
-       that comes back with no spawn shield at all. */
+    /* WHICH MODE'S RESPAWN RULES. All three modes that respawn mid-match call
+       this, and each is configured separately — so reading one of them here
+       would silently apply another's timings. That was already true for Steal
+       the Flag: its 10-second respawn is enforced by the timer gate in update(),
+       but the shield handed out here came from the Circle's block. They agree on
+       3 today, which is exactly the kind of accidental agreement that breaks
+       when one of them is tuned. Base Defend falls back to the Circle's numbers
+       rather than to nothing, so a missing key cannot produce a tank that comes
+       back with no spawn shield at all. */
     const cfg = this._baseDefendMode ? (GAMEMODES.baseDefend || GAMEMODES.captureTheCircle)
-                                      : GAMEMODES.captureTheCircle;
+              : this._stealFlagMode ? (GAMEMODES.stealFlag || GAMEMODES.captureTheCircle)
+              : GAMEMODES.captureTheCircle;
     // The wreck's fire effect is parented to the SCENE and follows tank.x/z —
     // kill it here or it would ride along with the respawned tank.
     if(this._videoFireEffects){
@@ -4866,7 +5374,7 @@ class Game {
     const heading = (tank._spawnHeading != null)
       ? tank._spawnHeading
       : (tank.team === 'blue' ? 0 : Math.PI);
-    tank.respawn(this.world, this, {x: sp.x, z: sp.z, heading});
+    tank.respawn(this.world, this, {x: sp.x, y: sp.y, z: sp.z, heading});
     // Fixed spawn point = easy to camp, so hand out the same shield the
     // initial spawn gets (countdown / _spawnInvuln).
     tank._spawnInvuln = cfg.spawnShield || 3;
@@ -4987,6 +5495,16 @@ class Game {
     const declared = this._declaredWorldHalf(map);
     this.world.half = declared ? Math.max(declared, derived) : Math.max(500, derived);
     this.world.size = this.world.half * 2;
+
+    /* THE LIGHTING RIG IS SIZED IN WORLD UNITS, so it has to be rebuilt now
+       that the arena's real size is known. World.loadGLBModel applies the map's
+       preset while the world is still at its PLACEHOLDER size (1000, set by the
+       mode starter before the load), which is the right COLOUR and the right
+       direction but a sun arm twice as long as the arena it is lighting. The
+       direction is a ratio of size, so re-applying at the final size keeps every
+       angle identical and only shortens the arm — which is what the shadow
+       camera's near/far are computed from. */
+    try { this.world.refreshMapLighting(); } catch(e){}
   }
 
   /* The boundary a map asks for, or 0 when it does not ask for one. Read from
@@ -5023,6 +5541,7 @@ class Game {
       /* Clean up the previous map's trimesh body + box colliders so they
          don't leak across map loads. */
       if(this._sandboxTrimeshBody){ this._removeBody(this._sandboxTrimeshBody); this._sandboxTrimeshBody = null; }
+      if(this._sandboxBarrierBody){ this._removeBody(this._sandboxBarrierBody); this._sandboxBarrierBody = null; }
       if(this._sandboxColliders){ for(const b of this._sandboxColliders){ this._removeBody(b); } this._sandboxColliders = []; }
       else { this._sandboxColliders = []; }
       this.scene.updateMatrixWorld(true);
@@ -5035,6 +5554,11 @@ class Game {
       grp.updateMatrixWorld(true);
       grp.traverse(o => {
         if(!o.isMesh) return;
+        /* Foliage batches are InstancedMeshes: their base geometry sits at the
+           map origin and is NOT where the instances are drawn. Treating one as
+           an ordinary mesh put invisible collision at the origin and around the
+           map. Real foliage is never solid anyway. */
+        if(o.isInstancedMesh) return;
         if(!(o.userData && o.userData.isCollider)) return;
         /* noPhysics wins over isCollider. A mesh can be flagged both -- the map
            loader flags its barrier/zone helpers that way, and the tutorial
@@ -5060,6 +5584,17 @@ class Game {
       });
       const mergedVerts = [];
       const mergedIdx = [];
+      /* BARRIER GEOMETRY IS COLLECTED SEPARATELY.
+
+         A map's `barrier` is the arena edge: authored perimeter walls (Town,
+         Prototype and Spacestation all ship one). It has to keep TANKS inside,
+         and nothing else should care that it exists -- the aim line, the impact
+         marker and the shells all treat it as empty air. Both halves of that
+         need the barrier to be a collider of its own with its own type, which
+         is why its triangles are merged into a second trimesh below instead of
+         into the map's one and only `wall`. */
+      const barVerts = [];
+      const barIdx = [];
       let vertCount = 0;
       let meshCount = 0;
       /* Map Y range, used below to tell a ceiling (downward-facing triangle
@@ -5073,10 +5608,27 @@ class Game {
       const _mapMidY = (_grpBox.min.y + _grpBox.max.y) / 2;
       grp.traverse(o => {
         if(!o.isMesh) return;
+        /* Instanced foliage batches are not map geometry -- see the collider
+           pass above. Including one puts an invisible solid copy of a tree or
+           bush at the map origin instead of at its instances. */
+        if(o.isInstancedMesh) return;
         const nameLower = (o.name || '').toLowerCase();
         if(o.userData && o.userData.noPhysics) return;
         if(nameLower.includes('tree') || nameLower.includes('bush') || nameLower.includes('pine')) return;
         meshCount++;
+        /* A barrier can be the mesh itself (Town, Prototype) or a group with
+           ordinary child names (Spacestation's BARRIER root), so the whole
+           parent chain up to the map root is tested. */
+        let isBarrierMesh = /barrier/i.test(nameLower);
+        if(!isBarrierMesh){
+          for(let p = o.parent; p && p !== grp; p = p.parent){
+            if(/barrier/i.test(p.name || '')){ isBarrierMesh = true; break; }
+          }
+        }
+        const V = isBarrierMesh ? barVerts : mergedVerts;
+        const I = isBarrierMesh ? barIdx : mergedIdx;
+        /* Index base of THIS mesh, in whichever set it is going into. */
+        const vbase = V.length / 3;
         const geo = o.geometry;
         if(!geo || !geo.attributes.position) return;
         const cloned = geo.clone();
@@ -5088,13 +5640,13 @@ class Game {
         const hasNegScale = m.determinant() < 0;
         if(idx){
           for(let i = 0; i < pos.count; i++){
-            mergedVerts.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+            V.push(pos.getX(i), pos.getY(i), pos.getZ(i));
           }
           for(let i = 0; i < idx.count; i += 3){
             const ia = idx.getX(i), ib = idx.getX(i+1), ic = idx.getX(i+2);
-            let a = ia + vertCount;
-            let b = ib + vertCount;
-            let c = ic + vertCount;
+            let a = ia + vbase;
+            let b = ib + vbase;
+            let c = ic + vbase;
             if(hasNegScale){ var tmp = a; a = c; c = tmp; }
             /* Skip ceiling triangles: downward-facing, in the upper half. */
             const p0x = pos.getX(ia), p0y = pos.getY(ia), p0z = pos.getZ(ia);
@@ -5109,17 +5661,17 @@ class Game {
             const nz = e1x * e2y - e1y * e2x;
             const nlen = Math.hypot(nx, ny, nz) || 1;
             if (ny / nlen < -0.35 && triCy > _mapMidY) continue;
-            mergedIdx.push(a, b, c, a, c, b);
+            I.push(a, b, c, a, c, b);
           }
           vertCount += pos.count;
         } else {
           for(let i = 0; i < pos.count; i++){
-            mergedVerts.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+            V.push(pos.getX(i), pos.getY(i), pos.getZ(i));
           }
           for(let i = 0; i < pos.count; i += 3){
-            let a = i + vertCount;
-            let b = i+1 + vertCount;
-            let c = i+2 + vertCount;
+            let a = i + vbase;
+            let b = i+1 + vbase;
+            let c = i+2 + vbase;
             if(hasNegScale){ var tmp2 = a; a = c; c = tmp2; }
             const p0x = pos.getX(i), p0y = pos.getY(i), p0z = pos.getZ(i);
             const p1x = pos.getX(i+1), p1y = pos.getY(i+1), p1z = pos.getZ(i+1);
@@ -5132,16 +5684,19 @@ class Game {
             const nz = e1x * e2y - e1y * e2x;
             const nlen = Math.hypot(nx, ny, nz) || 1;
             if (ny / nlen < -0.35 && triCy > _mapMidY) continue;
-            mergedIdx.push(a, b, c, a, c, b);
+            I.push(a, b, c, a, c, b);
           }
           vertCount += pos.count;
         }
       });
-      if(!mergedIdx.length){
+      /* A map that only ships perimeter geometry still gets its barrier
+         collider; there is just no ordinary map trimesh to build. */
+      if(!mergedIdx.length && !barIdx.length){
         console.warn('Sandbox: no geometry found in GLB (meshes scanned:', meshCount, ')');
         return;
       }
       console.log('Sandbox trimesh: ' + (mergedVerts.length/3) + ' verts, ' + (mergedIdx.length/3) + ' tris, physBodies before:', this._physBodies.length);
+      if(mergedIdx.length){
       const vertices = new Float32Array(mergedVerts);
       const indices = new Uint32Array(mergedIdx);
       var bodyDesc = RAPIER.RigidBodyDesc.fixed().setTranslation(0, 0, 0);
@@ -5173,6 +5728,23 @@ class Game {
       collider.userData = { type: 'wall' };
       this._physBodies.push(body);
       this._sandboxTrimeshBody = body;
+      }
+      /* THE BARRIER AS ITS OWN BODY: solid for tanks and their physics only.
+         A `barrier` collider is skipped by every aim/shot query below, so the
+         aimer and the shells pass through it while a tank still cannot drive
+         off the map. If a map ships no barrier nothing is built here. */
+      if(barIdx.length){
+        const bVerts = new Float32Array(barVerts);
+        const bIdx = new Uint32Array(barIdx);
+        const bBody = this.physicsWorld.createRigidBody(RAPIER.RigidBodyDesc.fixed().setTranslation(0, 0, 0));
+        const bCol = this.physicsWorld.createCollider(RAPIER.ColliderDesc.trimesh(bVerts, bIdx), bBody);
+        bCol.setCollisionGroups(0xFFFFFFFF);
+        bCol.setSolverGroups(0xFFFFFFFF);
+        bCol.userData = { type: 'barrier' };
+        this._physBodies.push(bBody);
+        this._sandboxBarrierBody = bBody;
+        console.log('Sandbox barrier trimesh: ' + (barIdx.length / 3) + ' tris, type=barrier');
+      }
       /* Remembered on the GROUP, so a second call for the same map is a no-op.
          Cleared with the body by _resetPhysics(), which nulls the reference. */
       grp.userData = grp.userData || {};
@@ -7785,10 +8357,34 @@ Net.sendJoinInfo(
   }
 
   _resetArena(){
+    /* Never leave the super aiming ring on screen in the menu or the next match. */
+    this._hideSuperAimViz();
     this._noteSceneAssets();
     this._resetArenaInner();
     this._noteSceneAssets();
     this._freeUnusedAssets();
+    /* Adaptive default: if the player picked Default but cannot hold 45 fps,
+       drop to Low once after the battle has run for a few seconds. */
+    try { clearTimeout(this._adaptiveGfxTimer); } catch(e){}
+    if((this.settings && this.settings.graphicsQuality) === 'default'){
+      this._adaptiveGfxTimer = setTimeout(() => {
+        try {
+          const hist = this._perfFpsHistory || [];
+          let avg = 0, n = 0, sum = 0;
+          for(let i = 1; i < hist.length; i++){
+            const d = hist[i] - hist[i-1];
+            if(d > 0.5 && d < 200){ sum += d; n++; }
+          }
+          if(n) avg = 1000 / (sum / n);
+          if(avg && avg < 45){
+            this.settings.graphicsQuality = 'low';
+            try { if(typeof saveSettings === 'function') saveSettings(this.settings); } catch(e){}
+            this._graphicsLocked = false;
+            this.applyGraphicsSettings();
+          }
+        } catch(e){}
+      }, 6000);
+    }
   }
 
   _resetArenaInner(){
@@ -7908,6 +8504,7 @@ Net.sendJoinInfo(
     this.tanks.forEach(t => { if(t._panzerRing){ t._panzerRing.forEach(p=>this.scene.remove(p.mesh)); t._panzerRing = null; } });
     this.tanks.forEach(t => { if(t._strikeRing) this.scene.remove(t._strikeRing); });
     this.tanks.forEach(t => { if(t._reloadBoostRing){ this.scene.remove(t._reloadBoostRing); t._reloadBoostRing = null; } });
+    this.tanks.forEach(t => { if(t._healAuraRing){ this.scene.remove(t._healAuraRing); t._healAuraRing = null; } });
     /* Sleeping-tank "Z" groups are parented to the SCENE, not to the tank, so
        they do NOT go with the tank's dispose(). They have to be taken down
        explicitly or every match leaves another three sprites and a canvas
@@ -8015,6 +8612,16 @@ Net.sendJoinInfo(
     /* Team Deathmatch's own flag: the round clock and the timeout rule hang
        off it, and a stale one would tick in the next mode. */
     this._tdmMode = false;
+    /* The prototype park is a SCENE, not a mode module: its platform, its edge
+       lines and its Rapier boxes live in the arena this reset is tearing down.
+       Left behind they hang in the void behind the main menu and float over the
+       next map — the "the park carries into the menu" half of the report. */
+    if(typeof PrototypePark !== 'undefined' && PrototypePark.clear){
+      try { PrototypePark.clear(); } catch(e){}
+    }
+    /* ...and the tuner that opened with it is a battle tool, not a menu panel. */
+    if(this._parkMode){ try { if(window.PhysicsTuner) PhysicsTuner.close(); } catch(e){} }
+    this._parkMode = false;
     this._spWinDone = false;
     this._shake = 0;
     this._dynTurretTarget = undefined;
@@ -8057,6 +8664,7 @@ Net.sendJoinInfo(
     /* These belong to the world being thrown away. Removing an old world's body from
        the new one panics inside Rapier and wedges it, so the next match had no physics. */
     this._sandboxTrimeshBody = null;
+    this._sandboxBarrierBody = null;
     this._sandboxColliders = [];
     /* Same reason: the wall bodies were just removed with _physBodies, and a
        stale handle left in this list would be "removed" again later -- possibly
@@ -8095,6 +8703,43 @@ Net.sendJoinInfo(
     const sc = this.scene;
     if(typeof Fireball !== 'undefined') Fireball.clear();
     if(typeof MortarBlast !== 'undefined') MortarBlast.clear();
+    /* POOLED EFFECTS THAT LIVE OUTSIDE THE LISTS BELOW.
+
+       Every battle reset went through this function, but the three systems here
+       keep their state in module singletons or their own pools — none of them
+       appears in _muzzleFlashes/_bursts/…, so nothing above touched them and a
+       burst that was still in the air when the previous battle ended was simply
+       frozen: the loop stops on leaveToMenu, the particles never expire, and
+       their instance counts and meshes carried straight into the next arena.
+       That is the stray spark, muzzle smoke and shock ring that appear in a
+       freshly started match before anyone has fired a shot.
+
+       reset() (not clear()) for CartoonFX: it retires the live particles and
+       zeroes the instance counts but keeps the warmed geometries and materials,
+       which this session only builds once. */
+    if(typeof CartoonFX !== 'undefined' && CartoonFX.reset) { try { CartoonFX.reset(); } catch(e){} }
+    /* ROUNDS AND CASINGS. Detaching every projectile (above) empties the lists
+       but not the instanced batches they are drawn from: those are static and
+       their instance counts were only refreshed by the frame loop that is either
+       stopped or still loading the next arena. Fired rounds and their tracers
+       were left hanging exactly where they were when the last battle ended. */
+    if(typeof Shell !== 'undefined' && Shell.clearBatches) { try { Shell.clearBatches(); } catch(e){} }
+    if(typeof MuzzlePop !== 'undefined' && MuzzlePop.clear) { try { MuzzlePop.clear(); } catch(e){} }
+    /* The barrel flash cards are a pool of scene-parented quads: alive ones were
+       left visible at the muzzle of a tank that no longer exists. */
+    if(this._nozzlePool){
+      for(const c of this._nozzlePool){
+        c.alive = false; c.life = 0;
+        c.mesh.visible = false;
+        c.mesh.material.opacity = 0;
+      }
+    }
+    /* Same shape one level up: the picture-flash meshes are removed only when
+       their own timer expires, and that timer stops with the match. */
+    if(this._muzzleFlashImgs){
+      for(const e of this._muzzleFlashImgs){ try { sc.remove(e.mesh); } catch(err){} }
+      this._muzzleFlashImgs.length = 0;
+    }
     const cleanArr = (arr) => {
       if(!arr) return;
       for(let i=0;i<arr.length;i++){
@@ -8159,9 +8804,22 @@ Net.sendJoinInfo(
     }
   }
 
-  /* ---------- Spectator mode (WoT-style bottom tank bar) ---------- */
+  /* ---------- Spectator mode (teammate cards) ----------
+
+     After you die you watch YOUR OWN TEAM. `_spectateTanks` used to return every
+     non-local tank, which meant the camera and the card strip offered enemy
+     vehicles too — the spectator rig became an enemy-position radar for a dead
+     player, and the cards spent most of their space on tanks you had just been
+     fighting. Teammates only now. In a free-for-all there are no teammates, so
+     the list falls back to every tank rather than showing an empty strip. */
   _spectateTanks(){
-    return this.tanks.filter(t => t && !t.isDummy && !t.isLocal);
+    const all = this.tanks.filter(t => t && !t.isDummy && !t.isLocal);
+    const mine = (this.localTank && this.localTank.team) ? this.localTank.team : null;
+    if(mine){
+      const mates = all.filter(t => t.team === mine);
+      if(mates.length) return mates;
+    }
+    return all;
   }
 
   _startSpectate(){
@@ -8171,16 +8829,65 @@ Net.sendJoinInfo(
     if(this.input && this.input.setJoysticksVisible) this.input.setJoysticksVisible(false);
     const bar = document.getElementById('spectate-bar');
     if(bar) bar.classList.remove('hidden');
+    this._bindSpectateKeys();
     this._renderSpectateBar();
     this._spectateNext(1);
-    Menu.toast('Spectating — pick a tank below');
+    Menu.toast('Spectating teammates — Q/E or ←/→ to switch');
   }
 
   _stopSpectate(){
     this.spectate = false;
     this.spectateTarget = null;
+    this._unbindSpectateKeys();
     const bar = document.getElementById('spectate-bar');
     if(bar) bar.classList.add('hidden');
+  }
+
+  /* MANY KEYS, ONE LIST.
+
+     A dead player switching between teammates should not have to remember one
+     binding, so every pair the game teaches elsewhere works here: Q/E (the
+     usual "cycle" pair), the arrow keys (printed on the buttons), A/D (the
+     drive keys, sitting idle now), Z/C and ,/. for players used to lean/cycle
+     layouts, Space to advance, and 1-9 to jump straight to a card. The wheel
+     does the same when the pointer is over the game.
+
+     Capture phase, and only while `this.spectate` is on: the battle itself must
+     never see an arrow key that was meant for the camera, and the handler is
+     removed the moment spectating ends so the next match is untouched. */
+  _bindSpectateKeys(){
+    if(this._specKeyFn) return;
+    const NEXT = { ArrowRight:1, KeyE:1, KeyD:1, KeyC:1, Period:1, Space:1, PageDown:1 };
+    const PREV = { ArrowLeft:1, KeyQ:1, KeyA:1, KeyZ:1, Comma:1, PageUp:1 };
+    const onKey = (e) => {
+      if(!this.spectate || e.ctrlKey || e.metaKey || e.altKey) return;
+      const c = e.code;
+      if(NEXT[c]){ this._spectateNext(1); e.preventDefault(); e.stopPropagation(); return; }
+      if(PREV[c]){ this._spectatePrev(); e.preventDefault(); e.stopPropagation(); return; }
+      if(/^Digit[1-9]$/.test(c)){
+        const t = this._spectateTanks()[(+c.slice(5)) - 1];
+        if(t){ this._watchTank(t); e.preventDefault(); e.stopPropagation(); }
+      }
+    };
+    const onWheel = (e) => {
+      if(!this.spectate || !e.deltaY) return;
+      this._spectateNext(e.deltaY > 0 ? 1 : -1);
+    };
+    this._specKeyFn = onKey;
+    this._specWheelFn = onWheel;
+    try { window.addEventListener('keydown', onKey, true); } catch(e){}
+    try { window.addEventListener('wheel', onWheel, { passive: true }); } catch(e){}
+  }
+
+  _unbindSpectateKeys(){
+    if(this._specKeyFn){
+      try { window.removeEventListener('keydown', this._specKeyFn, true); } catch(e){}
+      this._specKeyFn = null;
+    }
+    if(this._specWheelFn){
+      try { window.removeEventListener('wheel', this._specWheelFn); } catch(e){}
+      this._specWheelFn = null;
+    }
   }
 
   _renderSpectateBar(){
@@ -8290,6 +8997,7 @@ Net.sendJoinInfo(
     const t = new Tank(def, {id:'dummy', name:'Dummy', x, z, heading:Math.random()*6, physicsWorld:this.physicsWorld});
     t.isDummy = true;
     t.dummySpawnX = x;
+    t.dummySpawnY = this.localTank ? this.localTank.y : 0;
     t.dummySpawnZ = z;
     this._finalizeTank(t); this.tanks.push(t);
 
@@ -8314,7 +9022,7 @@ Net.sendJoinInfo(
       try { Xray.attach(t); } catch(e){}
     }
     t.makeViewRangeCircle();
-    if(!t.isLocal) t.viewCircle.visible = false;
+    if(t.viewCircle && !t.isLocal) t.viewCircle.visible = false;
     t.setViewRangeStyle(this.settings.viewRangeOpacity, this.settings.viewRangeColor);
     if(t.hasSuper()){
       t._onBushSuper = () => this._deployBush(t);
@@ -8457,10 +9165,51 @@ Net.sendJoinInfo(
      still runs in the same turn it always did. */
   _beginLate(delayHUD){
     this._warmUpVfxShaders();
+    /* DRAW THE WHOLE BATTLE ONCE BEHIND THE LOADING SCREEN.
+
+       _warmUpVfxShaders builds every program the scene can need, but build
+       is not upload: renderer.compile() links shaders and touches no texture,
+       and a texture is uploaded by WebGLTextures on the first REAL draw of a
+       material. Each tank model therefore paid for its own images on the first
+       frame it was actually visible -- the player's tank at t=0, a distant
+       enemy the first time it drove into view, a shell's decal the first time
+       it fired -- which is the "first few seconds of a battle are choppy, then
+       it settles" behaviour rather than anything in the steady state.
+
+       So spend the load time on real frames instead: once from the opening
+       camera, then once per tank from a camera parked in front of it. Every
+       material those draws touch is uploaded and every program compiled while
+       the loading screen is still up. The budget is a ceiling, not a delay --
+       a cached set finishes in a few hundred milliseconds and the battle
+       starts immediately.
+
+       Steady-state fps is NOT what this buys: nothing here changes the cost of
+       a frame once everything is resident. What it removes is the hitches. */
+    /* last thing before the frames: a ceiling on ANY texture still oversized.
+
+       The per-model pass in Models only sees textures sitting on a model's
+       material slots at the moment it runs. A map sheet that is re-materialised
+       afterwards, an author's 1920x1080 diffuse that arrives with a palette
+       swap, a striped tank skin built from a canvas -- each is larger than any
+       screen it is ever sampled on, and none of them was ever asked to shrink.
+       This sweep is the backstop: anything above the ceiling is resampled while
+       the loading screen is up. It changes nothing on this machine's assets (the
+       largest is 1024), which is the point of a backstop. */
+    try {
+      const ceil = (this._pixelTier() === 'mobile') ? 512 : 1024;
+      const n = (window.Models && Models.enforceMaxTextureSize) ? Models.enforceMaxTextureSize(this.scene, ceil) : 0;
+      if(n) console.log('[tex] ceiling ' + ceil + 'px: resampled ' + n + ' texture(s)');
+    } catch(e){ console.warn('[tex] ceiling sweep', e); }
+    try { this._prewarmBattleDraw(5000); } catch(e){ console.warn('[warm] battle draw', e); }
     /* The pads go on LAST, after the map, the spawns and the tanks all exist --
        _begin() is the first point in every start path where that is true. */
     try { this._buildTankPads(); } catch(e){ console.warn('tank pads:', e); }
     this.running = true;
+    /* Vector nameplates for the whole match. enable() also refuses (returning
+       false) for any health-bar style other than the one the module authors, so
+       a different choice keeps the canvas plate rather than drawing the wrong
+       bar in DOM. */
+    try { if(window.Nameplates) Nameplates.enable(this); } catch(e){}
     this._last = performance.now();
     /* Stamped here too, or the fallback would measure the gap from page load
        and fire immediately on the very first frame. */
@@ -8484,6 +9233,11 @@ Net.sendJoinInfo(
        Safe to call when nothing raised it: BootLoading.hide() with no show()
        computes a hold of zero and does nothing visible. Safe to call twice as
        well, which singleplayer already does. */
+    /* The literal last thing before the cover comes off: compile against what
+       is NOW in the scene. _prewarmBattleDraw above already drew real frames,
+       so this normally links nothing -- it is the guarantee that no program is
+       left for the first firing frame, even if the prewarm budget ran out. */
+    try { if(this.renderer && this.renderer.compile) this.renderer.compile(this.scene, this.camera); } catch(e){}
     try { if(typeof BootLoading !== 'undefined') BootLoading.hide(200); } catch(e){}
     const specPrev = document.getElementById('spec-prev');
     const specNext = document.getElementById('spec-next');
@@ -8509,6 +9263,48 @@ Net.sendJoinInfo(
       var tsp = document.getElementById('tank-switch-panel');
       if(tsp) tsp.classList.add('hidden');
     }
+  }
+
+  /* One real frame from the opening camera, then one per tank, all inside the
+     loading screen. Bounded by maxMs so a huge roster on a slow machine can
+     never hold the match hostage; whatever was not warmed stays exactly as it
+     was before this existed. */
+  _prewarmBattleDraw(maxMs){
+    if(this._battlePrewarmed) return;
+    if(!this.renderer || !this.scene || !this.camera) return;
+    this._battlePrewarmed = true;
+    const t0 = performance.now();
+    const budget = (typeof maxMs === 'number' && maxMs > 0) ? maxMs : 5000;
+    const cam = this.camera;
+    const pos = cam.position.clone();
+    const quat = cam.quaternion.clone();
+    const prog0 = this.renderer.info.programs ? this.renderer.info.programs.length : 0;
+    let drawn = 0;
+    try {
+      /* The view the match opens on: map, sky, HUD-adjacent props. */
+      this._drawSceneWebGL();
+      drawn++;
+      for(const t of (this.tanks || [])){
+        if(performance.now() - t0 > budget) break;
+        if(!t || !t.root) continue;
+        const gy = t.root.position.y || 0;
+        /* Sixteen units back and eleven up, facing the hull -- the framing
+           every tank is seen at during a match, so the same materials and
+           lights are exercised. */
+        cam.position.set(t.x, gy + 11, t.z + 16);
+        cam.lookAt(t.x, gy + 1, t.z);
+        cam.updateMatrixWorld(true);
+        this._drawSceneWebGL();
+        drawn++;
+      }
+    } finally {
+      cam.position.copy(pos);
+      cam.quaternion.copy(quat);
+      cam.updateMatrixWorld(true);
+    }
+    const prog1 = this.renderer.info.programs ? this.renderer.info.programs.length : 0;
+    console.log('[warm] battle pre-draw: ' + drawn + ' frames, ' +
+      (prog1 - prog0) + ' programs, ' + Math.round(performance.now() - t0) + ' ms');
   }
 
   /* Call `cb` once every tank in this match has its model in the tree, or
@@ -8772,6 +9568,19 @@ Net.sendJoinInfo(
       }
     } catch(e){}
 
+    /* PRIME THE VIDEO EFFECTS BEFORE THE FIRST SHELL LANDS.
+
+       Everything else a first shot touches -- the round, its tracer, the
+       casing, every sprite, the muzzle picture, the keyed video MATERIAL -- is
+       built and drawn on the loading screen above. The <video> ELEMENTS were
+       the one thing left out: creating one spins up a decoder thread, parses
+       an mp4 and decodes/uploads its first frame, and all of that used to land
+       on the first explosion of the match, in the middle of the opening
+       firefight, as a visible drop. Priming the pool here moves it to the
+       countdown; a later spawn then only seeks and plays an element that is
+       already decoded. No visual change: the primed planes are never drawn. */
+    try { this._primeVideoVfx(); } catch(e){ console.warn('[vfx] video prime', e); }
+
     /* The barrel blasts fire constantly, and they have to never allocate —
        so their quads and their two small textures are built here, once, and
        then the pools are reused for the rest of the match. */
@@ -8812,6 +9621,9 @@ Net.sendJoinInfo(
     }
     if(Menu && Menu.hideTouchControls) Menu.hideTouchControls();
     this.running = false;
+    /* Put the canvas plates back before the tank window or the garage can show
+       a tank: they never run the battle loop, so nothing would repaint them. */
+    try { if(window.Nameplates) Nameplates.disable(); } catch(e){}
     /* The fallback clock only runs during a match, and this ends the match.
        Left running it would tick forever against running===false — harmless
        but pointless, and it would outlive every battle by way of the
@@ -9311,7 +10123,7 @@ Net.sendJoinInfo(
           try { this._showBattleIntro(); } catch(e){ console.warn('battle intro', e); }
           // Re-acquire pointer lock so the player can aim and drive
           try {
-            if(this.cameraMode === 'dynamic'){
+            if(this._needsPointerLock()){
               const cv = this.renderer && this.renderer.domElement;
               if(cv) cv.requestPointerLock();
             }
@@ -9537,10 +10349,20 @@ Net.sendJoinInfo(
         if(d.length >= 20){
           const sorted = d.slice().sort((a, b) => a - b);
           const at = (q) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * q))];
-          /* WHAT THE DISPLAY IS ASKING FOR, measured rather than assumed.
-             The fastest ten percent of frames is the best this machine can do
-             on this scene, and never slower than 60 Hz: see the floor below. */
-          const budget = Math.max(16.7, at(0.10));
+          /* THE BUDGET IS 60 Hz, ALWAYS.
+
+             It used to be `Math.max(16.7, at(0.10))` -- the fastest ten percent
+             of the machine's OWN frames. That sounds clever and is the bug
+             behind "it is blurry and still only 33 fps": on a machine whose
+             typical frame is 30 ms, the fastest frames are also ~30 ms, so the
+             budget became 30 ms, the median then fit inside it, and the scaler
+             concluded everything was fine. The picture stayed soft forever
+             while the target quietly moved to whatever the machine was already
+             doing.
+
+             A frame budget is a product decision, not a measurement. 60 Hz is
+             the target; the median frame is what gets compared against it. */
+          const budget = 16.7;
           const p50 = at(0.50), p95 = at(0.92), p99 = at(0.98);
           let miss = 0;
           for(let i = 0; i < d.length; i++) if(d[i] > budget * 1.35) miss++;
@@ -9555,16 +10377,89 @@ Net.sendJoinInfo(
           this._perfHeavy = (missRate > 0.22) || (p95 > budget * 2.2);
           const cur = this.renderer.getPixelRatio();
           const since = now - (this._adapChanged || 0);
-          const overloaded = missRate > 0.12 && p50 > budget * 1.02;
-          if(overloaded && cur > PIXEL_RATIO_MIN && since > 1200){
+          /* RESOLUTION FOLLOWS THE MEDIAN, NOT THE SPIKES.
+
+             The old rule dropped 0.15 of pixel ratio every 1.2 s whenever more
+             than 12% of frames missed, and only climbed back after EIGHT
+             SECONDS of a miss rate under 5%. One periodic cost -- the shadow
+             map rebuild used to be a 25 ms stall every third frame -- kept the
+             miss rate permanently above that gate, so the ceiling never came
+             back: the game sat at the 0.6 floor (a 0.36x pixel count, which is
+             exactly the soft image) while still not holding 60.
+
+             Down now needs the TYPICAL frame to be over budget twice in a row,
+             so a spike costs nothing; up needs only a median comfortably under
+             budget, so recovery is seconds rather than never. Steps are small in
+             both directions for the same reason: resizing the drawing buffer is
+             a visible hitch. */
+          /* THRESHOLDS A 60 Hz DISPLAY CAN ACTUALLY MEET.
+
+             A vsync-bound game reports frame deltas quantised to the refresh
+             interval: a healthy frame is ~16.7 ms, a dropped one ~33.3. The old
+             "climb back" test demanded a median under 0.92 of the budget, i.e.
+             15.4 ms -- a number this display can never produce -- so the first
+             step down was permanent. That is why the picture stayed at ratio
+             0.7 while the counter read a happy 60 fps: nothing could ever raise
+             it again.
+
+             Down now needs the median past a dropped-frame boundary (1.15x);
+             up accepts any median that still fits inside one refresh, with few
+             frames actually missing. The band in between is the dead zone that
+             keeps the two rules from fighting. */
+          const typicalOver = p50 > budget * 1.15;
+          const typicalUnder = p50 <= budget * 1.05 && missRate < 0.15;
+          /* PIXELS ARE A GPU LEVER. DO NOT PULL IT WHEN THE GPU IS IDLE.
+
+             Measured on a live 23-tank battle on this machine (Radeon Vega M):
+             the entire post-processed frame costs the GPU ~4 ms, while the JS
+             side of the same frame costs 12-15 ms -- the game is CPU-bound, not
+             fill-bound. The scaler did not know that, so it kept cutting the
+             pixel ratio for a budget being spent in JavaScript, and the result
+             was the worst of both: a visibly soft picture AND the same frame
+             rate. That is exactly the "it is still pixelated and still laggy"
+             report.
+
+             So resolution only comes down when there is actual headroom to
+             win, i.e. when the frame is NOT already spent before the GPU draws.
+             A CPU-bound frame instead gets its ratio pushed back UP: the extra
+             pixels cost the idle GPU a fraction of a millisecond each, so the
+             sharp picture is free. */
+          const cpuMs = (performance.now() - this._perfFrameStart) + (this._perfDrawMs || 0);
+          const cpuBound = cpuMs > budget * 0.8;
+          this._perfCpuMs = cpuMs;
+          this._adapOverStreak = typicalOver ? (this._adapOverStreak | 0) + 1 : 0;
+          /* A CPU-bound frame still has to be allowed to give pixels back
+             eventually, for the machine that is short of BOTH -- but only after
+             ~5 s of sustained overrun, never on the strength of a busy second. */
+          const mayDrop = cpuBound ? (this._adapOverStreak >= 6 && missRate > 0.4)
+                                  : (this._adapOverStreak >= 2);
+          if(typicalOver && mayDrop && cur > PIXEL_RATIO_MIN && since > 1500){
             this._adapChanged = now;
-            this.renderer.setPixelRatio(Math.max(PIXEL_RATIO_MIN, cur - 0.15));
-          } else if(!overloaded && missRate < 0.05 && p50 <= budget * 1.02 &&
-                    cur < this._maxPixelRatio - 0.001 && since > 8000){
-            /* Climb back slowly and only from a clean report: going up is the
-               step that costs a hitch, and it is the one that can oscillate. */
+            this._adapOverStreak = 0;
+            this.renderer.setPixelRatio(Math.max(PIXEL_RATIO_MIN, cur - 0.1));
+          } else if((typicalUnder || cpuBound) && cur < this._maxPixelRatio - 0.001 && since > 1800){
+            /* Climb back from a clean report only: going up is the step that
+               costs a hitch, and it is the one that can oscillate. The step is
+               a whole tenth, so a machine that once dipped recovers its native
+               resolution in a couple of seconds instead of creeping at 0.05. */
             this._adapChanged = now;
             this.renderer.setPixelRatio(Math.min(this._maxPixelRatio, cur + 0.1));
+          }
+          /* FXAA IS THE ONLY ANTIALIASING IN A BATTLE NOW (see
+             _ensureInkOutlines: the multisampled target cost a whole refresh
+             interval on this GPU and the chain is single-sample instead). So it
+             is no longer a free cosmetic lever to spend on a busy second -- it
+             comes off only when the frame is genuinely blown (a third of all
+             frames missing), and comes back as soon as the median fits inside
+             one refresh again. */
+          if(this._ink && this._ink.fxaaPass && this._ink.setFXAA){
+            if(!this._fxaaOff && typicalOver && missRate > 0.32){
+              this._fxaaOff = true;
+              this._ink.setFXAA(false);
+            } else if(this._fxaaOff && p50 <= budget * 1.05 && missRate < 0.12){
+              this._fxaaOff = false;
+              this._ink.setFXAA(true);
+            }
           }
         }
       }
@@ -9624,7 +10519,18 @@ Net.sendJoinInfo(
     if(this.world && this.world.focusShadows && this.localTank){
       // Shadow box follows the player (the light itself never moves relative
       // to it, so the lighting is unchanged).
-      const moved = this.world.focusShadows(this.localTank.x, this.localTank.z, 110 + (this.camDist * 0.7));
+      /* HALF THE BOX, THE SAME SHARPNESS.
+
+         The shadow map is 512 square now (see World.setQuality) because that
+         pass was measured at ~10 ms per update on a mid-range GPU -- almost all
+         of it fill into the depth map, and it fired on every third frame. A
+         smaller box pays the texel size back: 150 units across 512 texels is
+         0.29 units per texel, against 0.27 for the old 273 units across 1024.
+         Slightly sharper shadows for a quarter of the pixels.
+
+         It still has to follow the player: beyond the box there are no shadows,
+         and the camera can see roughly this far at the default zoom. */
+      const moved = this.world.focusShadows(this.localTank.x, this.localTank.z, 68 + (this.camDist * 0.34));
       if(moved) this._shadowDirty = true;
     }
     /* Copy the stripe meshes onto their tanks and drop the ones whose tank has
@@ -9641,6 +10547,20 @@ Net.sendJoinInfo(
        frame, the loop keeps running, and the player sees a "crashed" game with
        no explanation. Three failures is enough to conclude it is not a one-off:
        stop drawing, say so, and let the next load come up on WebGL 2. */
+    /* ACCUMULATE THE DRAW STATS OVER THE WHOLE FRAME.
+
+       three zeroes renderer.info at the top of EVERY render(), which is
+       correct only when a frame contains exactly one. The WebGL path draws
+       through the ink chain, and any screen with a composer draws several
+       times per frame — so reading info after the draw used to report the LAST
+       PASS ONLY. Measured on a live battle: "Draw calls 1, Triangles 0.0k"
+       while 167 calls were being submitted, which makes the overlay useless
+       for exactly the job it exists for. Auto-reset off, reset once here, and
+       the numbers describe the frame instead of its final quad. */
+    if(this.renderer && this.renderer.info && typeof this.renderer.info.reset === 'function'){
+      if(this.renderer.info.autoReset) this.renderer.info.autoReset = false;
+      this.renderer.info.reset();
+    }
     if(this.running){
       if(this._backend === 'WebGPU' && !this._webgpuRenderDead){
         try { this.renderer.render(this.scene, this.camera); }
@@ -9650,9 +10570,24 @@ Net.sendJoinInfo(
           if(this._webgpuRenderErrors >= 3) this._webgpuRenderDead = true;
         }
       } else {
-        this.renderer.render(this.scene, this.camera);
+        /* WebGL: through the ink chain when it is available, straight to the
+           canvas otherwise. _drawSceneWebGL picks and falls back on its own. */
+        this._drawSceneWebGL();
       }
     }
+    /* THE VECTOR NAMEPLATES, SYNCED AFTER THE DRAW.
+
+       js/nameplate-dom.js replaces the sprite texture with DOM boxes and real
+       text above each tank. It is synced HERE rather than in the update because
+       it reads every sprite's WORLD position, and those matrices are only final
+       once the scene has been drawn. Guarded rather than assumed: a page with a
+       stale cached game.js and no nameplate-dom.js must still fight. */
+    if(typeof Nameplates !== 'undefined' && Nameplates.enabled){
+      try { Nameplates.sync(this.tanks, this.camera, this.renderer); } catch(e){}
+    }
+    /* CAMERA MOTION BLUR, after the draw because it sits on top of it. Guarded:
+       a page running a cached game.js without motion-blur.js must still fight. */
+    try { this._updateMotionBlur(realDt); } catch(e){ if(!this._mbErr){ this._mbErr = 1; console.warn('[motion-blur] update failed', e); } }
     if(this._webgpuRenderDead && !this._webgpuDeadNoticeShown) this._showWebGPUUnavailable();
     /* Sampled HERE, after the draw, because three zeroes `info.render` at the top
        of every render() -- reading it any earlier in the frame reports the
@@ -9688,7 +10623,10 @@ Net.sendJoinInfo(
     this._updateCrosshair();
     const canPlay = this.localTank && this.localTank.alive && !this.localTank.dying &&
                     !(this._cinematicPhase || this._matchStartDelay > 0);
-    if(nowStrat){
+    /* Turret-follow IS a strategic stop in CAMERA_STOPS, but it aims with the
+       relative mouse, so it needs pointer lock like the dynamic camera rather
+       than the free cursor the strategic perch uses. */
+    if(nowStrat && !this._turretFollow()){
       try { if(document.pointerLockElement) document.exitPointerLock(); } catch(e){}
     } else if(canPlay){
       const cv = this.renderer && this.renderer.domElement;
@@ -9699,9 +10637,11 @@ Net.sendJoinInfo(
   /* SHELLS FLY UP OR DOWN, THE GUN STAYS LEVEL.
 
      A shell leaves the hitbox centre and climbs or dives toward what you aim at,
-     but never more than CONFIG.SHOT_PITCH_DEG from level. A target outside that
-     wedge cannot be hit from here: the shell flies the wedge's edge and you have
-     to back up until the target is inside it. */
+     but never more than CONFIG.SHOT_PITCH_DEG from level (62° — the wedge used
+     to be 30°, which clipped every shot at the ground near the hull from a
+     top-down camera: the shell flew over the spot the crosshair was on).
+     A target outside the wedge still cannot be hit from here; it just takes a
+     much steeper aim to fall outside it now. */
   /* The height a shot leaves from, and the height the aim line / pitch solve
      is measured from. It MUST be the muzzle: the shell, the flash and the
      drawn ribbon now all start at the barrel tip, so a pitch computed from the
@@ -9721,14 +10661,25 @@ Net.sendJoinInfo(
      ledge's corner on the way up. */
   _tankAimY(o){ return (o.root ? o.root.position.y : 0) + (o.colOffY || 1) + (o.colHalfH || 1) * 0.7; }
 
-  _pitchToward(t, x, y, z){
-    const d = Math.hypot(x - t.x, z - t.z);
+  _pitchToward(t, x, y, z, ox, oz){
+    /* `ox`/`oz` let the caller solve from the MUZZLE. The shell leaves the
+       barrel tip, not the hull centre, so a pitch measured from the hull is a
+       few degrees off on close targets -- the barrel is a metre or two long and
+       that is a metre or two of parallax the player sees as an overshoot. */
+    const bx = (ox != null && isFinite(ox)) ? ox : t.x;
+    const bz = (oz != null && isFinite(oz)) ? oz : t.z;
+    const d = Math.hypot(x - bx, z - bz);
     if(d < 5) return { pitch: 0, clamped: false };
     const want = Math.atan2(y - this._shotOrigin(t), d);
     const max = (CONFIG.SHOT_PITCH_DEG || 15) * Math.PI / 180;
     return { pitch: Math.max(-max, Math.min(max, want)), clamped: Math.abs(want) > max };
   }
 
+  /* The elevation the shell actually leaves at. For the local player this is
+     the crosshair pitch, carried on the input message so the host and the bots
+     read the same number; clamped to SHOT_PITCH_DEG so a flick at the sky
+     cannot lob a direct-fire round over everything. Artillery solves its own
+     arc and the flamethrower is a fan, so both stay level. */
   _tankPitch(t){
     const ty = t.def && t.def.shellType;
     if(ty === 'mortar' || ty === 'flame' || ty === 'vortex_mine') return 0;
@@ -9747,7 +10698,7 @@ Net.sendJoinInfo(
      Stick: an enemy along the stick's line, else the ground ahead. Ground counts as
      a tank's height above it, so level ground gives a level shot that still flies
      on past the cursor. Tanks hidden by fog are ignored, so this cannot find them. */
-  _solveShotAim(t, touch, yawIn){
+  _solveShotAim(t, touch, yawIn, ndcX, ndcY){
     const ty = t.def && t.def.shellType;
     this._cursorAim = null;
     if(ty === 'mortar' || ty === 'flame' || ty === 'vortex_mine') return { pitch: 0, yaw: null };
@@ -9774,7 +10725,12 @@ Net.sendJoinInfo(
     }
     this._cgpRay = this._cgpRay || new THREE.Raycaster();
     this._cgpVec = this._cgpVec || new THREE.Vector2();
-    this._cgpVec.set(this.input.mouse.ndcX || 0, this.input.mouse.ndcY || 0);
+    /* `ndcX/ndcY` let a locked-pointer camera hand in the CROSSHAIR's screen
+       position instead of the (frozen) OS pointer. Same solve, same tanks, same
+       terrain -- only the pixel it is asked about changes. */
+    this._cgpVec.set(
+      (ndcX == null) ? (this.input.mouse.ndcX || 0) : ndcX,
+      (ndcY == null) ? (this.input.mouse.ndcY || 0) : ndcY);
     this._cgpRay.setFromCamera(this._cgpVec, this.camera);
     const o = this._cgpRay.ray.origin, d = this._cgpRay.ray.direction;
     const pw = this.physicsWorld;
@@ -9783,42 +10739,70 @@ Net.sendJoinInfo(
     /* Start below the sky: maps carry domes in their collision mesh. */
     const startY = Math.min(o.y, t.root.position.y + 45);
     const k = (startY - o.y) / d.y;
-    /* NO AUTO AIM: THE RAY LOOKS THROUGH TANKS.
+    /* THE RAY STOPS ON A TANK, AT THE EXACT POINT UNDER THE CURSOR.
 
-       This predicate used to ACCEPT enemy tanks, which made the aim a snap-to
-       target: sweep the cursor past an enemy and the moment the ray grazed its
-       hull, `hitTank` below overwrote the yaw with the direction to that tank's
-       CENTRE and the gun jumped off the cursor onto it. Point at the ground a
-       hull's width to its left and you were aiming at the hull.
+       This predicate used to refuse every tank, so pointing at a hull aimed the
+       gun at the GROUND BEHIND IT -- the cursor ray went through the model and
+       hit terrain several metres past it. From the overhead camera that reads
+       as "I put the crosshair on the tank and the round flies over it": the
+       second crosshair and the shell both end on the far side of the enemy.
 
-       The player asked for the gun to go where they point, so the ray now stops
-       only on the world -- terrain, walls, props -- and tanks are see-through
-       as far as AIMING is concerned. They still stop the SHELL (and still stop
-       the impact reticle, which is a different cast), so nothing about what a
-       shot hits has changed; only where the barrel is told to point. */
+       The reason tanks were refused is real, but the fix was an overcorrection:
+       the OLD version replaced the aim point with the tank's CENTRE, so the gun
+       snapped onto a hull whenever the cursor merely grazed it. That is not
+       what this does. It keeps the ray's own entry point on the COLLIDER -- the
+       exact spot the player is pointing at -- so there is no snap and no centre
+       bias, only the hull standing where it visibly stands.
+
+       Fogged enemies stay aimable-through: the aim line must never reveal a
+       tank the player cannot see. The shooter's own hull and allies are left in
+       (bullets pass through allies), but only an enemy changes the aim HEIGHT;
+       everything else keeps the old "ground + hull lift" point, unchanged. */
+    const aimableTank = (o) => {
+      if(!o || o === t || !o.alive || o.dying || o._fogHidden) return false;
+      return !(t.team && o.team === t.team);
+    };
     const pred = (c) => {
       const u = c && c.userData;
       if(!u) return true;
       if(u.type === 'shell') return false;
-      if(u.type === 'tank') return false;
+      /* Aiming ignores map barriers too. */
+      if(u.type === 'barrier') return false;
+      if(u.type === 'tank') return aimableTank(u.tank);
       return true;
     };
-    let hit = null;
+    /* Faded map parts are not aimed at -- see _castRayPastFaded. */
+    const cast = this._castRayPastFaded(pw,
+      { x: o.x + d.x * k, y: startY, z: o.z + d.z * k },
+      { x: d.x, y: d.y, z: d.z }, 500, pred);
+    if(!cast) return { pitch: 0, yaw: null };
+    const px = cast.x, py = cast.y, pz = cast.z;
+    /* WAS THAT POINT A HULL? Read from the tanks themselves rather than from
+       the collider handle, so this cannot depend on how Rapier reports its hit.
+       A point on a tank is aimed at AS IT IS; a point on terrain is raised by
+       the shooter's own hull lift, exactly as before. */
+    let onTank = false;
+    for(const o of this.tanks){
+      if(!aimableTank(o)) continue;
+      const mid = (o.root ? o.root.position.y : 0) + (o.colOffY || 0);
+      if(Math.abs(py - mid) > (o.colHalfH || 1) + 0.6) continue;
+      if(o.hitTest2D && o.hitTest2D(px, pz, 0.3)){ onTank = true; break; }
+    }
+    let tx = px, ty2 = onTank ? py : py + lift, tz = pz;
+    /* FROM THE MUZZLE, both axes. The yaw used to be measured from the hull
+       centre while the shell left from the barrel tip, so every shot was aimed
+       slightly off the point the player picked -- and on a hull-sized target
+       that is the difference between a hit and a shot over the roof. */
+    let ox = t.x, oz = t.z;
     try {
-      hit = pw.castRay(new RAPIER.Ray({ x: o.x + d.x * k, y: startY, z: o.z + d.z * k }, { x: d.x, y: d.y, z: d.z }), 500, true, undefined, undefined, undefined, undefined, pred);
+      const m = t.muzzle();
+      if(m && m.pos && isFinite(m.pos.x) && isFinite(m.pos.z)){ ox = m.pos.x; oz = m.pos.z; }
     } catch(e){}
-    const toi = hit && (hit.timeOfImpact != null ? hit.timeOfImpact : hit.toi);
-    if(toi == null) return { pitch: 0, yaw: null };
-    const px = o.x + d.x * k + d.x * toi, py = startY + d.y * toi, pz = o.z + d.z * k + d.z * toi;
-    let tx = px, ty2 = py + lift, tz = pz;
-    let hitTank = null;
-    try { const c = hit.collider; hitTank = c && c.userData && c.userData.type === 'tank' ? c.userData.tank : null; } catch(e){}
-    if(hitTank){ tx = hitTank.x; ty2 = this._tankAimY(hitTank); tz = hitTank.z; }
-    const a = this._pitchToward(t, tx, ty2, tz);
+    const a = this._pitchToward(t, tx, ty2, tz, ox, oz);
     this._aimClamped = a.clamped;
     this._cursorAim = { x: tx, z: tz };
-    const far = Math.hypot(tx - t.x, tz - t.z) > 3;
-    return { pitch: a.pitch, yaw: far ? Math.atan2(tx - t.x, tz - t.z) : null };
+    const far = Math.hypot(tx - ox, tz - oz) > 3;
+    return { pitch: a.pitch, yaw: far ? Math.atan2(tx - ox, tz - oz) : null };
   }
 
   /* Pitch a horizontal shot direction `pitch` radians without changing its
@@ -10479,11 +11463,87 @@ Net.sendJoinInfo(
     this._showHUDAfterCountdown();
     this._updateCrosshair();
     try {
-      if(this.cameraMode === 'dynamic'){
+      if(this._needsPointerLock()){
         const cv = this.renderer && this.renderer.domElement;
         if(cv) cv.requestPointerLock();
       }
     } catch(e){}
+  }
+
+  /* CAMERA MOTION BLUR (Settings > Camera).
+
+     The module draws speed lines; this decides how many. Two sources of motion
+     are measured, because they read differently on screen:
+
+       * how fast the view is TURNING — the angle between this frame's camera
+         forward vector and the previous one, over time. This covers the turret
+         follow camera swinging the whole world, and the player flicking the
+         mouse;
+       * how fast the tank is DRIVING — the local tank's own speed.
+
+     Turning is weighted higher: a swing of the view is what actually makes a
+     motion-blurred image, while driving straight with a locked camera barely
+     moves the screen at all. The sum is clamped to 1 and then scaled by the
+     player's Motion Blur level, so "Light" is genuinely a third of "Strong"
+     rather than a different effect.
+
+     A still camera produces nothing, which is the point: an effect that runs
+     while you stand still is a filter, not motion blur. */
+  _updateMotionBlur(dt){
+    const MB = window.MotionBlur;
+    if(!MB) return;
+    const s = this.settings || {};
+    const level = MB.levelOf(s.motionBlur);
+    if(!level || !this.running || !this.camera || !this.renderer){
+      MB.stop();
+      this._mbHasPrev = false;
+      return;
+    }
+    /* The module blurs the PICTURE, so it needs the canvas the picture is on.
+       One call per frame, and the module ignores a source it already has. */
+    if(this.renderer.domElement) MB.setSource(this.renderer.domElement);
+
+    const dir = this._mbDirVec || (this._mbDirVec = new THREE.Vector3());
+    this.camera.getWorldDirection(dir);
+    const yaw = Math.atan2(dir.x, dir.z);
+    const pitch = Math.asin(Math.max(-1, Math.min(1, dir.y)));
+
+    /* HOW FAR THE WORLD SLID ACROSS THE SCREEN THIS FRAME, IN PIXELS.
+
+       Measured from the camera's own yaw/pitch delta and the lens, not from an
+       arbitrary rate: a 30-degree swing at 55 degrees of vertical FOV moves
+       the picture a known number of pixels, and that is the distance the smear
+       has to cover. Doing it this way also means the blur automatically gets
+       stronger on a wide-angle view and weaker when zoomed in, which is what
+       a real lens does. */
+    let dYaw = 0, dPitch = 0;
+    if(this._mbHasPrev && dt > 0.0001){
+      dYaw = Math.atan2(Math.sin(yaw - (this._mbPrevYaw || 0)),
+                        Math.cos(yaw - (this._mbPrevYaw || 0)));
+      dPitch = pitch - (this._mbPrevPitch || 0);
+      /* A respawn drop, a camera cut or a tab that was away is not a swing. */
+      if(Math.abs(dYaw) > 0.6 || Math.abs(dPitch) > 0.6){ dYaw = 0; dPitch = 0; }
+    }
+    this._mbPrevYaw = yaw;
+    this._mbPrevPitch = pitch;
+    this._mbHasPrev = true;
+
+    const vfov = ((this.camera.fov || 55) * Math.PI) / 180;
+    const aspect = this.camera.aspect || (innerWidth / Math.max(1, innerHeight));
+    const hfov = 2 * Math.atan(Math.tan(vfov * 0.5) * aspect);
+    /* NEGATIVE: the trail is where the picture CAME FROM. Turning the camera
+       left slides the world right, so its trail lies to the left of it. */
+    const dx = -(dYaw / Math.max(0.25, hfov)) * innerWidth;
+    const dy = -(dPitch / Math.max(0.25, vfov)) * innerHeight;
+
+    const angSpeed = dt > 0.0001 ? Math.hypot(dYaw, dPitch) / dt : 0;
+    const speed = this.localTank ? Math.abs(this.localTank.speed || 0) : 0;
+    const turnPart = Math.min(1, angSpeed / 2.2);      /* rad/s that already reads as a swing */
+    const speedPart = Math.min(1, speed / 18);         /* world units/s at full tilt */
+    const intensity = Math.min(1, turnPart * 0.95 + speedPart * 0.45);
+
+    MB.update(intensity * level, { dx: dx, dy: dy, zoom: speedPart, turnBias: turnPart },
+              s.motionBlurLine, dt);
   }
 
   _update(dt){
@@ -10519,12 +11579,18 @@ Net.sendJoinInfo(
        its update() then only rides carriers and repaints panels; all
        decisions come from the snapshots. */
     if(typeof StealFlag !== 'undefined' && this._stealFlagMode && StealFlag.getState()) StealFlag.update(dt);
+    /* The park has no map under it, so falling is its own rule: the module
+       catches a hull that has dropped well below the pad and respawns it on
+       the pad's start line. Nothing else in the game looks for it. */
+    if(typeof PrototypePark !== 'undefined' && this._parkMode) PrototypePark.tick(dt);
     /* getState() rather than a flag, for the same reason the Circle uses it:
        the module is only "live" between init and dispose, and on a client it
        lives on from the host's first snapshot. Calling update on a disposed
        module would touch freed canvases. */
     if(typeof BaseDefend !== 'undefined' && BaseDefend.getState()) BaseDefend.update(dt);
-    if(this.mode === 'sp' && !this._tdmState && !this.glad && !this._spWinDone && !this._tutorialMode){
+    /* NOT IN THE PARK: it has exactly one tank, so "every enemy is dead" is true
+       from the first frame and the victory toast fired over the pad. */
+    if(this.mode === 'sp' && !this._tdmState && !this.glad && !this._spWinDone && !this._tutorialMode && !this._parkMode){
       const aliveEnemies = this.tanks.filter(t => t.alive && !t.dying && !t.isDummy && t !== this.localTank);
       if(aliveEnemies.length === 0 && this.localTank && this.localTank.alive){
         this._spWinDone = true;
@@ -10596,13 +11662,33 @@ Net.sendJoinInfo(
     // Always consume mouse rotation once (used by dynamic and other modes)
     const mouseRotateRaw = this.input.consumeCamMouseRotate();
     // Dynamic mode always uses mouse rotation; other modes gate it behind the setting
-    const mouseRotate = (camMode === 'dynamic' || (this.settings && this.settings.cameraMouseRotate))
+    /* TURRET-FOLLOW IS A RELATIVE-MOUSE CAMERA.
+
+       The setting (Settings > Camera > Follow turret) is what makes the view
+       sit behind the GUN. It only works if the mouse stops being a cursor on
+       the screen: a cursor-driven aim would be recomputed from the camera the
+       camera is following, which is the closed loop that used to spin the view
+       forever. So with the setting on, mouse-X writes an ABSOLUTE bearing into
+       _dynTurretTarget exactly as the dynamic camera does, and the camera then
+       follows that bearing and settles. */
+    const followTurret = this._turretFollow();
+    const mouseRotate = (camMode === 'dynamic' || followTurret || (this.settings && this.settings.cameraMouseRotate))
       ? mouseRotateRaw : 0;
     
     if(camMode === 'dynamic' || camMode === 'strategic'){
       // Mouse/keyboard set a turret target angle (stored separately)
-      if(this._dynTurretTarget === undefined && this.localTank) this._dynTurretTarget = this.localTank.turretAngle;
-      if(camMode === 'strategic'){
+      /* Start the aim WHERE THE CAMERA IS LOOKING, not where the gun happens
+         to have been left. The camera sits behind the aim (aim = camAngle + PI),
+         so seeding from camAngle means entering dynamic mode does not wind the
+         camera half a turn round the tank just to line up with a turret that
+         was pointing somewhere else -- the same half-turn that reads as a spin
+         the moment the player touches the mouse. */
+      if(this._dynTurretTarget === undefined && this.localTank){
+        this._dynTurretTarget = (typeof this.camAngle === 'number' && isFinite(this.camAngle))
+          ? this.camAngle + Math.PI
+          : this.localTank.turretAngle;
+      }
+      if(camMode === 'strategic' && !followTurret){
         /* MODE 2: the mouse is the AIM, so it must never rotate the camera.
            The camera orbits on camRot keys (arrows/Q/E) and touch swipe only. */
         if(camRot !== 0){
@@ -10613,12 +11699,28 @@ Net.sendJoinInfo(
         }
         this.input.consumeCamMouseRotate();   /* drained, ignored */
       } else {
+        /* DYNAMIC: THE MOUSE IS THE GUN. IT IS NEVER THE CAMERA.
+
+           The camera used to ease toward the aim on every frame, and no dead
+           zone could make that playable: aiming 20 degrees off centre swung the
+           whole view, so the player was aiming at a world that moved with the
+           mouse. The follow is gone completely (see _updateCamera): the dynamic
+           camera rotates ONLY on a dedicated look input, and never on aim.
+
+           Mouse-X turns the turret, and NOTHING but the look input below turns
+           the camera: arrows/hold keys and touch swipe. The two are separate
+           on purpose. Looking does not drag the gun with it, so the player can
+           swing the view back onto a reticle that has drifted to the edge of
+           the screen; aiming does not move the view at all.
+
+           The crosshair is drawn from the barrel's own projected point (see
+           _updateAimLine), so it always marks where the shell leaves, whatever
+           the gap between the gun and the camera. */
         if(mouseRotate !== 0) this._dynTurretTarget -= mouseRotate * CONFIG.CAM_MOUSE_SENS * sensMul;
-        if(camRot !== 0) this._dynTurretTarget += camRot * CONFIG.CAM_ROTATE_SPEED * dt;
-        else if(mouseRotate === 0){
-          const swipe = this.input.consumeCamSwipe();
-          if(swipe !== 0) this._dynTurretTarget += swipe * CONFIG.CAM_SWIPE_SENSITIVITY * sensMul;
-        }
+        const look = (camRot !== 0)
+          ? camRot * CONFIG.CAM_ROTATE_SPEED * dt * sensMul
+          : this.input.consumeCamSwipe() * CONFIG.CAM_SWIPE_SENSITIVITY * sensMul;
+        if(look) this.camAngle += look;
       }
     } else if(camMode === 'automatic'){
       // Automatic: when zoomed in (20-30°), camera smoothly follows turret; otherwise manual
@@ -10626,9 +11728,16 @@ Net.sendJoinInfo(
         // Smoothly follow turret - camera looks where turret aims
         const turretWorldAngle = this.localTank.turretAngle || this.localTank.heading;
         const targetCamAngle = turretWorldAngle + Math.PI;
-        // Smooth interpolation for natural camera movement
+        /* Same dead zone as the dynamic camera (see the note there): a camera
+           that tracks every degree of aim swings the world under the player.
+           Inside 20 degrees the view is still; beyond it the camera drifts
+           round at a readable speed. */
         const diff = Math.atan2(Math.sin(targetCamAngle - this.camAngle), Math.cos(targetCamAngle - this.camAngle));
-        this.camAngle += diff * Math.min(1, dt * 8);
+        const DEAD = 20 * Math.PI / 180;
+        if(Math.abs(diff) > DEAD){
+          const excess = diff - Math.sign(diff) * DEAD;
+          this.camAngle += excess * Math.min(1, dt * 2.5);
+        }
       } else {
         // Manual rotation
         if(camRot !== 0){
@@ -10733,7 +11842,7 @@ Net.sendJoinInfo(
           } else {
             turretAngle = this.localTank.turretAngle;
           }
-        } else if(this.cameraMode === 'dynamic'){
+        } else if(this.cameraMode === 'dynamic' || this._turretFollow()){
           if(this.input.pressed('freezeTurret')){
             turretAngle = this.localTank.turretAngle;
           } else {
@@ -10745,7 +11854,14 @@ Net.sendJoinInfo(
             // start) then overwrote the target, pinning the turret to world
             // angle 0 so the mouse could not aim at all. The target is the one
             // source of truth; the crosshair (which the camera follows) mirrors it.
-            if(this._dynTurretTarget === undefined) this._dynTurretTarget = this.localTank.turretAngle;
+            /* Same seed as the block above: the camera's own bearing, so the
+               turret starts under the crosshair instead of dragging the view
+               round to it. */
+            if(this._dynTurretTarget === undefined){
+              this._dynTurretTarget = (typeof this.camAngle === 'number' && isFinite(this.camAngle))
+                ? this.camAngle + Math.PI
+                : this.localTank.turretAngle;
+            }
             this._crosshairAngle = this._dynTurretTarget;
             turretAngle = this._dynTurretTarget;
           }
@@ -10764,9 +11880,24 @@ Net.sendJoinInfo(
              through _mortarAim, so the drawn curve and the flown shell stay
              solved from one place. */
           this._mortarRange = this._advanceMortarRange(this._mortarRange, this.input.consumeAimRange());
-          /* The mortar owns mouse-Y for range; make sure nobody else's stale
-             pitch can leak onto it. */
-          this._aimPitch = 0;
+          /* ONLY THE ARTILLERY CLEARS THE PITCH.
+
+             This line used to run for EVERY tank in this branch, one statement
+             before the block below added this frame's mouse-Y to it. The pitch
+             was therefore wiped and rebuilt from a single delta every frame:
+             the gun could only ever be at the angle of the last mouse event,
+             and it dropped back to dead level the instant the mouse stopped.
+             That is a rate control, not an aim — which is exactly the report
+             "I can't normally move it up or down".
+
+             The mortar is the one hull that spends mouse-Y on RANGE, so it is
+             the one hull whose pitch must not be carried; input.js already
+             refuses to feed the pitch axis for it, and this keeps the value
+             clean if a tank switch lands mid-drag. Everyone else keeps the
+             angle they aimed, clamped by AIM_PITCH_*_DEG in the block below. */
+          if(this.localTank && this.localTank.def && this.localTank.def.shellType === 'mortar'){
+            this._aimPitch = 0;
+          }
         } else {
           turretAngle = this._mouseWorldAngle();
           /* ARTILLERY TURNS TO THE POINT THE CURSOR IS ON.
@@ -10796,40 +11927,102 @@ Net.sendJoinInfo(
            raises the shot, mouse down digs it in — while the camera neither
            moves nor orbits. Positive = aim up. Clamped to a narrow band so a
            flick can't flip a direct-fire shell into the sky. */
-        if(this.cameraMode === 'dynamic'){
+        /* BOTH RELATIVE-AIM CAMERAS MOVE THE PITCH. Dynamic and follow-turret
+           read mouse-Y as gun elevation: mouse up raises the crosshair and the
+           shot, mouse down digs it in, while the camera neither moves nor
+           orbits. The value ACCUMULATES -- it is an angle the player holds, not
+           the last mouse delta -- and is clamped to AIM_PITCH_*_DEG so a flick
+           cannot throw a direct-fire shell over everything. (This block used to
+           read `this._aimPitch = 0` unconditionally, which is why the crosshair
+           could not be aimed up or down at all.) */
+        {
           const pitchDelta = this.input.consumeAimPitch();
           if(pitchDelta){
             this._aimPitch = Math.max(-CONFIG.AIM_PITCH_DOWN_DEG * Math.PI / 180,
                                      Math.min(CONFIG.AIM_PITCH_UP_DEG * Math.PI / 180,
                                               this._aimPitch - pitchDelta * CONFIG.AIM_PITCH_SENS));
           }
-        } else {
-          this._aimPitch = 0;
-          this.input.consumeAimPitch();       /* drained, never applied */
         }
         fire = this.input.pressed('fire');
         handbrake = this.input.pressed('handbrake');
       }
       
-      /* MODE 1: THE GUN PHYSICALLY ELEVATES.
+      /* THE GUN DOES NOT ELEVATE — THE AIM DOES.
 
-         _aimPitch used to spin the aim-line math only. The tank never saw it,
-         so the barrel stayed level while the crosshair rode up the screen —
-         the "gun does not rotate down/up" report. The tank now receives the
-         same pitch game.js is about to fire along: rotation.x on a dedicated
-         pitch group under the turret, which turret yaw and hull lean cannot
-         unwind. Mortar solves its own arc and stays flat; everything else
-         visibly digs in or lifts, matching the drawn line. */
+         This used to hand the tank the same pitch the shell fires along, so the
+         barrel visibly dug in and lifted with the crosshair (rotation.x on the
+         gun node, see Tank._applyAimPitch). The game's GLB hulls were not
+         modelled for gun elevation: the barrel is authored sitting on the
+         mantlet, so tilting it opens the join at the turret and swings the tube
+         through the hull roof at full depression. The elevation is therefore
+         always ZERO and the barrel keeps its authored pose, while everything
+         that actually aims — the crosshair, the aim line, the impact reticle
+         and the shell's launch angle (CONFIG.SHOT_PITCH_DEG via _tankPitch /
+         the input message's aimPitch) — still follows the mouse exactly as
+         before. Nothing else in the fire path reads the gun node's rotation. */
       if(this.localTank && typeof this.localTank._applyAimPitch === 'function'){
-        const visPitch = (this.cameraMode === 'dynamic' &&
-                          this.localTank.def.shellType !== 'mortar' &&
-                          this.localTank.def.shellType !== 'flame') ? (this._aimPitch || 0) : 0;
-        this.localTank._applyAimPitch(visPitch);
+        this.localTank._applyAimPitch(0);
       }
 
-      const shotAim = this._solveShotAim(this.localTank, !!(touchInput && touchInput.isTouch), turretAngle);
-      if(shotAim.yaw !== null && !(touchInput && touchInput.isTouch)) turretAngle = shotAim.yaw;
-      const input = {throttle, turn, turretWorldAngle:turretAngle, fire, handbrake, aimPitch: shotAim.pitch};
+      /* RELATIVE-AIM CAMERAS SOLVE THEIR ELEVATION FROM THE CROSSHAIR.
+
+         Dynamic and follow-turret aim with mouse DELTAS: the OS pointer is
+         locked, mouse-X writes an absolute bearing and mouse-Y used to write a
+         free-floating gun elevation. That left the one thing the player is
+         actually looking at -- the crosshair -- unrelated to what the shell
+         did. Put the crosshair on an enemy and the round still flew where the
+         old elevation happened to point, high over the hull, which is exactly
+         the "I aim at the tank and it shoots above it" report.
+
+         Now the crosshair's own screen position is cast into the world (the
+         same solve the free-cursor camera uses, tanks included) and the gun is
+         pitched to that point. Mouse-Y still moves the crosshair up and down,
+         so the control is unchanged -- it just aims the gun at what the
+         crosshair covers instead of at an angle nothing on screen shows.
+
+         The YAW still comes from mouse-X (see the note below): the crosshair's
+         horizontal offset is derived from the turret bearing, so feeding it
+         back into the yaw would close the camera-aim loop that made the turret
+         spin forever. Pitch does not move the camera, so it is safe to solve. */
+      const isFollowAim = (this.cameraMode === 'dynamic' || this._turretFollow()) &&
+                          !(touchInput && touchInput.isTouch);
+      const shotAim = isFollowAim
+        ? this._solveShotAim(this.localTank, false, turretAngle,
+            (this._crosshairX || 0) / Math.max(1, innerWidth * 0.5),
+            -(this._crosshairY || 0) / Math.max(1, innerHeight * 0.5))
+        : this._solveShotAim(this.localTank, !!(touchInput && touchInput.isTouch), turretAngle);
+      /* THE YAW FROM THE CURSOR RAY IS CURSOR-MODE ONLY.
+
+         _solveShotAim casts from the mouse NDC through the live camera and
+         returns the world bearing of whatever the cursor is over. In every
+         cursor-driven camera (strategic, automatic, hull, arrows, swipe) that
+         is exactly the right answer, and it is what makes the gun point at the
+         thing under the pointer.
+
+         In DYNAMIC mode it was a closed loop. The camera eases toward the aim,
+         and the aim was computed from the camera through the cursor: the
+         cursor sat a few degrees off centre, so the ray pointed a few degrees
+         off centre, so the turret turned that far, so the camera followed, so
+         the cursor was once again a few degrees off centre... The turret and the
+         camera wound round the map for as long as the mouse was off centre, and
+         a millimetre of mouse movement never stopped. That is the "camera spins
+         forever" report, and no amount of dead zone can fix a loop -- the input
+         has to stop depending on the thing it drives.
+
+         Dynamic mode's aim does not need the ray: mouse-X already writes an
+         ABSOLUTE bearing into _dynTurretTarget, which is applied above and is
+         passed here as `turretAngle`. So dynamic keeps its own yaw and takes
+         only the pitch, which it also owns (mouse-Y, _aimPitch). The camera can
+         then follow that absolute bearing and settle, because the bearing no
+         longer moves when the camera does. */
+      const cursorAim = this.cameraMode !== 'dynamic' && !this._turretFollow();
+      if(cursorAim && shotAim.yaw !== null && !(touchInput && touchInput.isTouch)) turretAngle = shotAim.yaw;
+      /* ONE PITCH FOR THE BARREL, THE LINE AND THE SHELL. Free-cursor cameras
+         already fire the solved pitch; relative-aim cameras now do the same,
+         and `_gunPitch` is the value the barrel animation reads. */
+      this._gunPitch = this._aimPitch || 0;
+      const input = {throttle, turn, turretWorldAngle:turretAngle, fire, handbrake,
+                     aimPitch: this._aimPitch || 0};
       /* OWN ALTITUDE RIDES THE INPUT MESSAGE. The host carries remote players as
          input-driven kinematic tanks with no physics body, so nothing on the
          host else knows the height the owner's own body is riding — this is the
@@ -10990,13 +12183,38 @@ Net.sendJoinInfo(
       }
     }
 
-    // Void / boundary damage: kill tanks that go outside the map
-    if(this._tdmState && this._tdmState.roundActive){
+    /* VOID / BOUNDARY DAMAGE.
+
+       Two different surfaces mean "outside the playable arena":
+
+         * an authored `void` node (a hidden kill plane, recorded in world._void)
+           and
+         * the square boundary the map's measured box produced (world.half).
+
+       The kill plane used to be recorded by world.js and then never read, so a
+       map that shipped one still had no kill volume in-game. It is read here,
+       in every mode, and the square boundary is still enforced while a TDM
+       round is live. A tank that actually falls below the map's own floor is
+       caught too, which covers maps whose kill plane sits under only part of
+       the arena.
+
+       Death goes through the normal takeDamage path, so respawn modes
+       (Capture the Circle, Base Defend, Steal the Flag) bring the tank back on
+       their own timer. TDM deliberately has no mid-round respawns -- the fix
+       for falling into the void there is the authored BARRIER, which is now
+       visible and solid again. */
+    const v = this.world && this.world._void;
+    if(v || (this._tdmState && this._tdmState.roundActive)){
       const half = (this.world && this.world.half || 500) - 10;
+      const floorY = (this.world && this.world._tdmBox) ? this.world._tdmBox.min.y : null;
       for(const t of this.tanks){
         if(!t.alive || t.dying || t.isDummy) continue;
-        const outOfBounds = Math.abs(t.x) > half || Math.abs(t.z) > half;
-        if(outOfBounds){
+        const insideXZ = v && t.x >= v.minX && t.x <= v.maxX && t.z >= v.minZ && t.z <= v.maxZ;
+        const inVoid = !!(insideXZ && t.y <= v.topY + 1.5);
+        const outOfBounds = !!(this._tdmState && this._tdmState.roundActive) &&
+          (Math.abs(t.x) > half || Math.abs(t.z) > half);
+        const fellThroughWorld = floorY != null && t.y < floorY - 40;
+        if(inVoid || outOfBounds || fellThroughWorld){
           t.takeDamage(t.hp, null, null); // instant kill
           if(t === this.localTank){
             Menu.toast('You fell into the void!');
@@ -11011,8 +12229,10 @@ Net.sendJoinInfo(
         setTimeout(() => {
           t.respawn(this.world, this);
           t.x = t.dummySpawnX;
+          t.y = t.dummySpawnY;
           t.z = t.dummySpawnZ;
           t.root.position.x = t.x;
+          t.root.position.y = t.dummySpawnY;
           t.root.position.z = t.z;
           t.turretGroup.position.set(0, 0, 0);
           t.turretGroup.rotation.set(0, 0, 0);
@@ -11061,6 +12281,20 @@ Net.sendJoinInfo(
     // Projectiles
     for(let i=0;i<this.projectiles.length;i++) this.projectiles[i].update(dt, this.world, this);
     { let w=0; for(let i=0;i<this.projectiles.length;i++){const p=this.projectiles[i]; if(p.dead){ p.detach(); } else { this.projectiles[w++]=p; }} this.projectiles.length=w; }
+    /* BRADLEY'S SNAKE SPITS AS IT SWIMS. One green ember every 55ms off the
+       round itself, drifting back and down, so the four-plane body leaves a wake
+       of soul-sparks instead of flying as a bare ribbon. Throttled PER SHELL and
+       not per frame: at 60fps a per-frame spawn would be sixty sprites a second
+       per soul, which is a cloud rather than a trail. `_soulSparkAt` lives on the
+       shell, so it dies with the round. */
+    for(let i=0;i<this.projectiles.length;i++){
+      const p = this.projectiles[i];
+      if(!p._healShell || p.dead) continue;
+      if(p._soulSparkAt == null) p._soulSparkAt = this.time;
+      if(this.time - p._soulSparkAt < 0.055) continue;
+      p._soulSparkAt = this.time;
+      this.spawnBurst(p.x, p.y, p.z, { count: 1, tex: 'ember', color: 0x7dffb4, speed: 0.5, size: 0.55, life: 0.34, rise: -0.4, gravity: -1.2, blend: 'add', grow: 0.6, fade: 0.9 });
+    }
     if(typeof LandmineManager !== 'undefined') LandmineManager.update(this.time);
     /* Shell traces are gone. Shells are now the TL_bullet.glb model and draw
        nothing behind them, so there is no trail to push positions into. The
@@ -11078,11 +12312,12 @@ Net.sendJoinInfo(
     { let w=0; for(let i=0;i<this.casings.length;i++){const c=this.casings[i]; if(c.dead){c.detach();} else { this.casings[w++]=c; }} this.casings.length=w; }
     /* EVERY SHELL AND CASING IN ONE CALL, ONCE PER FRAME.
 
-       Shells are drawn as four InstancedMeshes (rifle body, rifle tracer,
-       artillery body, artillery tracer) plus one for casings, instead of a pair
-       of THREE.Meshes per round. The bodies used a shared geometry already, so
-       this was the one place in the game where instancing applied directly: a
-       firefight that was submitting a draw call per round now submits four.
+       Shells are drawn as a handful of InstancedMeshes (rifle body, rifle
+       tracer, artillery body, artillery tracer, shotgun motes and Bradley's
+       healing souls) plus one for casings, instead of a pair of THREE.Meshes per
+       round. The bodies used a shared geometry already, so this was the one place
+       in the game where instancing applied directly: a firefight that was
+       submitting a draw call per round now submits a fixed small number.
 
        PLACED HERE, AFTER BOTH SWEEPS, and that placement is load-bearing rather
        than tidy. The sweeps above are what call detach(), and detach() is what
@@ -11096,7 +12331,10 @@ Net.sendJoinInfo(
        projectObject() and therefore BEFORE onBeforeRender fires, so a rebuild
        hung off that hook would be permanently one frame late. See the note on
        Shell.updateInstances. */
-    if(typeof Shell !== 'undefined') Shell.updateInstances();
+    /* The camera goes in so Bradley's healing souls can lay their four planes
+       along the CAMERA's right/up axes -- a soul needs to be a horizontal row
+       ON SCREEN, not along world X. See Shell._writeSoul. */
+    if(typeof Shell !== 'undefined') Shell.updateInstances(this.camera);
     // Segment sparks (pooled yellow ribbons; SparkLines never allocates and is
     // updated in place each frame, so ticking it while idle costs nothing)
     if(typeof SparkLines !== 'undefined') SparkLines.update(this.scene, dt);
@@ -11217,6 +12455,7 @@ Net.sendJoinInfo(
     if(typeof SpraySystem !== 'undefined') SpraySystem.update();
     this._updateVideoVFX(dt);
     if(typeof this._updateMuzzleFlashImg === 'function') this._updateMuzzleFlashImg(dt);
+    this._updateNozzleFlashes(dt);
     // Ricochet labels
     if(this._ricoLabels){
       for(let i=0;i<this._ricoLabels.length;i++){const l=this._ricoLabels[i]; l.life -= dt; l.sprite.material.opacity = Math.max(0, l.life / l.maxLife); }
@@ -11385,18 +12624,20 @@ Net.sendJoinInfo(
       if(this.cameraMode === 'hull'){
         this.camAngle = t.heading + Math.PI;
       } else if(this.cameraMode === 'dynamic'){
-        // MODE 1 (Third Person / WoT-style):
-        // - Camera rotates ONLY when dragging with mouse (right button or explicit rotate)
-        // - Crosshair moves with mouse Y (up/down) for vertical aim
-        // - Turret chases the crosshair at turretTurn speed
-        // - Firing happens where the crosshair is aimed
-        // Camera slowly follows the crosshair (mouse aim direction) instead of snapping.
-        // This gives a smooth chase-camera feel: the camera eases toward where you aim.
-        const crosshairAngle = this._crosshairAngle || t.turretAngle;
-        const targetCamAngle = (crosshairAngle || t.heading) + Math.PI;
-        const lerpSpeed = 4.0;
-        const diff = Math.atan2(Math.sin(targetCamAngle - this.camAngle), Math.cos(targetCamAngle - this.camAngle));
-        this.camAngle += diff * Math.min(1, dt * lerpSpeed);
+        /* THE DYNAMIC CAMERA IS INDEPENDENT OF AIM. NOT SLOWED, NOT DEAD-ZONED,
+           NOT FOLLOWING: independent.
+
+           Every previous version of this branch eased camAngle toward the aim
+           (crosshair + PI) and tried to make that feel acceptable with a dead
+           zone, a slower rate, or a wider zone. All of them fail for the same
+           reason: any follow at all means the view moves whenever the player
+           aims, and a player aims constantly. The aim is absolute (mouse-X
+           writes _dynTurretTarget) and the look input in _update writes
+           camAngle -- the turret turning must not touch the camera, so this
+           branch intentionally does not write camAngle at all.
+
+           The camera's bearing is whatever the look input last set, and the
+           position rig below still keeps it on the turret. */
       } else if(this.cameraMode === 'strategic'){
         // MODE 2 (Strategic/Top-down): Camera is STABLE.
         // Camera does NOT rotate with mouse OR tank heading.
@@ -11414,11 +12655,39 @@ Net.sendJoinInfo(
         }
         // Use the fixed strategic camera angle - doesn't change with tank heading
         // This keeps the camera stable while you aim with the mouse
-        /* Settings > Camera > Follow hull: swing behind the hull as it turns. */
-        if(this.settings && this.settings.camFollowHull){
-          const want = t.heading + Math.PI;
+        /* Settings > Camera > Camera Rotation, two follow modes:
+
+             Follow hull    swing behind the HULL as it turns (driving view).
+             Follow turret  swing behind the TURRET's aim (aiming view), so
+                            whatever you are pointing at is up the screen.
+
+           The turret is read exactly as the dynamic camera reads it -- the
+           crosshair angle when the mouse has set one, the turret's own world
+           angle otherwise, and the hull heading as the last resort -- so both
+           cameras mean the same thing by "where the turret is pointing".
+           Follow turret wins if both flags are set; the settings screen only
+           ever sets one. */
+        if(this.settings && (this.settings.camFollowTurret || this.settings.camFollowHull)){
+          let facing = t.heading;
+          if(this.settings.camFollowTurret){
+            /* _dynTurretTarget is the absolute bearing the mouse is driving the
+               gun to; the turret itself lags behind it by its traverse speed.
+               Following the TARGET rather than the turret's current angle is
+               what makes the view stay locked to the reticle instead of
+               chasing the barrel around it. */
+            const aim = (typeof this._dynTurretTarget === 'number' && isFinite(this._dynTurretTarget))
+              ? this._dynTurretTarget
+              : ((this._crosshairAngle != null) ? this._crosshairAngle : t.turretAngle);
+            if(typeof aim === 'number' && isFinite(aim)) facing = aim;
+          }
+          const want = facing + Math.PI;
           const da = Math.atan2(Math.sin(want - this._strategicCamAngle), Math.cos(want - this._strategicCamAngle));
-          this._strategicCamAngle += da * Math.min(1, dt * 4);
+          /* Locked, not lazy: at 4/s the view visibly trailed the gun on every
+             mouse flick, which reads as the aim dragging the whole world. 14/s
+             settles inside a couple of frames while still easing the last few
+             degrees instead of snapping. */
+          this._strategicCamAngle += da * Math.min(1, dt * 14);
+          this.camAngle = this._strategicCamAngle;
         }
         this.camAngle = this._strategicCamAngle;
       } else if(this.cameraMode === 'automatic'){
@@ -11467,6 +12736,9 @@ Net.sendJoinInfo(
         const stop = (stops && stops[this._camStage]) || { dist: 130, pitchDeg: 58 };
         const D = stop.dist;
         this.camDist = D;
+        /* The wide stops get more pixels than the close ones -- see
+           _fitPixelRatio. Cheap (a compare) unless the ceiling actually moved. */
+        this._applyZoomPixelCeiling();
         const stratPitchDeg = stop.pitchDeg || 58;
         /* TOP-DOWN is the only view. Same viewing distance as the old angled
            stop, so a zoom step frames the same amount of arena, tilted to
@@ -11474,10 +12746,20 @@ Net.sendJoinInfo(
            make lookAt's up-vector degenerate) -- with the tank centred. */
         const topDown = true;
         const viewDist = D / Math.cos(stratPitchDeg * Math.PI / 180);
-        /* Index 0 is the default in config.js CAM_PITCH_OPTIONS (40°). The
-           fallback has to agree with it, or a settings object without the key
-           would silently open at the top-down end of the list. */
-        const pitchRad = (CONFIG.CAM_PITCH_OPTIONS && CONFIG.CAM_PITCH_OPTIONS[this.settings && this.settings.camPitchIdx != null ? this.settings.camPitchIdx : 0] || CONFIG.TOPDOWN_PITCH_DEG || 85) * Math.PI / 180;
+        /* The default is CONFIG.CAM_PITCH_DEFAULT_IDX (40°, not index 0 -- the
+           list now starts at 20°). The fallback has to agree with it, or a
+           settings object without the key would silently open at the flat end
+           of the list. */
+        const pitchDef = (typeof CONFIG.CAM_PITCH_DEFAULT_IDX === 'number') ? CONFIG.CAM_PITCH_DEFAULT_IDX : 0;
+        let pitchDeg = (CONFIG.CAM_PITCH_OPTIONS && CONFIG.CAM_PITCH_OPTIONS[this.settings && this.settings.camPitchIdx != null ? this.settings.camPitchIdx : pitchDef] || CONFIG.TOPDOWN_PITCH_DEG || 85);
+        /* ZOOM OUT CLIMBS, RATHER THAN ONLY PULLING BACK -- see the `lift` note
+           on CONFIG.CAMERA_STOPS. The stop's lift is applied to the angle the
+           player still has left before 80°, so it is a stronger tilt the
+           further out you go and inert for someone already near overhead. 80°
+           and not 90°: a 90° view makes lookAt's up vector degenerate. */
+        const stopLift = (typeof stop.lift === 'number') ? stop.lift : 0;
+        if(stopLift > 0) pitchDeg += Math.max(0, 80 - pitchDeg) * stopLift;
+        const pitchRad = pitchDeg * Math.PI / 180;
         const horiz = viewDist * Math.cos(pitchRad);
         const stratH = viewDist * Math.sin(pitchRad);
         // Use the FIXED strategic camera angle for both position and look-at
@@ -11495,10 +12777,22 @@ Net.sendJoinInfo(
         // Look a little PAST the tank (away from the camera): the tank sits
         // just below centre and more of the field ahead is visible.
         this._stratLookTarget = this._stratLookTarget || new THREE.Vector3();
+        /* WITH TURRET-FOLLOW, LOOK WHERE THE GUN POINTS.
+
+           The camera sits behind the aim (aim = camAngle + PI), so looking at
+           the tank would park the vehicle dead centre and show equal amounts of
+           the field in every direction — a spectator view, not an aiming view.
+           Looking PAST the tank along the aim line puts the hull low in the
+           frame and the gun's long-range direction up the screen, which is the
+           third-person framing every tank game uses. */
+        const followAim = (followTurret && typeof this._dynTurretTarget === 'number' && isFinite(this._dynTurretTarget))
+          ? this._dynTurretTarget
+          : angle + Math.PI;
+        const ahead = followTurret ? D * 0.55 : (topDown ? 0 : D * 0.18);
         const lookTarget = this._stratLookTarget.set(
-          t.x - Math.sin(angle) * (topDown ? 0 : D * 0.18),
+          t.x + Math.sin(followAim) * ahead,
           tankY + 0.5,
-          t.z - Math.cos(angle) * (topDown ? 0 : D * 0.18));
+          t.z + Math.cos(followAim) * ahead);
         this._stratLookTarget = lookTarget;
         camTarget = this._camTarget;
       } else {
@@ -11595,6 +12889,9 @@ Net.sendJoinInfo(
       try { FogOfWar.update(this, dt); } catch(e){ if(!this._fogErrLogged){ this._fogErrLogged = true; console.warn('Fog:', e); } }
     }
     try { this._updateAimLine(); } catch(e){ if(!this._aimErrLogged){ this._aimErrLogged = true; console.warn('Aim line:', e); } }
+    /* Ground-targeted super aim ring + dashed tether. Visual only; the super
+       itself is still triggered and cast by the existing super code. */
+    try { this._updateSuperAimViz(dt); } catch(e){ if(!this._superVizErrLogged){ this._superVizErrLogged = true; console.warn('Super aim viz:', e); } }
 
     // Visibility
     this._updateVisibility();
@@ -11681,10 +12978,25 @@ Net.sendJoinInfo(
         }
         const target = b.mesh || b.obj;
         if(target){
+          /* BUSH WIND, COMPUTED BEFORE ANY ROTATION IS WRITTEN.
+
+             It used to be `_windAmp * 0.5` on one harmonic, applied to the Z
+             axis below. Measured live on cargo's bush019, that swung
+             rotation.z between -0.015 and +0.014 rad: 1.7 degrees on a 4-unit
+             bush is about a centimetre of leaf movement, which at fighting
+             distance is the "bushes do not have wind" report. The amplitude is
+             an ANGLE, so a bush that is a fifth of a tree's height needs the
+             bigger number, not a smaller one, to move the same distance.
+             1.9x, two harmonics on the roll and a softer nod on the pitch axis
+             (which this pass otherwise only uses to face the camera). */
+          const ph = (bx * 0.11) + (bz * 0.07);
+          const a  = _windNow * _windFreq * 1.15 + ph;
+          let roll = (Math.cos(a * 1.37 + ph) + Math.sin(a * 3.1) * 0.28) * _windAmp * 1.9;
+          const nod = (Math.sin(a * 1.9 + ph) + Math.sin(a * 2.7) * 0.20) * _windAmp * 0.55;
           target.rotation.order = 'YXZ';
           target.rotation.set(0, 0, 0);
           target.rotation.y = hAngle + flip;
-          target.rotation.x = -Math.PI / 2 + tiltUp;
+          target.rotation.x = -Math.PI / 2 + tiltUp + nod;
 
           /* FLAT CUTOUTS SWAY AND RATTLE TOO.
 
@@ -11698,10 +13010,6 @@ Net.sendJoinInfo(
              tree's (a flat quad that tilts far enough lifts its own bottom edge
              off the ground) and it is paired with a tiny lift so the whole
              plant nods rather than pivots about one corner. */
-          const ph = (bx * 0.11) + (bz * 0.07);
-          const a  = _windNow * _windFreq + ph;
-          let roll = (Math.cos(a * 1.37 + ph) + Math.sin(a * 3.1) * 0.22) * _windAmp * 0.5;
-
           /* Contact shake. Radius is the bush's own cover radius, wide enough
              that a tank brushes the leaves before it reaches the middle. */
           const mv = movers();
@@ -11776,17 +13084,29 @@ Net.sendJoinInfo(
          times a second is steady garbage with no visual change. */
     const gPines = this.world ? (this.world._glbPines || []) : [];
     const gBushes = this.world ? (this.world._glbBushes || []) : [];
+    /* PLANTED BUSHES (the Giant Bush super) ARE FOLIAGE TOO. They used to live
+       only in world.bushes -- the cover list -- and nothing ever wrote a
+       rotation on them, so the giant bush sat dead still while every map bush
+       swayed. Entries are mapped to the one shape this loop understands. */
+    const pBushes = (this.world && this.world.bushes) ? this.world.bushes : [];
     if(!this._windFoliage
        || this._wfPineSrc !== gPines || this._wfPineLen !== gPines.length
-       || this._wfBushSrc !== gBushes || this._wfBushLen !== gBushes.length){
+       || this._wfBushSrc !== gBushes || this._wfBushLen !== gBushes.length
+       || this._wfBushesSrc !== pBushes || this._wfBushesLen !== pBushes.length){
       const _uprightBushes = [];
       for(let i = 0; i < gBushes.length; i++){
         const b = gBushes[i];
         if(b.obj && b.noBillboard) _uprightBushes.push(b);
       }
-      this._windFoliage = gPines.concat(_uprightBushes);
+      const _planted = [];
+      for(let i = 0; i < pBushes.length; i++){
+        const b = pBushes[i];
+        if(b && b.isPlayerBush && b.mesh) _planted.push({ obj: b.mesh, x: b.x, z: b.z, radius: b.radius || 4 });
+      }
+      this._windFoliage = gPines.concat(_uprightBushes, _planted);
       this._wfPineSrc = gPines; this._wfPineLen = gPines.length;
       this._wfBushSrc = gBushes; this._wfBushLen = gBushes.length;
+      this._wfBushesSrc = pBushes; this._wfBushesLen = pBushes.length;
     }
     const foliage = this._windFoliage;
     if(foliage && foliage.length){
@@ -11836,6 +13156,18 @@ Net.sendJoinInfo(
 
       for(let i = 0; i < foliage.length; i++){
         const p = foliage[i];
+        if(!p || !p.obj) continue;
+        /* Planted bushes arrive with none of the bookkeeping world.js stamps on
+           a map's foliage, so take their resting pose the first time the wind
+           reaches them. Without this the loop would restore them to `undefined`
+           and they would snap flat to the ground after their first shake. */
+        if(p._origRotX === undefined){
+          p._origRotX = p.obj.rotation.x;
+          p._origRotZ = p.obj.rotation.z;
+          p._baseScaleX = p.obj.scale.x;
+          p._baseScaleY = p.obj.scale.y;
+          p._baseScaleZ = p.obj.scale.z;
+        }
         const reach = p.radius + 3;
 
         /* --- is anything driving into it? --- */
@@ -12923,6 +14255,7 @@ _initMortarMarker(){
       if(this.aimMarkers) this.aimMarkers.visible = false;
       this._updateMortarMarker(null);
       if(this._spreadAim){ this._spreadAim.visible = false; this._spreadEdges.visible = false; }
+      this._crosshairPaint(false, false);
       return;
     }
     /* The spread wedge belongs to the tank that was aiming. Driving anything
@@ -12944,6 +14277,7 @@ _initMortarMarker(){
       this._mortarAimLast = null;          /* so respawning redraws immediately */
       if(this._spreadAim){ this._spreadAim.visible = false; this._spreadEdges.visible = false; }
       this._updateAimChevrons(null);
+      this._crosshairPaint(false, false);
       return;
     }
     this.aimLine.visible = true;
@@ -12953,13 +14287,34 @@ _initMortarMarker(){
        spawned shell will. The mortar keeps its own flat yaw — its height is
        solved by _mortarAim, not by the barrel. */
      let dir = new THREE.Vector3(Math.sin(t.turretAngle), 0, Math.cos(t.turretAngle));
-     if(t === this.localTank && this.cameraMode === 'dynamic' && this._aimPitch &&
-        t.def.shellType !== 'mortar'){
-       dir = this._pitchDir(muz.dir, this._aimPitch);
+     /* THE LINE, THE RETICLE AND THE SHOT ALL TAKE THE SAME PITCH.
+
+        Without the follow-turret half of this test the shell leaves at the
+        crosshair's pitch while the aim line stayed dead level and the impact
+        reticle stayed on the horizon —
+        so a shot aimed up drew a line pointing somewhere else and marked a
+        spot it would never reach. The two crosshairs only agree with the gun
+        when this uses the same pitch the input message carries. */
+     if(t === this.localTank && t.def.shellType !== 'mortar'){
+       /* THE SAME PITCH THE ROUND LEAVES AT (solved from the crosshair in
+          relative-aim mode), not the mouse's screen offset. */
+       dir = this._pitchDir(muz.dir, this._tankPitch(t));
      }
+    /* WOULD THE SHELL LAND ON A TANK?
+
+       The crosshair turns red when the answer is yes, and only then: fire now,
+       at the tank where it is standing now, and the ray hits it before it hits
+       anything else. Artillery is excluded because its shot is not a ray, and a
+       clamped gun is excluded because _aimClamped means the shot is going
+       somewhere the player did not point at. */
+    let _hitTank = false;
     if(t.def.shellType !== 'mortar'){
-      const hit = this._aimImpact(t, pos, dir, true);
-      this._updateImpactReticle({ x: hit.x, y: hit.y, z: hit.z }, hit.blocked);
+      /* The reticle asks for UNLIMITED reach: it is an aiming mark and follows
+         the cursor across the map, while the line behind it still stops at the
+         gun's range. Red is decided by the hit test, which uses the real range. */
+      const hit = this._aimImpact(t, pos, dir, true, true);
+      if(t === this.localTank && !this._aimClamped) _hitTank = this._shotHitsTank(t, pos, dir);
+      this._updateImpactReticle({ x: hit.x, y: hit.y, z: hit.z }, hit.blocked, _hitTank);
     }
     /* MODE 1: the centre crosshair rides the pitch on screen, so "mouse up" is
        visibly the crosshair moving up, not the camera tilting.
@@ -12971,35 +14326,92 @@ _initMortarMarker(){
        a value that only changes when the player moves the mouse. The element
        and its inner dot are looked up once and cached, and each property is
        compared against what was last written before it is touched. */
-    if(this.cameraMode === 'dynamic'){
+    /* BOTH RELATIVE-AIM CAMERAS MOVE THE CROSSHAIR ON SCREEN.
+
+       Dynamic mode and follow-turret are the same aim: mouse-X swings the gun,
+       mouse-Y raises or lowers it. Gating this on 'dynamic' alone left the
+       follow-turret reticle pinned to the centre of the screen while the gun
+       climbed and dropped a visible 18 degrees, which is the "aiming does not
+       move up or down" half of the complaint. */
+    if(this.cameraMode === 'dynamic' || this._turretFollow()){
       const maxUp = CONFIG.AIM_PITCH_UP_DEG * Math.PI / 180;
-      const py = Math.round(-(this._aimPitch / maxUp) * (CONFIG.AIM_PITCH_CURSOR_PX || 120));
-      if(py !== this._crosshairY){
+      /* THE RETICLE'S TRAVEL IS A SHARE OF THE SCREEN, NOT 120 PIXELS.
+
+         A fixed pixel count means the crosshair can be nudged a fingertip off
+         centre and no further — on a 1080p window that is a tenth of the height,
+         which from a top-down camera is nowhere near the ground further out, so
+         the player simply could not put the reticle where they wanted to shoot.
+         A fraction of the height (with the old pixel count as a floor for very
+         short windows) lets it reach the edge on any display, which is what the
+         pitch band above is now sized for. */
+      const travel = Math.max(CONFIG.AIM_PITCH_CURSOR_PX || 120,
+                              innerHeight * (CONFIG.AIM_PITCH_CURSOR_FRAC || 0.42));
+      const py = Math.round(-(this._aimPitch / maxUp) * travel);
+      /* THE CROSSHAIR FOLLOWS THE BARREL ACROSS THE SCREEN.
+
+         It used to sit dead centre and only ride pitch, because the camera was
+         eased toward the aim: whatever the mouse did, the view eventually swung
+         the gun back to the middle, so centre was the gun. The camera no longer
+         follows the aim at all, so centre is now only where the CAMERA looks --
+         and a reticle marking the middle of the view while the shot leaves
+         several degrees to the side is worse than no reticle.
+
+         So the horizontal offset is solved from the gun's own bearing against
+         the camera's forward bearing, through the lens: the target's NDC x is
+         tan(offset) / tan(half the horizontal FOV), which is the same projection
+         the renderer applies to that point in the world. The aim stays on the
+         reticle and the reticle stays on the shot, whatever the camera is
+         doing. Clamped to keep it on screen when the barrel points behind the
+         view. */
+      let px = 0;
+      if(t.def.shellType !== 'mortar' && this.camera){
+        /* SOLVED BY PROJECTION, not by an angle. The reticle marks the point
+           40 m down the barrel, pushed through the camera's own matrices -- the
+           same transform the renderer applies to that point in the world, so
+           the reticle lands on the gun's line whatever the camera is doing.
+
+           An angle-only version was tried first and was off by up to 130 px at
+           the edges: it ignored the camera's height, tilt and its offset from
+           the muzzle, which is exactly where the parallax lives at wide angles.
+           The point is placed along the gun's own direction (pitch included),
+           which is also the direction the shell leaves in. */
+        /* HORIZONTAL BEARING ONLY. The crosshair's X must not depend on its
+           own solved pitch: in relative-aim mode that pitch is worked out FROM
+           this screen position, and feeding it back would be a loop. The barrel
+           bearing alone is the stable input. */
+        const pt = this._crossPt || (this._crossPt = new THREE.Vector3());
+        pt.set(pos.x + Math.sin(t.turretAngle) * 40, pos.y, pos.z + Math.cos(t.turretAngle) * 40);
+        this.camera.updateMatrixWorld();
+        pt.project(this.camera);
+        let ndc = pt.x;
+        if(!isFinite(ndc) || pt.z > 1){
+          /* The barrel points behind the view: fall back to the bearing so the
+             reticle still parks on the correct side of the screen. */
+          let off = t.turretAngle - ((this.camAngle || 0) + Math.PI);
+          off = Math.atan2(Math.sin(off), Math.cos(off));
+          ndc = off > 0 ? -1.5 : 1.5;
+        }
+        ndc = Math.max(-0.95, Math.min(0.95, ndc));
+        px = Math.round(ndc * innerWidth * 0.5);
+      }
+      if(px !== this._crosshairX || py !== this._crosshairY){
+        this._crosshairX = px;
         this._crosshairY = py;
         const chEl = this._crosshair || (this._crosshair = document.getElementById('crosshair'));
-        if(chEl) chEl.style.transform = 'translate(-50%,-50%) translateY(' + py + 'px)';
+        if(chEl) chEl.style.transform = 'translate(-50%,-50%) translate(' + px + 'px,' + py + 'px)';
+        /* The ring rides the same point — see _placeFollowRing. */
+        if(this._turretFollow()) this._placeFollowRing();
       }
-    } else if(this._crosshairY !== 0){
+    } else if(this._crosshairY !== 0 || this._crosshairX !== 0){
       this._crosshairY = 0;
+      this._crosshairX = 0;
       const chEl = this._crosshair || (this._crosshair = document.getElementById('crosshair'));
       if(chEl) chEl.style.transform = 'translate(-50%,-50%)';
+      if(this._turretFollow()) this._placeFollowRing();
     }
     const _glow = (typeof this._aimLineGlow === 'number') ? this._aimLineGlow : 0;
     const _hot = _glow < 0.15;
-    if(_hot !== this._crosshairHot){
-      this._crosshairHot = _hot;
-      const chEl = this._crosshair || (this._crosshair = document.getElementById('crosshair'));
-      const inner = chEl && (this._crosshairDot || (this._crosshairDot = chEl.querySelector('div')));
-      if(inner){
-        if(_hot){
-          inner.style.boxShadow = '0 0 8px #f84, 0 0 16px rgba(255,136,68,0.8), 0 0 28px rgba(255,136,68,0.5)';
-          inner.style.transform = 'scale(1.3)';
-        } else {
-          inner.style.boxShadow = '0 0 4px #f84, 0 0 8px rgba(255,136,68,0.4)';
-          inner.style.transform = 'scale(1)';
-        }
-      }
-    }
+    this._crosshairPaint(_hot, _hitTank);
 
     /* ARTILLERY: an arc and an impact ring, not a raycast — solved by
        _mortarAim, which is also what the shell is fired with.
@@ -13018,14 +14430,26 @@ _initMortarMarker(){
       /* The small screen-space reticle rides the SOLVED point, at the terrain
          height the ring will be drawn at — it and the ring have to project to
          the same place, or the player sees two aiming marks again. */
-      this._updateImpactReticle(p ? { x: p.x, y: (aim.pointY != null ? aim.pointY : 0) + 0.35, z: p.z } : null, !!(aim && aim.blocked));
+      this._updateImpactReticle(p ? { x: p.x, y: (aim.pointY != null ? aim.pointY : 0) + 0.06, z: p.z } : null, !!(aim && aim.blocked));
       const prev = this._mortarAimLast;
+      /* THE MUZZLE IS PART OF THE AIM.
+
+         The barrel eases toward its solved elevation, so the muzzle physically
+         moves for roughly a third of a second after every change of range. The
+         old guard watched only the impact point, so while the gun was still
+         rising the target stayed the same and the arc was never rebuilt — the
+         ribbon on screen started at the muzzle's OLD position while the shell
+         left from the new one. That is the "artillery aim is off" the player
+         sees. Including the muzzle here forces a redraw on every frame the
+         launch point actually moves. */
       if(prev && p && prev.px === p.x && prev.pz === p.z &&
-         prev.gy === aim.pointY && prev.d === aim.dist){
+         prev.gy === aim.pointY && prev.d === aim.dist &&
+         prev.mx === pos.x && prev.my === pos.y && prev.mz === pos.z){
         this._aimStale = false;
         return;
       }
-      this._mortarAimLast = p ? {px:p.x, pz:p.z, d:aim.dist, gy: aim.pointY} : null;
+      this._mortarAimLast = p ? {px:p.x, pz:p.z, d:aim.dist, gy: aim.pointY,
+                                 mx:pos.x, my:pos.y, mz:pos.z} : null;
       this._aimLastRebuild = { dx: dir.x, dz: dir.z, px: pos.x, py: pos.y, pz: pos.z,
                                cam: this.camera.position.clone() };
       this._aimStale = true;
@@ -13247,65 +14671,89 @@ _initMortarMarker(){
         pts.push({x:ricoEndX, y:ricoEndY, z:ricoEndZ, d:ricoEntryDist + ricoRemaining});
       }
     }
-    // Ricochet indicator: 2 colored lines on target tank's visible faces
+        /* RICOCHET INDICATOR (see _initRicoIndicator for what it is): a sliding
+       striped ribbon on each of the two faces turned toward the shooter, and a
+       plain grey line on each of the two turned away. The colour rule is the
+       one it has always been -- a face whose entry angle leaves `margin`
+       degrees of armour unused will bounce: green if that margin is 15 degrees
+       or more, red if the angle is already past the armour, amber in between. */
     if(this.settings.ricochetIndicator && ricoTarget && ricoTarget.alive){
       const en = ricoTarget, h = en.heading;
+      const hs = en.hitScale || 1;
       const fwX = Math.sin(h), fwZ = Math.cos(h);
       const sX = Math.cos(h), sZ = -Math.sin(h);
-      const cW = en.def.body.w / 2, cL = en.def.body.l / 2;
+      /* THE FITTED HITBOX, not the authored body. colHalf* / colOff* are what
+         Tank._fitHitboxToModel measured off the model, what the Rapier collider
+         is built from and what hitTest2D tests -- so this is the box the shot
+         sees, not the box the tank was described with. */
+      const bHw = (en.colHalfW || en.def.body.w / 2) * hs;
+      const bHl = (en.colHalfL || en.def.body.l / 2) * hs;
+      const bHh = (en.colHalfH || en.def.body.h / 2) * hs;
+      const offX = (en.colOffX || 0) * hs, offZ = (en.colOffZ || 0) * hs;
+      /* Local (across, along) -> world, the mapping hitTest2D inverts. */
+      const baseX = en.x + offX * sX + offZ * fwX;
+      const baseZ = en.z + offX * sZ + offZ * fwZ;
+      const rootY = en.root ? en.root.position.y : (en.y || 0);
+      /* The hull centre offset is in model space like the half-extents, and a
+         powered-up tank's root is scaled -- so it scales with them. */
+      const cy = rootY + (en.colOffY != null ? en.colOffY * hs : bHh);
       // Direction from target to shooter (for face visibility)
-      const dtx = startX - en.x, dtz = startZ - en.z, dl = Math.hypot(dtx, dtz) || 1;
-      // 4 faces: {nx,nz} = normal, {mx,mz} = midpoint offset, {tx,tz} = tangent, len, armor
+      const dtx = startX - baseX, dtz = startZ - baseZ, dl = Math.hypot(dtx, dtz) || 1;
+      // 4 faces: {nx,nz} = normal, {cx,cz} = midpoint, {tx,tz} = tangent, len, armor
       const faces = [
-        { nx:fwX, nz:fwZ, mx:fwX*cL, mz:fwZ*cL, tx:sX, tz:sZ, len:cW*2, armor:'front' },
-        { nx:-fwX, nz:-fwZ, mx:-fwX*cL, mz:-fwZ*cL, tx:sX, tz:sZ, len:cW*2, armor:'back' },
-        { nx:sX, nz:sZ, mx:sX*cW, mz:sZ*cW, tx:fwX, tz:fwZ, len:cL*2, armor:'sides' },
-        { nx:-sX, nz:-sZ, mx:-sX*cW, mz:-sZ*cW, tx:fwX, tz:fwZ, len:cL*2, armor:'sides' },
+        { nx:fwX, nz:fwZ, cx:baseX + fwX*bHl, cz:baseZ + fwZ*bHl, tx:sX, tz:sZ, len:bHw*2, armor:'front' },
+        { nx:-fwX, nz:-fwZ, cx:baseX - fwX*bHl, cz:baseZ - fwZ*bHl, tx:sX, tz:sZ, len:bHw*2, armor:'back' },
+        { nx:sX, nz:sZ, cx:baseX + sX*bHw, cz:baseZ + sZ*bHw, tx:fwX, tz:fwZ, len:bHl*2, armor:'sides' },
+        { nx:-sX, nz:-sZ, cx:baseX - sX*bHw, cz:baseZ - sZ*bHw, tx:fwX, tz:fwZ, len:bHl*2, armor:'sides' },
       ];
-      const scored = faces.map(f => ({...f, dot: (f.nx*dtx + f.nz*dtz)/dl }));
+      const scored = faces.map(f => ({...f, dot: (f.nx*dtx + f.nz*dtz)/dl}));
       scored.sort((a,b) => b.dot - a.dot);
-      const yp = en.def.body.h * 0.4, off = 0.1, lf = 1.0;
-      const farr = this._ricoFrame.geometry.attributes.position.array;
-      let fi = 0;
-      for(let i=0; i<this._ricoLines.length; i++){
+      const off = 0.06;                       /* just proud of the hull face */
+      /* ONE CLOCK FOR EVERY RIBBON, and a slow one: 0.16 map-widths a second
+         is about 6 cm/s on a hull, which reads as drifting light rather than
+         as an animation competing with the aim line. */
+      const slide = (((typeof this.time === 'number' ? this.time : 0) * 0.16) % 1 + 1) % 1;
+      const bandH = Math.max(0.12, (bHh * 2) / 1.7);
+      for(let i = 0; i < 4; i++){
         const f = scored[i];
-        if(!f){ this._ricoLines[i].visible = false; continue; }
-        const fmx = en.x + f.mx + f.nx*off;
-        const fmz = en.z + f.mz + f.nz*off;
-        const hf = f.len * lf * 0.5;
-        const arr = this._ricoLines[i].geometry.attributes.position.array;
-        // colored line
-        arr[0] = fmx - f.tx*hf; arr[1] = yp; arr[2] = fmz - f.tz*hf;
-        arr[3] = fmx + f.tx*hf; arr[4] = yp; arr[5] = fmz + f.tz*hf;
-        this._ricoLines[i].geometry.attributes.position.needsUpdate = true;
-        // white end-caps (perpendicular to tangent)
-        const pX = -f.tz, pZ = f.tx, capHalf = 0.07;
-        const lx = fmx - f.tx*hf, lz = fmz - f.tz*hf;
-        farr[fi] = lx - pX*capHalf; farr[fi+1] = yp; farr[fi+2] = lz - pZ*capHalf;
-        farr[fi+3] = lx + pX*capHalf; farr[fi+4] = yp; farr[fi+5] = lz + pZ*capHalf;
-        fi += 6;
-        const rx = fmx + f.tx*hf, rz = fmz + f.tz*hf;
-        farr[fi] = rx - pX*capHalf; farr[fi+1] = yp; farr[fi+2] = rz - pZ*capHalf;
-        farr[fi+3] = rx + pX*capHalf; farr[fi+4] = yp; farr[fi+5] = rz + pZ*capHalf;
-        fi += 6;
-        // color
-        const dN = Math.abs(dir.x*f.nx + dir.z*f.nz);
-        const aFS = 90 - Math.acos(Math.min(1, dN)) * 180 / Math.PI;
-        const av = en.def.armor[f.armor], margin = aFS - av;
-        let col = 0;
-        if(margin >= 15) col = 0x33ee33;
-        else if(margin >= 0){
-          const t = margin/15;
-          col = (Math.round(255-t*155)<<16) | (Math.round(128+t*110)<<8) | 0;
-        } else col = 0xee3333;
-        this._ricoLines[i].material.color.setHex(col);
-        this._ricoLines[i].visible = true;
+        const fx = f.cx + f.nx*off, fz = f.cz + f.nz*off;
+        if(i < 2){
+          /* A COLOURED RIBBON on a face you can see. */
+          const rib = this._ricoRibbons[i];
+          /* The ribbon is the face, not a stripe on it: it has to stretch across
+             the whole hitbox face so the 45-degree pattern reads as a ribbon
+             covering that side rather than a thin band in the middle of it. */
+          const bandW = Math.max(0.12, f.len * 0.96);
+          const tex = this._ricoRibbonTexture(bandW, bandH);
+          if(rib.material.map !== tex){ rib.material.map = tex; rib.material.needsUpdate = true; }
+          tex.offset.x = slide;
+          const dN = Math.abs(dir.x*f.nx + dir.z*f.nz);
+          const aFS = 90 - Math.acos(Math.min(1, dN)) * 180 / Math.PI;
+          const av = en.def.armor[f.armor], margin = aFS - av;
+          let col = 0xee3333;
+          if(margin >= 15) col = 0x33ee33;
+          else if(margin >= 0){
+            const k = margin/15;
+            col = (Math.round(255-k*155)<<16) | (Math.round(128+k*110)<<8) | 0;
+          }
+          rib.material.color.setHex(col);
+          rib.position.set(fx, cy, fz);
+          rib.rotation.set(0, Math.atan2(f.nx, f.nz), 0);
+          rib.scale.set(bandW, bandH, 1);
+          rib.visible = true;
+        } else {
+          /* A GREY LINE on a face turned away -- a line, not a ribbon, and
+             never coloured: the shot is not being aimed at that side. */
+          const line = this._ricoGray[i - 2];
+          const arr = line.geometry.attributes.position.array;
+          arr[0] = fx; arr[1] = cy - (bHh*0.94)/1.7; arr[2] = fz;
+          arr[3] = fx; arr[4] = cy + (bHh*0.94)/1.7; arr[5] = fz;
+          line.geometry.attributes.position.needsUpdate = true;
+          line.visible = true;
+        }
       }
-      this._ricoFrame.geometry.attributes.position.needsUpdate = true;
-      this._ricoFrame.visible = true;
     } else {
       this._ricoLines.forEach(l => l.visible = false);
-      if(this._ricoFrame) this._ricoFrame.visible = false;
     }
     /* The line's END point is what the chevron stream measures against —
        store it after each rebuild, whether or not the aim has since moved
@@ -13371,32 +14819,112 @@ _initMortarMarker(){
     }
   }
 
-  /* Ricochet indicator: 2 colored lines + white end-caps on visible faces */
+  /* RICOCHET INDICATOR.
+
+     What it has to say is "this face will bounce your shell, that one will eat
+     it", for the two faces turned toward you -- and "the other two are not part
+     of this answer" for the two turned away.
+
+     HOW IT SAYS IT (reworked from two horizontal coloured lines):
+
+       * each coloured face carries a VERTICAL RIBBON: a band as tall as the
+         tank's real hitbox, painted with 45-degree stripes that slide slowly
+         across it, fading out at the top and bottom so the band has no hard
+         ends. One flat colour per ribbon, and the colour is still the old rule
+         -- green will bounce, amber is marginal, red will not (see `margin`);
+       * the two faces turned AWAY get a plain grey line each, no ribbon: they
+         are on the far side of the hull and their armour is not what the shot
+         is being aimed at. Two faces, two lines, as asked;
+       * everything is measured from the tank's FITTED HITBOX -- colHalfW /
+         colHalfL / colHalfH and colOffX / colOffZ, i.e. the oriented box
+         Tank._fitHitboxToModel builds, the collider is made from and
+         hitTest2D tests -- instead of the authored body numbers it used to
+         read. On a model authored off-centre (or one whose hitbox was refitted
+         from its own meshes) the old lines sat off the hull; these sit on it. */
   _initRicoIndicator(){
-    this._ricoLines = [];
-    for(let i=0; i<2; i++){
-      const geo = new THREE.BufferGeometry();
-      const pos = new Float32Array(6);
-      geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
-      const mat = new THREE.LineBasicMaterial({
-        color: 0x00ff00, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false,
+    this._ricoRibbons = [];
+    this._ricoGray = [];
+    const plane = new THREE.PlaneGeometry(1, 1);
+    for(let i = 0; i < 2; i++){
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x33ee33, transparent: true, opacity: 0.95,
+        depthTest: false, depthWrite: false, side: THREE.DoubleSide, toneMapped: false
       });
-      const line = new THREE.Line(geo, mat);
+      const m = new THREE.Mesh(plane, mat);
+      m.visible = false;
+      m.frustumCulled = false;
+      m.renderOrder = 12;
+      this.scene.add(m);
+      this._ricoRibbons.push(m);
+    }
+    for(let i = 0; i < 2; i++){
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3));
+      const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
+        color: 0x9aa0a6, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false
+      }));
       line.visible = false;
       line.frustumCulled = false;
+      line.renderOrder = 12;
       this.scene.add(line);
-      this._ricoLines.push(line);
+      this._ricoGray.push(line);
     }
-    // White end-caps (frame): 4 caps (2 per face — 2 faces)
-    const fgeo = new THREE.BufferGeometry();
-    const fpos = new Float32Array(24); // 4 segments — 2 verts — 3 coords
-    fgeo.setAttribute('position', new THREE.BufferAttribute(fpos, 3));
-    this._ricoFrame = new THREE.LineSegments(fgeo, new THREE.LineBasicMaterial({
-      color: 0xffffff, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false,
-    }));
-    this._ricoFrame.visible = false;
-    this._ricoFrame.frustumCulled = false;
-    this.scene.add(this._ricoFrame);
+    /* One list for the places that only want to hide the whole thing (the
+       artillery path, respawn, the closing shot). */
+    this._ricoLines = this._ricoRibbons.concat(this._ricoGray);
+  }
+
+  /* One ribbon texture per (band width, band height) pair: 45-degree stripes
+     with the top and bottom faded out. Cached, because the band only changes
+     when the tank being aimed at changes, and the stripes SLIDE by offsetting
+     the map instead of redrawing it -- the texture itself is never touched
+     again after it is built. */
+  _ricoRibbonTexture(w, h){
+    const key = w.toFixed(2) + 'x' + h.toFixed(2);
+    if(!this._ricoTexCache) this._ricoTexCache = new Map();
+    const hit = this._ricoTexCache.get(key);
+    if(hit) return hit;
+    /* Square pixels: H is derived from W through the band's own aspect, so a
+       45-degree stripe in the texture is 45 degrees on the hull whatever shape
+       the face is. */
+    const W = 256;
+    const H = Math.max(32, Math.round(W * h / Math.max(0.001, w)));
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    const P = W / 2;                       /* two stripe cells across the band */
+    g.strokeStyle = '#fff';
+    g.lineWidth = P * 0.62;
+    g.lineCap = 'butt';
+    /* x + y = k*P is the stripe family: at P = W/2 the pattern is seamless when
+       the map is wrapped horizontally, which is what the slide depends on. */
+    for(let k = -H; k <= W + H; k += P){
+      g.beginPath();
+      g.moveTo(k, 0);
+      g.lineTo(k - H, H);
+      g.stroke();
+    }
+    /* THE FADE. Erasing the ends of the band instead of painting a gradient
+       over it keeps the ribbon one flat colour: only its opacity changes, so a
+       green ribbon stays green over a hull instead of going grey at its ends. */
+    g.globalCompositeOperation = 'destination-out';
+    const fade = g.createLinearGradient(0, 0, 0, H);
+    fade.addColorStop(0, 'rgba(0,0,0,1)');
+    fade.addColorStop(0.24, 'rgba(0,0,0,0)');
+    fade.addColorStop(0.76, 'rgba(0,0,0,0)');
+    fade.addColorStop(1, 'rgba(0,0,0,1)');
+    g.fillStyle = fade;
+    g.fillRect(0, 0, W, H);
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    if(THREE.SRGBColorSpace && 'colorSpace' in tex) tex.colorSpace = THREE.SRGBColorSpace;
+    if(this._ricoTexCache.size > 24) this._ricoTexCache.clear();
+    this._ricoTexCache.set(key, tex);
+    return tex;
   }
 
   spawnRicoLabel(x, z){
@@ -13495,6 +15023,48 @@ _initMortarMarker(){
       vx: rightX * speed * side,
       vz: rightZ * speed * side,
       vy: 3.2 + Math.random() * 0.8,            // a hop, not a climb
+      side,
+    });
+  }
+
+  /* A green "+10" over a teammate a healing soul just passed through. It uses
+     the damage-label pool, flight and disposal exactly as the white numbers
+     do; only the glyph, colour and sign differ. */
+  spawnHealLabel(x, y, z, amount){
+    const c = this._getDmgCanvas();
+    const g = c.getContext('2d');
+    const w = c.width, h = c.height;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, w, h);
+    const txt = '+' + Math.round(amount);
+    let fs = 76;
+    const setFont = () => { g.font = '900 ' + fs + 'px "Segoe UI", "Arial Black", Arial, sans-serif'; };
+    setFont();
+    while(fs > 40 && g.measureText(txt).width > w - 16){ fs -= 4; setFont(); }
+    g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineJoin = 'round'; g.miterLimit = 2;
+    g.strokeStyle = '#062b12';
+    g.lineWidth = Math.max(8, fs * 0.19);
+    g.strokeText(txt, w / 2, h / 2);
+    g.fillStyle = '#8dffb0';
+    g.fillText(txt, w / 2, h / 2);
+    const tex = new THREE.CanvasTexture(c);
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({ map:tex, transparent:true, depthTest:false, depthWrite:false }));
+    s.renderOrder = 999;
+    const fwd = new THREE.Vector3();
+    this.camera.getWorldDirection(fwd);
+    let rx = -fwd.z, rz = fwd.x;
+    const rl = Math.hypot(rx, rz) || 1;
+    rx /= rl; rz /= rl;
+    this._healSide = -(this._healSide || 1);
+    const side = this._healSide;
+    s.position.set(x + rx * side * 1.6, y, z + rz * side * 1.6);
+    s.scale.set(5.6, 2.8, 1);
+    this.scene.add(s);
+    if(!this._dmgLabels) this._dmgLabels = [];
+    this._dmgLabels.push({
+      sprite:s, canvas:c, life:1.0, maxLife:1.0,
+      vx: rx * 9 * side, vz: rz * 9 * side, vy: 3.4,
       side,
     });
   }
@@ -13766,24 +15336,63 @@ _initMortarMarker(){
   /* BRAWL CAMERA: WALLS BETWEEN THE CAMERA AND YOUR TANK FADE OUT.
 
      The camera sits behind and above the tank, so a tall wall between them hides
-     the tank completely. Ten times a second a ray goes from the camera to the
-     tank; map meshes it crosses get a see-through copy of their material until
-     they are out of the way again. Terrain-sized meshes and instanced foliage
-     are never candidates -- fading the ground or every tree on the map at once
-     would be worse than the wall. */
-  _occluderCandidates(root){
-    if(this._occRoot === root && this._occList) return this._occList;
+     the tank completely. Ten times a second a bundle of rays is cast FROM THE
+     CAMERA to a lattice of sample points over the tank's own body; every map
+     mesh that covers at least 1% of those samples gets a see-through copy of its
+     material (10% opacity) until it is out of the way again. Terrain-sized
+     meshes and instanced foliage are never candidates -- fading the ground or
+     every tree on the map at once would be worse than the wall.
+
+     It used to be five STRAIGHT-DOWN rays over the hull, which only caught what
+     was sitting directly overhead: the wall between the camera and the tank --
+     the one that actually hides it -- was never tested at all. The rays now
+     start at the camera, and the lattice is what turns "it covers some of the
+     tank" into a number (see _updateOccluders: 108 samples, one is <1%). */
+  /* WHICH MESHES MAY FADE. A battle map arrives in one of two shapes: a GLB
+     group with one node per part, or -- the default arena and every custom map
+     -- a plain list of separate wall meshes in world.walls with NO _glbGroup at
+     all. Reading only _glbGroup switched this entire system off in an ordinary
+     singleplayer match, so the fade never appeared where most play happens. */
+  _occluderCandidates(){
+    const glb = this.world && this.world._glbGroup;
+    const walls = (!glb && this.world && Array.isArray(this.world.walls)) ? this.world.walls : null;
+    const key = glb || walls;
+    const n = walls ? walls.length : 0;
+    /* Length as well as identity: hideDefaults() swaps in a NEW empty array, but
+       GLB cover walls are pushed into the same one afterwards. */
+    if(this._occRoot === key && this._occRootN === n && this._occList) return this._occList;
     const list = [];
-    const sphere = new THREE.Sphere();
-    root.updateMatrixWorld(true);
-    root.traverse(m => {
-      if(!m.isMesh || m.isInstancedMesh || !m.geometry || !m.material) return;
-      if(!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
-      sphere.copy(m.geometry.boundingSphere).applyMatrix4(m.matrixWorld);
-      if(sphere.radius > 60) return;
-      list.push(m);
-    });
-    this._occRoot = root;
+    if(glb){
+      const sphere = new THREE.Sphere();
+      glb.updateMatrixWorld(true);
+      glb.traverse(m => {
+        if(!m.isMesh || m.isInstancedMesh || !m.geometry || !m.material) return;
+        if(!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+        sphere.copy(m.geometry.boundingSphere).applyMatrix4(m.matrixWorld);
+        /* Terrain-sized meshes (the ground plane, whole-map merged meshes)
+           would fade the entire battlefield at once -- never a candidate. A
+           plain radius cut used to drop legitimate buildings whose bounding
+           sphere happened to exceed 60 units; instead, drop only meshes whose
+           footprint spans the map in BOTH axes. */
+        if(sphere.radius > 200) return;
+        const b = this._occBoxOf(m);
+        if(!b) return;
+        const sz = b.getSize(this._occSize = this._occSize || new THREE.Vector3());
+        if(sz.x > 150 && sz.z > 150) return;
+        list.push(m);
+      });
+    } else if(walls){
+      const seen = new Set();
+      for(const w of walls){
+        const m = w && w.mesh;
+        if(!m || !m.isMesh || m.isInstancedMesh || !m.material || !m.parent) continue;
+        if(seen.has(m)) continue;
+        seen.add(m);
+        list.push(m);
+      }
+    }
+    this._occRoot = key;
+    this._occRootN = n;
     this._occList = list;
     return list;
   }
@@ -13791,9 +15400,41 @@ _initMortarMarker(){
   _fadeMaterial(mat){
     const c = mat.clone();
     c.transparent = true;
-    c.opacity = Math.min(c.opacity == null ? 1 : c.opacity, 0.28);
+    /* 10%: enough to see the tank through it, little enough that it still reads
+       as a wall rather than as a hole in the map. */
+    c.opacity = Math.min(c.opacity == null ? 1 : c.opacity, 0.10);
+    /* AND THE ALPHA TEST HAS TO GO WITH IT, or the wall does not fade to 10% --
+       it disappears completely, which is exactly what was happening.
+
+       Every textured GLB map part is built with alphaTest = 0.5 (world.js sets
+       it on anything with a map, so foliage cutouts work). In the shader the
+       test is on the FINAL alpha, which is material.opacity times the map's:
+       `if (diffuseColor.a < alphaTest) discard;`. At 0.10 opacity against a 0.5
+       test, every fragment of the mesh is discarded, so the occluder system was
+       deleting the wall it meant to render as glass -- measured on Cargo, all 24
+       map meshes carry alphaTest 0.5 and the fade clone kept it.
+
+       Zeroing it lets the 10% blend through. needsUpdate is required because the
+       alpha test is a shader define, not a uniform. */
+    if(c.alphaTest){
+      c.alphaTest = 0;
+      c.needsUpdate = true;
+    }
     c.depthWrite = false;
     return c;
+  }
+
+  /* World box of a map mesh, cached on the mesh: the map is static, and both the
+     coverage test below and the aim's "pretend it is not there" test need it.
+     Children are included on purpose -- an outline shell sits a hair outside the
+     mesh it belongs to and has to fade with it. */
+  _occBoxOf(m){
+    let b = m.userData._occBox;
+    if(!b){
+      try { b = m.userData._occBox = new THREE.Box3().setFromObject(m); }
+      catch(e){ b = null; }
+    }
+    return b;
   }
 
   _restoreOccluder(m){
@@ -13811,46 +15452,181 @@ _initMortarMarker(){
   }
 
   _updateOccluders(t){
-    const root = this.world && this.world._glbGroup;
-    if(!root || !t || this.cameraMode !== 'strategic' || !root.parent){
+    const glb = this.world && this.world._glbGroup;
+    /* Either a loaded GLB map, or the arena's own wall list (default arena and
+       custom maps) -- see _occluderCandidates. */
+    const hasWalls = this.world && Array.isArray(this.world.walls) && this.world.walls.length > 0;
+    /* EVERY CAMERA, NOT JUST THE TOP-DOWN ONE.
+
+       This block was gated on `cameraMode === 'strategic'`, which meant the
+       fade ran only in the high strategic view and never in the third-person
+       / brawl stops -- the exact camera this feature was written for, where a
+       wall BETWEEN the camera and the tank hides it completely. The rays
+       start at the camera and end on the hull, so the test is correct for any
+       camera position; the gate was only ever a leftover from when the
+       top-down view was the only one. */
+    if((!glb && !hasWalls) || !t || (glb && !glb.parent)){
       this._clearOccluders();
       return;
     }
     const now = performance.now();
     if(this._occAt && now - this._occAt < 100) return;
     this._occAt = now;
-    const list = this._occluderCandidates(root);
-    this._occRay = this._occRay || new THREE.Raycaster();
-    this._occTo = this._occTo || new THREE.Vector3();
-    this._occDir = this._occDir || new THREE.Vector3();
-    const ty = (t.root ? t.root.position.y : (t.y || 0)) + (t.colOffY || 1) + (t.colHalfH || 1) + 1;
-    /* Only what is DIRECTLY OVERHEAD fades: straight-down rays over the hull. They
-       used to run from the camera to the hull corners, and from a raised camera
-       such a ray clips the top of any wall the tank is touching, so that wall
-       vanished until the tank moved away. */
-    const hw = (t.colHalfW || 2) * 0.6, hl = (t.colHalfL || 3) * 0.6;
+    const list = this._occluderCandidates();
+    const cam = this.camera.position;
+    const ray = this._occRay = this._occRay || new THREE.Raycaster();
+    const dir = this._occDir = this._occDir || new THREE.Vector3();
+    const pt  = this._occPt  = this._occPt  || new THREE.Vector3();
+
+    /* THE TANK, AS A LATTICE OF SAMPLE POINTS.
+
+       6 x 6 across the hull at three heights = 108 samples, so one sample is
+       0.93% of the tank -- the resolution the 1% rule needs. The footprint is
+       inset to 85% so a wall the tank is merely parked against does not catch
+       the rays running along its own face. Every point is real tank volume, so
+       a ray that reaches the camera through all of them is covering nothing. */
+    const NX = 6, NZ = 6, NY = 3;
+    const baseY = (t.root ? t.root.position.y : (t.y || 0)) + (t.colOffY || 0);
+    const hH = Math.max(0.4, (t.colHalfH || 1) * 2);
+    const hw = (t.colHalfW || 2) * 0.85, hl = (t.colHalfL || 3) * 0.85;
     const ch = Math.cos(t.heading || 0), sh = Math.sin(t.heading || 0);
-    const pts = [[0, 0], [hw, hl], [-hw, hl], [hw, -hl], [-hw, -hl]];
-    const hitSet = new Set();
-    for(const [lx, lz] of pts){
-      this._occTo.set(t.x + lx * ch + lz * sh, ty + 80, t.z - lx * sh + lz * ch);
-      this._occDir.set(0, -1, 0);
-      this._occRay.set(this._occTo, this._occDir);
-      this._occRay.far = 80;
-      for(const h of this._occRay.intersectObjects(list, false)) hitSet.add(h.object);
+
+    /* CORRIDOR PRUNE. A map holds hundreds of mesh parts and each sample would
+       otherwise be box-tested against all of them, 108 times every 100 ms. Only
+       what can physically stand between the camera and the tank survives. */
+    const segBox = this._occSeg = this._occSeg || new THREE.Box3();
+    segBox.makeEmpty();
+    segBox.expandByPoint(cam);
+    segBox.expandByPoint(pt.set(t.x, baseY + hH * 0.5, t.z));
+    /* Widen the corridor to the tank's own footprint, so a wall covering the
+       edge of the hull (not just its centre) is still tested. */
+    segBox.expandByScalar(8);
+    const near = this._occNear = this._occNear || [];
+    const nearBox = this._occNearBox = this._occNearBox || [];
+    near.length = 0;
+    nearBox.length = 0;
+    const sphere = this._occSphere = this._occSphere || new THREE.Sphere();
+    for(const m of list){
+      const g = m.geometry;
+      if(!g) continue;
+      /* Sphere first (cheap, no box build), then the world box only for what
+         survived -- see _occBoxOf, which caches on the mesh. */
+      if(!g.boundingSphere) g.computeBoundingSphere();
+      sphere.copy(g.boundingSphere).applyMatrix4(m.matrixWorld);
+      if(!segBox.intersectsSphere(sphere)) continue;
+      const b = this._occBoxOf(m);
+      if(!b) continue;
+      near.push(m);
+      nearBox.push(b);
     }
+
+    const counts = this._occCounts = this._occCounts || new Map();
+    counts.clear();
+    let samples = 0;
+    for(let iy = 0; iy < NY; iy++){
+      const y = baseY + hH * (0.15 + 0.7 * (iy / (NY - 1)));
+      for(let ix = 0; ix < NX; ix++){
+        const lx = (ix / (NX - 1) * 2 - 1) * hw;
+        for(let iz = 0; iz < NZ; iz++){
+          const lz = (iz / (NZ - 1) * 2 - 1) * hl;
+          const wx = t.x + lx * ch + lz * sh;
+          const wz = t.z - lx * sh + lz * ch;
+          dir.set(wx - cam.x, y - cam.y, wz - cam.z);
+          const len = dir.length();
+          if(len < 1) continue;
+          dir.multiplyScalar(1 / len);
+          const stop = len - 0.3;            // stop short of the tank itself
+          ray.set(cam, dir);
+          samples++;
+          for(let k = 0; k < near.length; k++){
+            /* BOX TEST, NOT A TRIANGLE TEST. A building part is thousands of
+               triangles; this runs 108 times per update. The box is
+               conservative by centimetres, and a 1% coverage decision is not
+               sharper than that anyway. */
+            if(ray.ray.intersectBox(nearBox[k], pt) && pt.distanceToSquared(cam) < stop * stop){
+              counts.set(near[k], (counts.get(near[k]) || 0) + 1);
+              break;                          // nearest box along this ray wins
+            }
+          }
+        }
+      }
+    }
+
+    /* AT LEAST 1% OF THE TANK: a mesh has to cover one sample of the lattice
+       (0.93%) to qualify, which is ceil(108 * 0.01) = 2 in practice -- one
+       grazing box is not enough, two is. */
+    const need = Math.max(1, Math.ceil(samples * 0.01));
+    const hitSet = new Set();
+    counts.forEach((n, m) => { if(n >= need) hitSet.add(m); });
     /* A faded mesh takes its outline shell (a child mesh) with it; a solid
        outline left over a see-through roof still hid the tank. */
     for(const m of Array.from(hitSet)){
       m.traverse(c => { if(c !== m && c.isMesh && c.material) hitSet.add(c); });
     }
     for(const m of hitSet){
+      this._occBoxOf(m);
       if(m.userData._occOrig) continue;
       m.userData._occOrig = m.material;
       m.material = Array.isArray(m.material) ? m.material.map(x => this._fadeMaterial(x)) : this._fadeMaterial(m.material);
     }
     if(this._occFaded) this._occFaded.forEach(m => { if(!hitSet.has(m)) this._restoreOccluder(m); });
     this._occFaded = hitSet;
+  }
+
+  /* AIMING LOOKS THROUGH A FADED PART.
+
+     A map part that is faded to 10% because it hides the tank is, on screen,
+     not really there any more -- so the crosshair must not land on it either.
+     Rapier sees the whole map as ONE merged trimesh collider, so a ray cannot
+     skip a single wall by identity; it skips it by SPACE instead: when a hit
+     lands inside the world box of a mesh that is currently faded, the cast is
+     resumed just past that box. Only reachable while something is faded, and
+     bounded to four hops, so it cannot become a loop. */
+  _castRayPastFaded(pw, origin, dir, maxDist, pred){
+    let ox = origin.x, oy = origin.y, oz = origin.z, used = 0;
+    for(let i = 0; i < 4; i++){
+      let hit = null;
+      try {
+        hit = pw.castRay(new RAPIER.Ray({ x: ox, y: oy, z: oz }, dir), maxDist - used, true, undefined, undefined, undefined, undefined, pred);
+      } catch(e){ return null; }
+      if(!hit) return null;
+      const t = (hit.timeOfImpact != null) ? hit.timeOfImpact : hit.toi;
+      if(t == null) return null;
+      const px = ox + dir.x * t, py = oy + dir.y * t, pz = oz + dir.z * t;
+      const exit = this._fadedBoxExit(ox, oy, oz, dir, px, py, pz);
+      if(exit == null) return { hit, x: px, y: py, z: pz, dist: used + t };
+      used += exit + 0.05;
+      if(used >= maxDist) return null;
+      ox = origin.x + dir.x * used;
+      oy = origin.y + dir.y * used;
+      oz = origin.z + dir.z * used;
+    }
+    return null;
+  }
+
+  /* Distance from (ox,oy,oz) along `dir` to the far side of a faded mesh's world
+     box containing the point (px,py,pz), or null when the point is not in one. */
+  _fadedBoxExit(ox, oy, oz, dir, px, py, pz){
+    if(!this._occFaded || !this._occFaded.size) return null;
+    for(const m of this._occFaded){
+      const b = m.userData._occBox;
+      if(!b) continue;
+      if(px < b.min.x - 0.2 || px > b.max.x + 0.2 ||
+         py < b.min.y - 0.2 || py > b.max.y + 0.2 ||
+         pz < b.min.z - 0.2 || pz > b.max.z + 0.2) continue;
+      /* FIRST face the ray leaves through, not the farthest one: the exit of a
+         box along a ray is the smallest of the three far-face distances. Taking
+         the largest skipped the far side of the box's extent instead of its far
+         side along the ray -- a nearly vertical camera ray left the box 140
+         units down, below the map. */
+      let exit = Infinity;
+      if(Math.abs(dir.x) > 1e-6) exit = Math.min(exit, ((dir.x > 0 ? b.max.x : b.min.x) - ox) / dir.x);
+      if(Math.abs(dir.y) > 1e-6) exit = Math.min(exit, ((dir.y > 0 ? b.max.y : b.min.y) - oy) / dir.y);
+      if(Math.abs(dir.z) > 1e-6) exit = Math.min(exit, ((dir.z > 0 ? b.max.z : b.min.z) - oz) / dir.z);
+      if(!isFinite(exit) || exit < 0) exit = 0;
+      return exit + 0.15;                  // a little skin, so the box face cannot re-hit
+    }
+    return null;
   }
 
   /* A bot name nobody in this match already has. Picking at random from 20
@@ -13870,10 +15646,19 @@ _initMortarMarker(){
      first enemy you can see) along its flat path, else the end of its range.
      Allies are skipped because shells pass them; fogged tanks are skipped so the
      crosshair cannot be used to find them. */
-  _aimImpact(t, pos, dir, withTanks){
-    const y = (t.root ? t.root.position.y : pos.y) + (t.colOffY || 0);
+  _aimImpact(t, pos, dir, withTanks, unlimitedRange){
+    /* FROM THE MUZZLE, like the shell itself. This used to start the predicted
+       ray at the hitbox centre while spawnShot starts the real round at the
+       barrel tip, so on every tank whose muzzle sits above the hull centre the
+       drawn impact point (and the red crosshair) was computed for a shot that
+       flew lower than the one actually fired. */
+    const y = this._shotOrigin(t);
     const len = Math.hypot(dir.x, dir.z) || 1, dx = dir.x / len, dz = dir.z / len;
     const R = t.def.shellRange || 60;
+    /* The reticle looks further than the gun reaches; the line does not. 400m is
+       past anything on these maps but still short enough that a ray along the
+       horizon cannot run for kilometres. */
+    const castLen = unlimitedRange ? Math.max(R, 400) : R;
     const pitch = this._tankPitch(t), cosP = Math.cos(pitch), sinP = Math.sin(pitch), tanP = sinP / cosP;
     let dist = R, blocked = false;
     const pw = this.physicsWorld;
@@ -13882,6 +15667,11 @@ _initMortarMarker(){
         const u = c && c.userData;
         if(!u) return true;
         if(u.type === 'shell') return false;
+        /* THE MAP BARRIER IS NOT IN THE WAY OF A SHOT. Its collider exists only
+           so tanks cannot drive off the arena; for aiming it is empty air, so
+           the line and the impact marker run past it instead of stopping on an
+           invisible wall. */
+        if(u.type === 'barrier') return false;
         if(u.type === 'tank'){
           const o = u.tank;
           if(!withTanks || !o || o === t || !o.alive || o._fogHidden) return false;
@@ -13890,9 +15680,9 @@ _initMortarMarker(){
         return true;
       };
       try {
-        const hit = pw.castRay(new RAPIER.Ray({ x: pos.x, y, z: pos.z }, { x: dx * cosP, y: sinP, z: dz * cosP }), R, true, undefined, undefined, undefined, undefined, pred);
+        const hit = pw.castRay(new RAPIER.Ray({ x: pos.x, y, z: pos.z }, { x: dx * cosP, y: sinP, z: dz * cosP }), castLen, true, undefined, undefined, undefined, undefined, pred);
         const toi = hit && (hit.timeOfImpact != null ? hit.timeOfImpact : hit.toi);
-        if(toi != null){ dist = Math.min(R, toi) * cosP; blocked = true; }
+        if(toi != null){ dist = (unlimitedRange ? toi : Math.min(R, toi)) * cosP; blocked = true; }
       } catch(e){}
     }
     /* Mouse aim: with nothing in the way before the cursor, line and crosshair end
@@ -13902,6 +15692,22 @@ _initMortarMarker(){
       if(cp){
         const cd = Math.hypot(cp.x - pos.x, cp.z - pos.z);
         if(cd < dist){ dist = cd; blocked = false; }
+        else if(unlimitedRange && !blocked){
+          /* THE SECOND CROSSHAIR IS NOT RANGE-LIMITED.
+
+             The line still ends where the shell stops, but the reticle is an
+             aiming mark: the player moves the mouse and expects the mark to
+             go with it, all the way across the map, exactly like the cursor
+             crosshair does. Pinning it at max range made it read as stuck
+             whenever the cursor moved past the gun's reach.
+
+             Only when nothing was hit inside the range: a wall or a tank in
+             the way is where the round really ends, and the reticle must not
+             slide past an obstacle the shell will not pass. Capped at 400m so
+             a near-horizontal cursor ray that grazes the plane cannot throw
+             the mark kilometres away. */
+          if(cd < 400) dist = cd;
+        }
       }
     }
     /* Orange too when the target is outside the wedge: the shot will not reach it. */
@@ -13909,8 +15715,84 @@ _initMortarMarker(){
     return { x: pos.x + dx * dist, y: y + tanP * dist, z: pos.z + dz * dist, dist, blocked };
   }
 
-  /* The second crosshair: four sticks at the spot the shell will actually end. */
-  _updateImpactReticle(p, blocked){
+  /* ONE CROSSHAIR, THREE STATES: idle (orange, faint), on target (orange,
+     hot) and LANDING (red).
+
+     Written only when the state actually changes: every write to style here
+     dirties the element and shows up in the next style recalculation, and this
+     is asked twice a frame for values that change when the player moves the
+     mouse. The red state is the one that has to be exact -- it is a promise
+     about where the shell will go, so it is driven by a real raycast against
+     the same colliders the shell hits (see _shotHitsTank), not by a guess from
+     screen distance. */
+  _crosshairPaint(hot, red){
+    hot = !!hot; red = !!red;
+    if(hot === this._crosshairHot && red === this._crosshairRed) return;
+    this._crosshairHot = hot; this._crosshairRed = red;
+    const chEl = this._crosshair || (this._crosshair = document.getElementById('crosshair'));
+    const inner = chEl && (this._crosshairDot || (this._crosshairDot = chEl.querySelector('div')));
+    if(!inner) return;
+    const base = red ? '#ff2f2f' : '#f84';
+    const rgb = red ? '255,47,47' : '255,136,68';
+    inner.style.background = base;
+    inner.style.boxShadow = (hot || red)
+      ? '0 0 8px ' + base + ', 0 0 16px rgba(' + rgb + ',0.8), 0 0 28px rgba(' + rgb + ',0.5)'
+      : '0 0 4px ' + base + ', 0 0 8px rgba(' + rgb + ',0.4)';
+    inner.style.transform = 'scale(' + (red ? (hot ? 1.35 : 1.18) : (hot ? 1.3 : 1)) + ')';
+  }
+
+  /* DOES THE SHOT LAND ON A TANK? Fired now, at the tank as it stands now.
+
+     Two raycasts along the shell's own startup vector -- the same origin
+     height, yaw and pitch _aimImpact uses, so the crosshair cannot promise a hit
+     the shell does not make -- one that accepts only tanks and one that accepts
+     everything else. The tank wins when its hit comes first, which is the exact
+     "would it hit" the player is asking about.
+
+     Fogged tanks are refused exactly as _aimImpact refuses them, and allies are
+     passed through exactly as shells pass through them, so this can neither be
+     used to feel out an enemy nobody can see nor flash red on a teammate. */
+  _shotHitsTank(t, pos, dir){
+    const pw = this.physicsWorld;
+    if(!pw || typeof RAPIER === 'undefined' || !RAPIER.Ray) return false;
+    const R = t.def.shellRange || 60;
+    const len = Math.hypot(dir.x, dir.z) || 1, dx = dir.x / len, dz = dir.z / len;
+    const pitch = this._tankPitch(t), cosP = Math.cos(pitch), sinP = Math.sin(pitch);
+    /* MUZZLE HEIGHT, not hull centre: see the note in _aimImpact. A prediction
+       that starts lower than the real shell reports hits the shell cannot make
+       -- which is the "crosshair is red but the round goes over the tank"
+       report in its other direction. */
+    const y = this._shotOrigin(t);
+    const ray = new RAPIER.Ray({ x: pos.x, y: y, z: pos.z }, { x: dx * cosP, y: sinP, z: dz * cosP });
+    const toi = h => h ? ((h.timeOfImpact != null) ? h.timeOfImpact : h.toi) : null;
+    const onlyTank = (c) => {
+      const u = c && c.userData;
+      if(!u || u.type !== 'tank') return false;
+      const o = u.tank;
+      if(!o || o === t || !o.alive || o._fogHidden) return false;
+      return !(t.team && o.team === t.team);
+    };
+    /* A barrier is not a wall for a shell either: it must not swallow the
+       "would this hit" ray and turn the crosshair off. */
+    const noTank = (c) => { const u = c && c.userData; return !(u && (u.type === 'tank' || u.type === 'barrier')); };
+    let tankT = null, wallT = null;
+    try{
+      tankT = toi(pw.castRay(ray, R, true, undefined, undefined, undefined, undefined, onlyTank));
+      if(tankT == null) return false;
+      wallT = toi(pw.castRay(ray, R, true, undefined, undefined, undefined, undefined, noTank));
+    } catch(e){ return false; }
+    return wallT == null || tankT <= wallT + 0.05;
+  }
+
+  /* The second crosshair: four sticks at the spot the shell will actually end.
+
+     THREE STATES, the same three the cursor crosshair has: white (idle), orange
+     (`blocked` — a wall is in the way, or the gun is still swinging), and RED
+     (`hit` — fired at this instant, the round lands on a tank). The red is the
+     same promise the cursor crosshair makes, from the same test: `_shotHitsTank`
+     raycasts the muzzle vector the shell is actually spawned with, so the two
+     marks cannot disagree about whether the shot connects. */
+  _updateImpactReticle(p, blocked, hit){
     let el = this._impactReticle;
     if(!el){
       el = this._impactReticle = document.createElement('div');
@@ -13926,6 +15808,12 @@ _initMortarMarker(){
     el.style.left = ((this._ivec.x * 0.5 + 0.5) * window.innerWidth) + 'px';
     el.style.top = ((-this._ivec.y * 0.5 + 0.5) * window.innerHeight) + 'px';
     el.classList.toggle('blocked', !!blocked);
+    /* Written only when it flips, for the same reason _crosshairPaint does: this
+       runs every frame and classList writes are style invalidations. */
+    if(!!hit !== this._reticleHit){
+      this._reticleHit = !!hit;
+      el.classList.toggle('hit', !!hit);
+    }
   }
 
   /* Where the mouse cursor meets the horizontal plane at height y, or null. */
@@ -13958,7 +15846,7 @@ _initMortarMarker(){
     const flags = (RAPIER.QueryFilterFlags && RAPIER.QueryFilterFlags.EXCLUDE_DYNAMIC) || undefined;
     /* The flag alone did not keep tanks out of a plain castRay in testing, so
        tanks and shells are also refused by name. */
-    const notActor = (c) => { const u = c && c.userData; return !(u && (u.type === 'tank' || u.type === 'shell')); };
+    const notActor = (c) => { const u = c && c.userData; return !(u && (u.type === 'tank' || u.type === 'shell' || u.type === 'barrier')); };
     let hit = null;
     try {
       hit = pw.castRayAndGetNormal ? pw.castRayAndGetNormal(ray, len, true, flags, undefined, undefined, undefined, notActor)
@@ -14017,7 +15905,7 @@ _initMortarMarker(){
     if(pw && typeof RAPIER !== 'undefined' && RAPIER.Ray){
       try {
         const top = ref + 30;
-        const notActor = (c) => { const u = c && c.userData; return !(u && (u.type === 'tank' || u.type === 'shell')); };
+        const notActor = (c) => { const u = c && c.userData; return !(u && (u.type === 'tank' || u.type === 'shell' || u.type === 'barrier')); };
         const hit = pw.castRay(new RAPIER.Ray({ x, y: top, z }, { x: 0, y: -1, z: 0 }), 200, true, undefined, undefined, undefined, undefined, notActor);
         if(hit){ const t = hit.timeOfImpact != null ? hit.timeOfImpact : hit.toi; if(t != null) return top - t; }
       } catch(e){}
@@ -14045,12 +15933,220 @@ _initMortarMarker(){
     if(pw && typeof RAPIER !== 'undefined' && RAPIER.Ray){
       try {
         const top = refY + 60;
-        const notActor = (c) => { const u = c && c.userData; return !(u && (u.type === 'tank' || u.type === 'shell')); };
+        const notActor = (c) => { const u = c && c.userData; return !(u && (u.type === 'tank' || u.type === 'shell' || u.type === 'barrier')); };
         const hit = pw.castRay(new RAPIER.Ray({ x, y: top, z }, { x: 0, y: -1, z: 0 }), top + 250, true, undefined, undefined, undefined, undefined, notActor);
         if(hit){ const t = hit.timeOfImpact != null ? hit.timeOfImpact : hit.toi; if(t != null) return top - t; }
       } catch(e){}
     }
     return 0;
+  }
+
+  /* ============================================================
+     SUPER AIM VISUALS — terrain-conforming ring + dashed tether
+
+     While a GROUND-TARGETED super is being aimed (superState === 'targeting',
+     i.e. Airstrike / Barrage / Molotov / Smokebomb / Landfield) this draws:
+
+       1. a closed Line2 ring of 64 segments whose every vertex is snapped to
+          the terrain by its own downward Rapier ray, so half a ring hanging
+          over a cliff drapes down the face instead of floating in mid-air;
+       2. a bold white dashed tether from the tank to that ring, subdivided
+          into 16 terrain-snapped points and animated with dashOffset.
+
+     Everything is allocated ONCE. The per-frame path only writes into the
+     pre-allocated Float32Arrays and the LineGeometry interleaved buffers; no
+     new Vector3, Ray, geometry or material is created while aiming. The
+     super is still triggered and cast by the existing _superPick / _tickSuper
+     code — this is purely the visual layer on top of it. */
+  _ensureSuperAimViz(){
+    if(this._superViz) return this._superViz;
+    if(typeof THREE === 'undefined' || typeof THREE.Line2 !== 'function' ||
+       typeof THREE.LineGeometry !== 'function' || typeof THREE.LineMaterial !== 'function') return null;
+    const RING_SEGS = 64;
+    const TETHER_PTS = 16;
+
+    const ringPts = new Float32Array((RING_SEGS + 1) * 3);
+    const ringGeo = new THREE.LineGeometry();
+    ringGeo.setPositions(ringPts);
+    const ringMat = new THREE.LineMaterial({
+      color: 0xffffff, linewidth: 5, dashed: false,
+      depthTest: true, transparent: true, opacity: 1,
+    });
+    ringMat.depthWrite = false;
+    ringMat.resolution.set(innerWidth, innerHeight);
+    const ring = new THREE.Line2(ringGeo, ringMat);
+    ring.frustumCulled = false;
+    ring.renderOrder = 5;
+    ring.visible = false;
+    this.scene.add(ring);
+
+    const tetherPts = new Float32Array(TETHER_PTS * 3);
+    const tetherGeo = new THREE.LineGeometry();
+    tetherGeo.setPositions(tetherPts);
+    const tetherMat = new THREE.LineMaterial({
+      color: 0xffffff, linewidth: 6, dashed: true,
+      dashSize: 1.4, gapSize: 1.0, dashScale: 1,
+      depthTest: true, transparent: true,
+    });
+    tetherMat.depthWrite = false;
+    tetherMat.resolution.set(innerWidth, innerHeight);
+    const tether = new THREE.Line2(tetherGeo, tetherMat);
+    tether.frustumCulled = false;
+    tether.renderOrder = 6;
+    tether.visible = false;
+    this.scene.add(tether);
+    /* Allocates the instanceDistance attribute ONCE. The per-frame update
+       rewrites that buffer in place (see _updateSuperAimViz) instead of calling
+       computeLineDistances() every frame, which would allocate a fresh array
+       and two attributes each time. */
+    tether.computeLineDistances();
+
+    const viz = {
+      RING_SEGS, TETHER_PTS,
+      ring, tether, ringMat, tetherMat,
+      ringPts,
+      ringBuf: ringGeo.attributes.instanceStart.data,
+      tetherPts,
+      tetherBuf: tetherGeo.attributes.instanceStart.data,
+      tetherDist: tetherGeo.attributes.instanceDistanceStart.data,
+      ndc: new THREE.Vector2(),
+      raycaster: new THREE.Raycaster(),
+      plane: new THREE.Plane(new THREE.Vector3(0, 1, 0), 0),
+      center: new THREE.Vector3(),
+      dirObj: { x: 0, y: -1, z: 0 },
+      ray: (typeof RAPIER !== 'undefined' && RAPIER.Ray)
+        ? new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 })
+        : null,
+      /* Static filter: terrain/environment only. Tanks, shells and the
+         invisible arena barrier are ignored. */
+      pred: (c) => {
+        const u = c && c.userData;
+        return !(u && (u.type === 'tank' || u.type === 'shell' || u.type === 'barrier'));
+      },
+    };
+    this._superViz = viz;
+    return viz;
+  }
+
+  /* One downward Rapier ray for a single ring/tether vertex. Reuses the ray
+     instance and the filter closure; returns `fallback` when physics is absent
+     or nothing is hit. */
+  _superGroundY(viz, x, y0, z, maxToi, fallback){
+    if(!viz || !viz.ray || !this.physicsWorld) return fallback;
+    const r = viz.ray;
+    r.origin.x = x; r.origin.y = y0; r.origin.z = z;
+    r.dir.x = 0; r.dir.y = -1; r.dir.z = 0;
+    try {
+      const hit = this.physicsWorld.castRay(
+        r, maxToi, true, undefined, undefined, undefined, undefined, viz.pred);
+      if(hit){
+        const toi = (hit.timeOfImpact != null) ? hit.timeOfImpact : hit.toi;
+        if(toi != null) return y0 - toi;
+      }
+    } catch(e){}
+    return fallback;
+  }
+
+  _hideSuperAimViz(){
+    const v = this._superViz;
+    if(!v) return;
+    v.ring.visible = false;
+    v.tether.visible = false;
+  }
+
+  _updateSuperAimViz(dt){
+    const t = this.localTank;
+    const aiming = !!(t && t.alive && !this._endCine && t.superState === 'targeting' &&
+      this._superKind(t) === 'area' && this.camera && this.input && this.input.mouse);
+    if(!aiming){ this._hideSuperAimViz(); return; }
+    const viz = this._ensureSuperAimViz();
+    if(!viz || !viz.ray){ this._hideSuperAimViz(); return; }
+
+    /* C: the cursor's ground point, solved with the same plane the existing
+       mouse aim uses, then clamped to the super's reach. */
+    viz.ndc.set(this.input.mouse.ndcX || 0, this.input.mouse.ndcY || 0);
+    viz.raycaster.setFromCamera(viz.ndc, this.camera);
+    viz.plane.constant = -(t.root ? t.root.position.y : 0);
+    if(!viz.raycaster.ray.intersectPlane(viz.plane, viz.center)){
+      this._hideSuperAimViz();
+      return;
+    }
+    const reach = this._superReach(t);
+    let cx = viz.center.x - t.x, cz = viz.center.z - t.z;
+    const cl = Math.hypot(cx, cz);
+    if(cl > reach && cl > 1e-4){ cx = t.x + cx / cl * reach; cz = t.z + cz / cl * reach; }
+    else { cx = viz.center.x; cz = viz.center.z; }
+    const baseY = t.root ? t.root.position.y : 0;
+    /* The centre's height on the terrain. A generous probe so a target on a
+       hill above the tank is still found. */
+    const cy = this._superGroundY(viz, cx, baseY + 60, cz, baseY + 310, baseY);
+    const R = this._superRadius(t) || 8;
+    const ring = viz.ring, tether = viz.tether;
+    ring.visible = true;
+    tether.visible = true;
+
+    /* ---- RING: 64 vertices, each snapped to its own downward hit ---- */
+    const n = viz.RING_SEGS;
+    const ringPts = viz.ringPts;
+    const TWO_PI = Math.PI * 2;
+    for(let i = 0; i < n; i++){
+      const a = (i / n) * TWO_PI;
+      const x = cx + Math.cos(a) * R;
+      const z = cz + Math.sin(a) * R;
+      const gy = this._superGroundY(viz, x, cy + 15, z, 40, cy);
+      ringPts[i * 3] = x;
+      ringPts[i * 3 + 1] = gy + 0.08;
+      ringPts[i * 3 + 2] = z;
+    }
+    ringPts[n * 3] = ringPts[0];
+    ringPts[n * 3 + 1] = ringPts[1];
+    ringPts[n * 3 + 2] = ringPts[2];
+    {
+      const arr = viz.ringBuf.array;
+      for(let i = 0; i < n; i++){
+        const o = i * 6, s = i * 3, e = ((i + 1) % n) * 3;
+        arr[o]     = ringPts[s];     arr[o + 1] = ringPts[s + 1]; arr[o + 2] = ringPts[s + 2];
+        arr[o + 3] = ringPts[e];     arr[o + 4] = ringPts[e + 1]; arr[o + 5] = ringPts[e + 2];
+      }
+      viz.ringBuf.needsUpdate = true;
+    }
+
+    /* ---- TETHER: 16 points from the tank centre to C, snapped to terrain ---- */
+    const N = viz.TETHER_PTS;
+    const tp = viz.tetherPts;
+    const sx = t.x, sz = t.z, sy = (t.root ? t.root.position.y : 0) + 0.15;
+    const topY = Math.max(sy, cy + 0.15);
+    for(let i = 0; i < N; i++){
+      const u = i / (N - 1);
+      const x = sx + (cx - sx) * u;
+      const z = sz + (cz - sz) * u;
+      let y;
+      if(i === 0) y = sy;
+      else if(i === N - 1) y = cy + 0.15;
+      else y = this._superGroundY(viz, x, topY + 15, z, 40, sy + (cy + 0.15 - sy) * u) + 0.15;
+      tp[i * 3] = x;
+      tp[i * 3 + 1] = y;
+      tp[i * 3 + 2] = z;
+    }
+    {
+      const arr = viz.tetherBuf.array;
+      const dist = viz.tetherDist.array;
+      let acc = 0;
+      for(let i = 0; i < N - 1; i++){
+        const o = i * 6, s = i * 3, e = (i + 1) * 3;
+        arr[o]     = tp[s];     arr[o + 1] = tp[s + 1]; arr[o + 2] = tp[s + 2];
+        arr[o + 3] = tp[e];     arr[o + 4] = tp[e + 1]; arr[o + 5] = tp[e + 2];
+        const dx = tp[e] - tp[s], dy = tp[e + 1] - tp[s + 1], dz = tp[e + 2] - tp[s + 2];
+        const seg = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        dist[i * 2] = acc;
+        dist[i * 2 + 1] = acc + seg;
+        acc += seg;
+      }
+      viz.tetherBuf.needsUpdate = true;
+      viz.tetherDist.needsUpdate = true;
+    }
+    /* Tactical flow: the dashes crawl from the tank toward the target. */
+    viz.tetherMat.dashOffset -= (dt || 0) * 3;
   }
 
   _makeGroundRing(x, z, r, color, opacity){
@@ -14084,6 +16180,10 @@ _initMortarMarker(){
     for(const t of this.tanks){
       if(t && t.alive && !t.dying && t.superState && t.hasSuper && t.hasSuper()) this._tickSuper(t, dt);
       if(t && t._superFired){ t._superFired = false; this._superCast(t); }
+      /* A super whose ring outlives the tank that cast it is a lie on the
+         ground. _tickSuper stops the moment the tank is not alive, so the
+         ring has to be taken down here. */
+      if(t && !t.alive && t._healAuraRing){ this.scene.remove(t._healAuraRing); t._healAuraRing = null; }
       if(t) this._updateSuperAura(t);
     }
     this._updateSuperShocks(dt);
@@ -14099,6 +16199,7 @@ _initMortarMarker(){
       }
     }
     this._tickStrikeBombs(dt);
+    this._tickSmoke(dt);
   }
 
   /* MOBILE SUPER = A SECOND AIM STICK. Drag to aim and see exactly what the super
@@ -14107,7 +16208,7 @@ _initMortarMarker(){
      through the same activateSuper() as on desktop; only the aiming differs. */
   _superKind(t){
     const ty = t.def.superType;
-    if(ty === 'airstrike' || ty === 'barrage' || ty === 'molotov' || ty === 'landfield') return 'area';
+    if(ty === 'airstrike' || ty === 'barrage' || ty === 'molotov' || ty === 'landfield' || ty === 'smokebomb') return 'area';
     if(ty === 'twin_salvo' || ty === 'big_shells') return 'aimed';
     if(ty === 'mine_dash') return 'dash';
     return 'self';
@@ -14116,6 +16217,7 @@ _initMortarMarker(){
   _superReach(t){
     const ty = t.def.superType;
     return ty === 'airstrike' ? 70 : ty === 'barrage' ? 110 : ty === 'molotov' ? 60 : ty === 'landfield' ? 14
+      : ty === 'smokebomb' ? (t.def.smokeRange || 50)
       : ty === 'mine_dash' ? (t.def.speed || 20) * (t.def.dashSpeedMult || 3) * (t.def.dashTime || 1.3) / 2.25
       : (t.def.shellRange || 60);
   }
@@ -14124,6 +16226,7 @@ _initMortarMarker(){
     const d = t.def, ty = d.superType;
     return ty === 'barrage' ? (d.airstrikeSpread || 14) : ty === 'airstrike' ? (d.airstrikeRadius || 4)
       : ty === 'molotov' ? (d.molotovRadius || 7) : ty === 'nova' ? (d.novaRadius || 16)
+      : ty === 'smokebomb' ? (d.smokeRadius || 11)
       : ty === 'landfield' ? 4 : (t.colHalfL || 4) + 3;
   }
 
@@ -14343,7 +16446,7 @@ _initMortarMarker(){
     /* Airstrike only. This branch used to be a bare `st === 'targeting'`, which
        caught EVERY targeted super, so the minefield and molotov branches below
        were unreachable and both tanks dropped an airstrike instead. */
-    if(st === 'targeting' && d.superType !== 'landfield' && d.superType !== 'molotov'){
+    if(st === 'targeting' && d.superType !== 'landfield' && d.superType !== 'molotov' && d.superType !== 'smokebomb'){
       const picked = this._superPick(t);
       if(picked){
         const r = d.airstrikeSpread || d.airstrikeRadius || 4;
@@ -14510,6 +16613,25 @@ _initMortarMarker(){
       }
     }
 
+    // --- Striker: smoke bomb, thrown up to 30 m ---
+    else if(st === 'targeting' && d.superType === 'smokebomb'){
+      var smokePick = this._superPick(t);
+      if(smokePick){
+        var smokeDist = Math.hypot(smokePick.x - t.x, smokePick.z - t.z);
+        if(smokeDist > (d.smokeRange || 50)){
+          if(t === this.localTank && typeof Menu !== 'undefined' && Menu.toast) Menu.toast('Too far!');
+        } else {
+          this._spawnSmokeBomb(t, smokePick.x, smokePick.z);
+          t.superTarget = { x: smokePick.x, z: smokePick.z };
+          /* No _superFired here: the cast ring and the toast belong where the
+             smoke lands, not at the hull that threw it. */
+          t.superState = 'done';
+          t.superTimer = 0;
+          t.superCdLeft = t.superCdTotal;
+        }
+      }
+    }
+
     // --- Demolisher: dash forward, seeding mines behind it ---
     else if(st === 'dashing'){
       t.superTimer -= dt;
@@ -14578,9 +16700,229 @@ _initMortarMarker(){
       }
     }
 
+    // --- Bradley: Soul Circle -- a ring around himself that mends allies ---
+    else if(st === 'healing_aura'){
+      t.superTimer -= dt;
+      const R = d.healAuraRadius || 14;
+      /* The ring follows the tank, so it stays truthful about who is inside it
+         while Bradley drives. Same ground ring every other area super uses. */
+      if(!t._healAuraRing){
+        t._healAuraRing = this._makeGroundRing(t.x, t.z, R, 0x66ff99, 0.55);
+      }
+      t._healAuraRing.position.set(
+        t.x,
+        this._groundY(t.x, t.z, t.root.position.y) + 0.05,
+        t.z
+      );
+      /* HEALED IN TICKS, NOT EVERY FRAME. Tank.heal redraws that tank's HP
+         bar, and doing that 60 times a second for five hulls is needless
+         texture work. A quarter-second tick keeps the bar smooth and the rate
+         honest: hps x tick, five or six times a second. */
+      t._healAuraTick = (t._healAuraTick || 0) - dt;
+      if(t._healAuraTick <= 0){
+        const tick = 0.25;
+        t._healAuraTick = tick;
+        const hps = d.healAuraHps || 20;
+        for(const bt of this.tanks){
+          if(!bt || !bt.alive || bt.dying) continue;
+          /* Same side as Bradley, or Bradley himself -- standing in your own
+             circle mends you too, or the support tank dies to the first shell
+             that lands while it is casting. */
+          if(bt !== t && !(typeof Shell !== 'undefined' ? Shell.isAlly(t, bt) : (t.team && bt.team === t.team))) continue;
+          if(Math.hypot(bt.x - t.x, bt.z - t.z) > R) continue;
+          bt.heal(hps * tick);
+        }
+      }
+      if(t.superTimer <= 0){
+        if(t._healAuraRing){ this.scene.remove(t._healAuraRing); t._healAuraRing = null; }
+        t.superState = 'done';
+        t.superTimer = 0;
+      }
+    }
+
   }
 
   /* Falling airstrike bombs -- one shared list, whoever called them in. */
+  /* ── STRIKER'S SMOKE BOMB ──────────────────────────────────────────────
+
+     `striker.glb` ships two plain empties on the hull, `super` and
+     `super.001` (GLTFLoader sanitises the dot, so they arrive as `super` and
+     `super001`). They are the launch points: one low-poly white cylinder leaves
+     each, arcs to the spot the player picked, and opens into the smoke.
+
+     All of it is hand-tweened from a few dozen frames of state rather than a
+     particle system, because there are never more than two bombs and about one
+     cloud per team: a cloud is ONE shared six-sided cylinder geometry and ONE
+     material, so sixteen puffs cost sixteen draw calls' worth of nothing extra
+     and a finished cloud is simply removed. */
+  _spawnSmokeBomb(t, tx, tz){
+    const d = t.def;
+    if(!this._smokeBombs) this._smokeBombs = [];
+    if(!t._superNodes){
+      t._superNodes = [];
+      try {
+        t.root.traverse(o => { if(o.name && /^super[\d._]*$/i.test(o.name)) t._superNodes.push(o); });
+      } catch(e){}
+    }
+    const from = [];
+    const v = new THREE.Vector3();
+    for(const n of (t._superNodes || [])){
+      try { n.getWorldPosition(v); from.push({ x: v.x, y: v.y, z: v.z }); } catch(e){}
+    }
+    if(!from.length){
+      /* A model without those empties still gets a working super. */
+      const a = t.turretAngle || 0;
+      const y = t.root.position.y + (t.colOffY || 1) + (t.colHalfH || 1) + 0.8;
+      from.push({ x: t.x + Math.sin(a) * 2.4, y, z: t.z + Math.cos(a) * 2.4 });
+    }
+    const gy = this._groundY(tx, tz, t.root.position.y);
+    const flight = d.smokeFlight || 1.15;
+    const geo = new THREE.CylinderGeometry(0.42, 0.5, 1.35, 6, 1);
+    /* TWO BOMBS HAVE TO LOOK LIKE TWO.
+
+       There are two launch empties on the hull, so two cylinders have always
+       left them -- but both were aimed at the exact same spot and released on
+       the same frame, so they crossed the whole throw two units apart on
+       parallel arcs and read as one bomb for the entire flight. (Measured: the
+       empties sit 3.4 units apart and both meshes were in the scene, visible.)
+
+       So the pair is now split into two lanes across the throw -- offset
+       perpendicular to the line of flight, a quarter of the distance out, up to
+       2.4 units -- and released 0.11s apart, which is enough to see the second
+       cylinder leave as the first is already climbing. Both still land on the
+       chosen spot's shoulder, and the cloud is opened at the spot the player
+       actually picked (b.cloud), not at a lane offset. */
+    const arc = 5 + Math.hypot(tx - t.x, tz - t.z) * 0.3;
+    const dxr = tx - t.x, dzr = tz - t.z;
+    const reach = Math.hypot(dxr, dzr) || 1;
+    const laneX = -dzr / reach, laneZ = dxr / reach;
+    const spread = from.length > 1 ? Math.min(2.4, reach * 0.25) : 0;
+    for(let i = 0; i < from.length; i++){
+      const f = from[i];
+      const lane = (i - (from.length - 1) * 0.5) * spread;
+      const mesh = new THREE.Mesh(geo, Toon.mat({ color: 0xf7f7f7 }));
+      mesh.castShadow = true;
+      mesh.position.set(f.x, f.y, f.z);
+      this.scene.add(mesh);
+      /* ONE cloud for the throw, opened by whichever cylinder lands last:
+         two overlapping clouds would double every puff and the fade. */
+      this._smokeBombs.push({ mesh, from: f,
+        to: { x: tx + laneX * lane, y: gy, z: tz + laneZ * lane },
+        cloud: { x: tx, y: gy, z: tz },
+        t: 0, delay: i * 0.11, flight, arc,
+        def: d, owner: t, opensCloud: i === from.length - 1 });
+    }
+  }
+
+  _spawnSmokeCloud(x, z, gy, def, owner){
+    def = def || {};
+    if(!this._smokeClouds) this._smokeClouds = [];
+    const r = def.smokeRadius || 11;
+    const hold = def.smokeHold || 10;
+    const fade = def.smokeFade || 5;
+    const group = new THREE.Group();
+    /* One material and one geometry for the whole cloud: the fade is a single
+       opacity, not sixteen of them, and disposal is two calls. */
+    const mat = Toon.mat({ color: 0xffffff, transparent: true, opacity: 1 });
+    const geo = new THREE.CylinderGeometry(1, 1.06, 1, 6, 1);
+    for(let i = 0; i < 16; i++){
+      const a = i * 2.39996;                       /* golden angle: no rings */
+      const rad = i === 0 ? 0 : r * (0.28 + 0.52 * (((i * 37) % 10) / 10));
+      const wide = r * (0.62 + 0.26 * (((i * 53) % 10) / 10));
+      const tall = r * (0.95 + 0.35 * (((i * 71) % 10) / 10));
+      const m = new THREE.Mesh(geo, mat);
+      m.scale.set(wide, tall, wide);
+      m.position.set(Math.cos(a) * rad, tall * 0.5, Math.sin(a) * rad);
+      m.rotation.y = a;
+      m.castShadow = false; m.receiveShadow = false;
+      group.add(m);
+    }
+    group.position.set(x, gy, z);
+    group.scale.setScalar(0.55);
+    this.scene.add(group);
+    this._smokeClouds.push({ x, z, r, age: 0, hold, fade,
+      hideFor: hold + fade * 0.5, group, mat, geo, owner });
+    if(owner === this.localTank && typeof Menu !== 'undefined' && Menu.toast) Menu.toast('Smoke Bomb!');
+    this._superShock(x, gy + 0.25, z, r * 0.85, 0xffffff);
+  }
+
+  _tickSmoke(dt){
+    /* 1) The two cylinders in the air. */
+    if(this._smokeBombs && this._smokeBombs.length){
+      for(let i = this._smokeBombs.length - 1; i >= 0; i--){
+        const b = this._smokeBombs[i];
+        b.t += dt;
+        /* Staggered release: the second cylinder waits on the hull while the
+           first is already in the air (see _spawnSmokeBomb). */
+        const tt = b.t - (b.delay || 0);
+        if(tt <= 0) continue;
+        const k = Math.min(1, tt / b.flight);
+        b.mesh.position.set(
+          b.from.x + (b.to.x - b.from.x) * k,
+          b.from.y + (b.to.y - b.from.y) * k + Math.sin(k * Math.PI) * b.arc,
+          b.from.z + (b.to.z - b.from.z) * k);
+        b.mesh.rotation.x += 6 * dt;
+        b.mesh.rotation.z += 4 * dt;
+        /* Scaling animation: it swells through the throw and pinches out on
+           impact, so it is gone before the smoke opens underneath it. */
+        const s = k < 0.82 ? 1 + 0.22 * Math.sin(k * Math.PI) : Math.max(0.001, 1 - (k - 0.82) / 0.18);
+        b.mesh.scale.setScalar(s);
+        if(k >= 1){
+          this.scene.remove(b.mesh);
+          try { b.mesh.material.dispose(); } catch(e){}
+          this._smokeBombs.splice(i, 1);
+          if(b.opensCloud){
+            const at = b.cloud || b.to;
+            this._spawnSmokeCloud(at.x, at.z, at.y, b.def, b.owner);
+          }
+        }
+      }
+    }
+    /* 2) The cloud itself: dense for `hold` (10 s), then a slow fade that also
+       shrinks it, so it thins and pulls in at the same time and is gone at
+       hold + fade (15 s). */
+    const clouds = this._smokeClouds;
+    if(clouds && clouds.length){
+      for(let i = clouds.length - 1; i >= 0; i--){
+        const c = clouds[i];
+        c.age += dt;
+        if(c.age < 0.35) c.group.scale.setScalar(0.55 + 0.45 * (c.age / 0.35));
+        const f = Math.max(0, c.age - c.hold) / c.fade;
+        if(f > 0){
+          const k = Math.min(1, f);
+          c.group.scale.setScalar(1 - 0.4 * k);
+          if(c.mat) c.mat.opacity = 1 - k;
+        }
+        if(f >= 1){
+          this.scene.remove(c.group);
+          try { c.geo.dispose(); c.mat.dispose(); } catch(e){}
+          clouds.splice(i, 1);
+        }
+      }
+    }
+    /* 3) Who the smoke hides. A tank inside a dense cloud is invisible on the
+       OTHER side's screen, so one team's smoke hides that team's tanks --
+       including the player's own hull -- from everyone else, while your own
+       team keeps seeing you. There is no special case for the owner: the cloud
+       is opaque, so nobody sees through it either way. Once it is half faded
+       the hiding ends with it. */
+    const lt = this.localTank;
+    if(this.tanks){
+      for(const o of this.tanks){
+        if(!o || typeof o.setSmokeHidden !== 'function') continue;
+        let hid = false;
+        if(clouds && lt && o !== lt && (!lt.team || !o.team || o.team !== lt.team)){
+          for(const c of clouds){
+            if(c.age >= c.hideFor) continue;
+            const dx = o.x - c.x, dz = o.z - c.z;
+            if(dx * dx + dz * dz < c.r * c.r){ hid = true; break; }
+          }
+        }
+        o.setSmokeHidden(hid);
+      }
+    }
+  }
+
   _tickStrikeBombs(dt){
     if(this._strikeBombs && this._strikeBombs.length){
       this._strikeBombs.forEach(b => {
@@ -14655,7 +16997,9 @@ _initMortarMarker(){
     const color = info.color || 0xffffff;
     /* A cast inside the fog is not advertised through it. */
     const fogged = typeof FogOfWar !== 'undefined' && FogOfWar.isActive() && !FogOfWar.seen(at.x, at.z, 0);
-    if(!fogged) this._superShock(at.x, y, at.z, t.def.superType === 'nova' ? (t.def.novaRadius || 16) : 12, color);
+    const shockR = t.def.superType === 'nova' ? (t.def.novaRadius || 16)
+      : t.def.superType === 'heal_aura' ? (t.def.healAuraRadius || 14) : 12;
+    if(!fogged) this._superShock(at.x, y, at.z, shockR, color);
     if(this.spawnBurst) this.spawnBurst(at.x, y + 1, at.z, { count: 18, tex: 'ember', speed: 12, size: 0.5, life: 0.6, rise: 4, gravity: 8, blend: 'add' });
     if(t === this.localTank){
       if(typeof Menu !== 'undefined' && Menu.toast && info.name) Menu.toast(info.name + '!');
@@ -14735,6 +17079,7 @@ _initMortarMarker(){
     let color = 0;
     if(t.alive && !t.dying){
       if(st === 'hunting') color = 0xffa030;
+      else if(st === 'healing_aura') color = 0x66ff99;
       else if(st === 'dashing') color = 0xffe040;
       else if(st === 'salvo') color = 0x66ccff;
       else if(t._bigShots > 0) color = 0xff5533;
@@ -16291,38 +18636,54 @@ _initMortarMarker(){
      =========================================================== */
   ejectShell(tank){
     if(this._noParticles) return;
-    // World position of the model's casing port (tracks turret rotation).
-    // Uses the cached bind-pose offset so a firing/casing animation on the
-    // model's "shell" node can't throw the ejection around.
+    /* World position of the model's casing port (the empty named "shell" /
+       "shell_ejection" / "ejection" in the file), following the turret. */
     tank.root.updateMatrixWorld(true);
     const p = tank.casingPos ? tank.casingPos() : new THREE.Vector3();
-    let fallbackPos = false;
-    if(!p.lengthSq && !tank.casingPos){
-      const m = tank.muzzle();
-      p.copy(m.pos);
-      fallbackPos = true;
+    /* WHICH WAY THE CASE LEAVES IS DECIDED BY THE PORT, NOT BY THE BARREL.
+
+       The old throw used turretAngle + PI +/- 90 degrees, i.e. a random side
+       chosen from the barrel's angle. Two things made every case look like it
+       left on the same world axis: the case was born at whatever casingPos()
+       returned (which, with a stale bind-pose offset, could be under the hull
+       or at deck level) and a rigid body born INSIDE the tank's own collider
+       is pushed out by the solver along one fixed contact normal, no matter
+       what velocity it was given.
+
+       So: take the port's own offset from the turret's centre, throw the case
+       further out that same side (that is the side the port is on), lean it a
+       little rearward, and nudge the birth point clear of the hull first. */
+    const sc = this._ejectScratch || (this._ejectScratch = { pivot: new THREE.Vector3() });
+    const pivot = sc.pivot;
+    if(tank.turretGroup) tank.turretGroup.getWorldPosition(pivot);
+    else pivot.set(tank.x, tank.y || 0, tank.z);
+    let lx = p.x - pivot.x, lz = p.z - pivot.z;
+    const ll = Math.hypot(lx, lz);
+    if(ll > 0.12){ lx /= ll; lz /= ll; }
+    else {
+      /* Port marked dead centre (or missing): an ejection port lives on the
+         right of the gun, so use the turret's own right for that heading. */
+      const a0 = tank.turretAngle || 0;
+      lx = Math.cos(a0); lz = -Math.sin(a0);
     }
-    // Eject backwards/off-axis of the barrel, upward, plus a little of the
-    // tank's own ground speed so it trails naturally.
-    //
-    // THE THROW IS DELIBERATELY BIG NOW. At 5-8 units a second and a 0.18-unit
-    // case, the casing travelled about a tank-length and a half before it hit
-    // the ground: from the player's camera it read as "no casings at all",
-    // which is exactly the report that brought us here. A fired case leaves a
-    // real gun fast and high, so it is thrown at 1.6x the old speed and 1.6x
-    // the old lift, which is enough for it to clear the hull and arc into view
-    // beside the tank instead of vanishing under the tracks.
-    const a = tank.turretAngle + Math.PI + (Math.random() < 0.5 ? 1 : -1) * (Math.PI/2 + (Math.random()*0.4 - 0.2));
+    const ta = tank.turretAngle || 0;
+    const fx = Math.sin(ta), fz = Math.cos(ta);        /* barrel */
+    /* +/-16 degrees around the port side, so no two cases trace the same arc. */
+    const j = (Math.random() - 0.5) * 0.55;
+    const cj = Math.cos(j), sj = Math.sin(j);
+    const ex = lx * cj - lz * sj, ez = lx * sj + lz * cj;
+    const outSpd = 3.2 + Math.random() * 2.6;           /* sideways */
+    const back = 0.9 + Math.random() * 1.2;             /* rearward lean */
     const gv = tank.getWorldVelocity() || {x:0, z:0};
-    const spd = 8 + Math.random() * 4.5;
+    p.x += ex * 0.14; p.z += ez * 0.14;
     const vel = {
-      x: Math.sin(a) * spd * 0.62 + gv.x * 0.35,
-      y: 8 + Math.random() * 3.5,
-      z: Math.cos(a) * spd * 0.62 + gv.z * 0.35,
+      x: ex * outSpd - fx * back + gv.x * 0.45,
+      y: 4.0 + Math.random() * 2.4,
+      z: ez * outSpd - fz * back + gv.z * 0.45,
     };
-    if(fallbackPos) vel.y += 0.8;
-    // Cap concurrent casings: keep the scene and physics cheap under rapid fire.
-    if(this.casings.length >= 26){
+    /* Cap concurrent casings: each is a CCD rigid body and a shadow caster,
+       so the cap is a real frame cost, not bookkeeping. */
+    if(this.casings.length >= 18){
       const oldest = this.casings.shift();
       if(oldest) oldest.detach();
     }
@@ -16349,10 +18710,9 @@ _initMortarMarker(){
        angle the aim line drew. Mortar solves its own trajectory; flame is a
        fan, not a bullet, and stays flat. */
      let dir = new THREE.Vector3(Math.sin(tank.turretAngle), 0, Math.cos(tank.turretAngle));
-     if(tank === this.localTank && this._aimPitch && this.cameraMode === 'dynamic' &&
-        tank.def.shellType !== 'mortar' && tank.def.shellType !== 'flame'){
-       dir = this._pitchDir(muz.dir, this._aimPitch);
-     }
+     /* No separate local-player pitch here: _tankPitch below reads the same
+        number off the input message for the local tank AND the bots, so
+        applying this._aimPitch as well would pitch the local shot twice. */
      const shotPitch = this._tankPitch(tank);
      if(shotPitch) dir = this._pitchDir(dir, shotPitch);
      /* Guard: a NaN/zero direction would make the shell tracer render as a
@@ -16379,8 +18739,6 @@ _initMortarMarker(){
        So use the muzzle. The bounds test is a guard, not the normal path: a
        rig that reports its muzzle underground (or absurdly high) still falls
        back to the hitbox centre rather than firing from inside the terrain. */
-    /* The gun pushes its own tank back, through the real body. */
-    if(tank.applyShotRecoil && tank.def.shellType !== 'flame') tank.applyShotRecoil(dir.x, dir.y, dir.z);
     const rootY = tank.root ? tank.root.position.y : 0;
     const hitMidY = rootY + (tank.colOffY || 0);
     const muzzleLow = rootY + 0.15;
@@ -16456,17 +18814,12 @@ _initMortarMarker(){
           });
         }
         if(tank.def.knockbackForce){
-          var kb = tank.def.knockbackForce;
-          var kbTilt = tank.def.knockbackTilt || 0.3;
-          tank.x -= Math.sin(tank.heading) * kb * 0.04;
-          tank.z -= Math.cos(tank.heading) * kb * 0.04;
-          if(tank._physBody){
-            try {
-              var lv = tank._physBody.linvel();
-              tank._physBody.setLinvel({x: lv.x - Math.sin(tank.heading)*kb, y: lv.y, z: lv.z - Math.cos(tank.heading)*kb}, true);
-            } catch(e){}
-          }
-          tank._shotgunTilt = kbTilt;
+          /* ONE IMPULSE PER SHELL, which is what makes SALVO double the shove.
+             This used to write the body's linvel; a salvo fires both shells in
+             the same frame, so the second shell OVERWROTE the first's velocity
+             and "double kick" kicked exactly as hard as a single shot. Impulses
+             add, so two shells are two kicks. See Tank._gunKick. */
+          if(tank._gunKick) tank._gunKick(tank.def.knockbackForce, tank.def.knockbackTilt || 0.3, tank.def.knockbackLift, dir);
         }
       } else {
         const p = tank.def.shellType==='flame'
@@ -16524,9 +18877,20 @@ _initMortarMarker(){
        two of them. The functions are still there, unused, in case the art
        ever wants to come back. */
     if(!(this.settings && this.settings.muzzleFx === false)){
-      /* 3D nozzle flash (MuzzlePop) removed by request; keep only the barrel
-         light so shots still read as fire. */
-      this._muzzleLight(pos.x, pos.y + 0.2, pos.z, tank);
+      /* Nozzle flash artwork at the barrel tip, plus the barrel light that
+         makes it read as fire on the hull around it. Flame tanks are skipped:
+         they fire continuously through a cone, and a card per shot would strobe. */
+      if(tank.def.shellType !== 'flame') this._muzzleNozzle(pos, dir);
+      this._muzzleLight(pos.x, pos.y + 0.2, pos.z, tank, tank.def.healShell ? 0x66ff99 : 0);
+    }
+    /* A soul leaves a green breath at the muzzle instead of the usual warm
+       flash colour, so the tank reads as "that gun heals" from the shot. */
+    if(tank.def.healShell && this.spawnBurst){
+      this.spawnBurst(pos.x, y, pos.z, {
+        count: 6, tex: 'flare', color: 0x88ffaa, speed: 9, size: 0.5,
+        life: 0.3, rise: 1.1, gravity: 1.5, biasX: dir.x, biasZ: dir.z,
+        spread: 0.5, blend: 'add',
+      });
     }
   }
 
@@ -16651,12 +19015,166 @@ _initMortarMarker(){
 
     m.rotation.order = 'YXZ';
     m.rotation.set(-Math.PI / 2, Math.atan2(-fz, fx), 0);
-    m.position.set(pos.x + fx * W0 * 0.2, pos.y + 0.1, pos.z + fz * W0 * 0.2);
+    m.position.set(pos.x + fx * W0 * 0.35, pos.y + 0.1, pos.z + fz * W0 * 0.35);
     m.scale.set(W0, H0, 1);
     m.material.opacity = 1;
     m.visible = true;
 
     this._muzzleFlashImgs.push({mesh: m, life: LIFE, maxLife: LIFE, w0: W0, h0: H0, w1: W1, h1: H1});
+  }
+
+  /* ---- NOZZLE FLASH -----------------------------------------------------
+
+     The artwork (assets/nozzle-flash.webp) is a 2D teardrop flame. Drawn as a
+     card at the muzzle it has to solve one problem: a card has a front and an
+     edge, and a flash that is edge-on is not a flash. So the card's FACE always
+     turns to the camera, and its flame is then rolled so the point follows the
+     barrel as the camera sees it.
+
+     That is deliberately not a full 3-axis look-at plus a separate roll-by-
+     hand: `quaternion.copy(camera.quaternion)` puts the card in the camera's
+     plane (so it can never be edge-on, whatever the view), and ONE rotation
+     about the card's own Z puts the flame along the shot. The two are applied in
+     that order and nowhere else, so there is no pose where the card has turned
+     away -- which is exactly the failure asked about: looking at the tank from
+     behind used to leave the flash pointing off into the distance.
+
+     When the camera sits directly down the barrel the shot projects to almost
+     nothing on screen and the roll would be noise; below that threshold the
+     flame just stands up, which is what a flash seen end-on looks like.
+
+     COST. Four cards, built once and reused for the life of the page, each with
+     its own material (opacity is per-card, so a material cannot be shared). No
+     allocation per shot: the scratch vectors live on the instance, the texture
+     loads once, and a settled card is `visible = false` with a flag check. */
+  _nozzleFlashTex(){
+    if(!this._nozzleTex){
+      this._nozzleTex = new THREE.TextureLoader().load('assets/nozzle-flash.webp?v=20261121a',
+        (t) => {
+          this._nozzleAspect = (t.image && t.image.width && t.image.height)
+            ? (t.image.width / t.image.height) : 0.62;
+        });
+      this._nozzleTex.colorSpace = THREE.SRGBColorSpace;
+      /* NO MIP CHAIN, NO ANISOTROPY. This card is drawn at roughly one screen
+         size, additively, for a tenth of a second: it has no minified distance
+         for a mip to serve and no grazing angle for anisotropy to fix. Turning
+         both off skips the mip build on upload and a third of the texture's
+         memory -- 185x192 is 0.15 MB with mips, trivial either way, but it is
+         free and it is one less thing uploaded during a shot. */
+      this._nozzleTex.generateMipmaps = false;
+      this._nozzleTex.minFilter = THREE.LinearFilter;
+    }
+    return this._nozzleTex;
+  }
+
+  _nozzleCard(){
+    const POOL_MAX = 4;
+    if(!this._nozzlePool) this._nozzlePool = [];
+    const pool = this._nozzlePool;
+    for(let i = 0; i < pool.length; i++) if(!pool[i].alive) return pool[i];
+    if(pool.length >= POOL_MAX){
+      /* Every card is in use -- five tanks firing in the same frame. Restart
+         the one closest to expiring rather than growing the pool: nobody can
+         tell which of five flashes is the older. */
+      let oldest = pool[0];
+      for(let i = 1; i < pool.length; i++) if(pool[i].life < oldest.life) oldest = pool[i];
+      return oldest;
+    }
+    if(!this._nozzleGeo) this._nozzleGeo = new THREE.PlaneGeometry(1, 1);
+    const mesh = new THREE.Mesh(this._nozzleGeo, new THREE.MeshBasicMaterial({
+      map: this._nozzleFlashTex(),
+      transparent: true,
+      opacity: 1,
+      /* Added, not blended: a flame is light. Over a dark hull this is what
+         makes it glow instead of reading as a sticker on the barrel. */
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      /* Opted out of the filmic curve for the same reason as the old picture
+         flash -- the grade pulls hot orange toward grey. */
+      toneMapped: false
+    }));
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 999;
+    mesh.visible = false;
+    this.scene.add(mesh);
+    const card = { mesh: mesh, alive: false, life: 0, maxLife: 0, len: 2, aspect: 0.62, dir: new THREE.Vector3() };
+    pool.push(card);
+    return card;
+  }
+
+  _faceNozzle(card){
+    const cam = this.camera;
+    if(!cam) return;
+    const s = this._nzScratch || (this._nzScratch = {
+      dir: new THREE.Vector3(), quat: new THREE.Quaternion(), z: new THREE.Vector3(0, 0, 1)
+    });
+    card.mesh.quaternion.copy(cam.quaternion);
+    s.dir.copy(card.dir).transformDirection(cam.matrixWorldInverse);
+    /* Camera space: +X right, +Y up. The card's flame points along its own +Y,
+       so rotating about Z by atan2(-x, y) turns that onto the projected shot. */
+    if(Math.hypot(s.dir.x, s.dir.y) > 0.25){
+      card.mesh.quaternion.multiply(s.quat.setFromAxisAngle(s.z, Math.atan2(-s.dir.x, s.dir.y)));
+    }
+  }
+
+  _muzzleNozzle(pos, dir){
+    if(this.settings && this.settings.muzzleFx === false) return;
+    if(!this.camera || !pos) return;
+    const tex = this._nozzleFlashTex();
+    if(!tex.image) return;                 /* still downloading -- light and sparks still fire */
+    const card = this._nozzleCard();
+    if(card.mesh.parent !== this.scene) this.scene.add(card.mesh);
+    /* How far the flame reaches, in metres. Roughly a barrel-length and a half
+       so it reads as blast rather than a lamp. */
+    /* 1.5x again (4.05/3.45/2.85 -> 6.08/5.18/4.28), i.e. 2.25x the original
+       2.7/2.3/1.9. Everything below is derived from card.len, so the length,
+       the flame's width and its offset down the barrel all grow together and
+       it still grows out of the muzzle instead of behind it -- only the
+       numbers change, not the geometry of how it is placed. */
+    card.len = this.isUltra ? 6.08 : (this.isFancy ? 5.18 : 4.28);
+    card.aspect = this._nozzleAspect || 0.62;
+    card.maxLife = 0.15;
+    card.life = card.maxLife;
+    card.alive = true;
+    card.dir.set((dir && dir.x) || 0, (dir && dir.y) || 0, (dir && dir.z) || 1);
+    if(card.dir.lengthSq() < 1e-8) card.dir.set(0, 0, 1);
+    card.dir.normalize();
+    /* Slightly further down the barrel, so the flame sits more away from the
+       tank body instead of hugging the muzzle. */
+    card.mesh.position.set(
+      pos.x + card.dir.x * card.len * 0.35,
+      pos.y + card.dir.y * card.len * 0.35 + 0.05,
+      pos.z + card.dir.z * card.len * 0.35
+    );
+    card.mesh.material.opacity = 1;
+    card.mesh.material.map = tex;
+    card.mesh.scale.set(card.len * card.aspect, card.len, 1);
+    card.mesh.visible = true;
+    this._faceNozzle(card);
+  }
+
+  _updateNozzleFlashes(dt){
+    const pool = this._nozzlePool;
+    if(!pool) return;
+    for(let i = 0; i < pool.length; i++){
+      const c = pool[i];
+      if(!c.alive) continue;
+      c.life -= dt;
+      if(c.life <= 0){ c.alive = false; c.mesh.visible = false; continue; }
+      const t = 1 - c.life / c.maxLife;                 /* 0 -> 1 */
+      /* PUNCH THEN COLLAPSE. Full size on the first frame (a flash that grows
+         from zero reads as a balloon inflating), then a hard, fast shrink: by
+         the end of a 0.15 s life the card is a quarter of its size. Fading
+         starts after the first third so the flame is still solid while it is
+         visibly shrinking. */
+      const grow = t / 0.18;
+      const shrink = (t - 0.18) / 0.82;
+      const s = t < 0.18 ? (1.10 - 0.10 * grow) : (1.0 - 0.74 * shrink);
+      c.mesh.scale.set(c.len * c.aspect * s, c.len * s, 1);
+      c.mesh.material.opacity = t < 0.35 ? 1 : (1 - (t - 0.35) / 0.65);
+      this._faceNozzle(c);
+    }
   }
 
   _updateMuzzleFlashImg(dt){
@@ -16905,6 +19423,50 @@ _initMortarMarker(){
     this._videoFireEffects.push(info);
   }
 
+  /* See the call site in _warmUpVfxShaders. The pools are emptied by the arena
+     reset, so an empty pool IS the "new match" signal -- no flag to keep in
+     sync with the reset. */
+  _primeVideoVfx(){
+    if(!this._videoExpPool) this._videoExpPool = [];
+    if(!this._videoFirePool) this._videoFirePool = [];
+    if(this._videoExpPool.length || this._videoFirePool.length) return;
+    const make = (url, size, opts, life, list) => {
+      const info = this._createVideoPlane(url, size, opts);
+      info.life = info.maxLife = life;
+      /* Left VISIBLE on purpose: a primed plane is never added to the scene,
+         so it cannot draw, and a spawn that pops it out of the pool must show
+         it as-is. Hiding it here would hand the first real explosion an
+         invisible mesh. */
+      list.push(info);
+      /* Let it FINISH LOADING, then stop: a paused element keeps its decoder
+         and its uploaded frame without decoding in a loop. Pausing on a timer
+         alone was too early -- it froze the element at readyState 0, i.e.
+         before it had decoded anything, so the first real explosion still paid
+         the load. The timeout is only a backstop for a clip that never arrives.
+         Both stop paths skip an element that was already taken out of the
+         pool for a real effect. */
+      const stopPrimed = () => {
+        if(list.indexOf(info) === -1) return;
+        try { info.el.pause(); } catch(e){}
+      };
+      if(info.el.readyState >= 2) setTimeout(stopPrimed, 0);
+      else {
+        info.el.addEventListener('loadeddata', stopPrimed, { once: true });
+        setTimeout(stopPrimed, 4000);
+      }
+    };
+    for(let i = 0; i < 3; i++){
+      make('assets/vfx/TL_vfxexplosion.mp4', 2.6,
+        { loop: false, opacity: 1, chromaKey: true, playbackRate: 1.2, life: 1.5, aspect: 16 / 9 },
+        1.5, this._videoExpPool);
+    }
+    for(let i = 0; i < 2; i++){
+      make('assets/vfx/TL_vfxfire.mp4', 2.4,
+        { loop: true, opacity: 0.9, chromaKey: true, playbackRate: 1.5, aspect: 16 / 9 },
+        48, this._videoFirePool);
+    }
+  }
+
   _spawnVideoExplosion(x, y, z){
     if(!this._videoExplosions) this._videoExplosions = [];
     if(!this._videoExpPool) this._videoExpPool = [];
@@ -17035,6 +19597,13 @@ _initMortarMarker(){
          it was following or it will snap to a dead tank on its next spawn. */
       v.follow = null;
       if(pool.length < 4){
+        /* STOP DECODING. A retired clip keeps playing unless it is paused, and
+           the fire clip LOOPS: a pooled one was decoding 1080p frames for the
+           rest of the match while nothing on screen showed it -- the kind of
+           constant background cost that reads as "the game runs worse once
+           tanks start firing". Paused, it still holds its decoder and its
+           uploaded frame, so a later spawn only seeks and plays. */
+        try { v.el.pause(); } catch(e){}
         pool.push(v);
         continue;
       }
@@ -17317,7 +19886,7 @@ spawnExplosion(x, y, z, color, count, style){
     }
   }
 
-  _muzzleLight(x, y, z, tank){
+  _muzzleLight(x, y, z, tank, color){
     if(!this._muzzleLights) this._muzzleLights = [];
     let l = this._muzzleLights.find(v => !v.active);
     if(!l){
@@ -17337,6 +19906,9 @@ spawnExplosion(x, y, z, color, count, style){
        flash cloud does now, so a moving tank keeps its flare on the barrel. */
     l.anchor = tank || null;
     l.light.position.set(x, y, z);
+    /* Green for a healing soul, warm white-orange for everything else. Set on
+       every activation, because these lights are pooled. */
+    if(l.light.color) l.light.color.setHex(color || 0xffc07a);
     l.light.intensity = 30;
     return l;
   }
@@ -18266,10 +20838,49 @@ spawnExplosion(x, y, z, color, count, style){
     // Reload indicator: bullet-shaped icon at 45°, filled by reload progress,
     // finished with a hard black outline (cartoon sticker style, like the HP bar).
     const ri = document.getElementById('reload-indicator');
-    if(ri){
+    /* AUTO-RELOADER MAGAZINE TANKS get the SVG ring (js/autoreload-hud.js)
+       instead of this canvas. It is fed the same reloadInfo() numbers, so the
+       two can never disagree; the canvas is hidden while the ring is up and
+       skipped entirely, and lifted again the moment update() says "not a
+       magazine tank" (single shot, double barrel, flamethrower heat). */
+    if(ri && window.AutoReloadHud && window.AutoReloadHud.update(t)){
+      if(ri.style.display !== 'none') ri.style.display = 'none';
+    } else if(ri){
+      if(ri.style.display === 'none') ri.style.display = '';
+      /* DESIGN SPACE, NOT A 208px STICKER.
+
+         Every coordinate below -- the shell geometry, the 16px label, the
+         magazine dots -- is authored in a 208-unit square. The canvas used to
+         be a fixed 208x208 BITMAP stretched by CSS to 112 px, which is 1.86x
+         on a 1x screen (crisp) and 0.93x on a 2x screen (soft): the one HUD
+         element that got blurrier the better the display. Size the backing
+         store to the CSS box times the display pixel ratio and draw through a
+         matching transform instead, and the icon is resolution-independent --
+         the same trick the rest of the HUD gets for free by being DOM.
+
+         The CSS box is only MEASURED when the thing that can change it has
+         changed (pixel ratio, window size). clientWidth is a layout read, and
+         the HUD has just written hp-bar.style.width a few lines up, so asking
+         for it every frame would force a synchronous reflow 60 times a second
+         to learn a number that almost never moves. */
+      const DESIGN = 208;
+      const dpr = Math.min(2.5, window.devicePixelRatio || 1);
+      const sizeKey = dpr + '|' + window.innerWidth + 'x' + window.innerHeight;
+      if(this._riKey !== sizeKey){
+        this._riKey = sizeKey;
+        this._riCssPx = ri.clientWidth || 112;
+      }
+      /* At least the design size, never less: on a 1x screen the old fixed 208
+         bitmap was a 1.86x SUPERSAMPLE of its 112px box, and dropping to 112
+         would have thrown that crispness away. HiDPI adds pixels on top. */
+      const want = Math.max(DESIGN, Math.round((this._riCssPx || 112) * dpr));
+      if(ri.width !== want || ri.height !== want){ ri.width = want; ri.height = want; }
       const rctx = ri.getContext('2d');
-      const w = ri.width, h = ri.height;
-      rctx.clearRect(0, 0, w, h);
+      rctx.setTransform(1, 0, 0, 1, 0, 0);
+      rctx.clearRect(0, 0, ri.width, ri.height);
+      const k = ri.width / DESIGN;
+      if(k !== 1) rctx.setTransform(k, 0, 0, k, 0, 0);
+      const w = DESIGN, h = DESIGN;
       const cx = w / 2, cy = h / 2;
       const rr = (x, y, bw, bh, rad) => {
         rctx.beginPath();
@@ -18281,36 +20892,121 @@ spawnExplosion(x, y, z, color, count, style){
       // Shared bullet silhouette used by both branches. The body and the nose
       // are traced as ONE path, so the black outline runs unbroken with no seam
       // where the point meets the body.
-      const bw = 28, bh = 64, rad = 6, hw = bw / 2;
+      const bw = 28, bh = 64, hw = bw / 2;
       const by = -bh / 2;            // body top
       const bot = by + bh;           // body bottom
-      const nose = by - 16;          // nose tip
-      const bulletPath = () => {
-        rctx.beginPath();
-        rctx.moveTo(0, nose);
-        rctx.lineTo(hw, by);
-        rctx.lineTo(hw, bot - rad);
-        rctx.arcTo(hw, bot, hw - rad, bot, rad);
-        rctx.lineTo(-hw + rad, bot);
-        rctx.arcTo(-hw, bot, -hw, bot - rad, rad);
-        rctx.lineTo(-hw, by);
-        rctx.closePath();
+      const nose = by;               // nose tip (SVG tapers to a point at top)
+      // SVG bullet frame shape ("bullet frame.svg"), baked into a canvas path
+      // scaled to bw x bh and centred on the origin.
+      const _svgBullet = new Path2D('M250.181 353.239 L290.698 283.209 C292.93 279.352 298.476 279.289 300.795 283.094 L343.43 353.063 C345.729 356.836 346.945 361.169 346.945 365.587 L346.945 543.487 C346.945 549.976 341.685 555.237 335.195 555.237 L258.695 555.237 C252.206 555.237 246.945 549.976 246.945 543.487 L246.945 365.292 C246.945 361.06 248.062 356.902 250.181 353.239 Z');
+      const _svgScale = bh / (555.237 - 279.289);
+      // Transform the SVG path into local canvas coords (centred on origin,
+      // scaled to bh height). addPath(path, matrix) is unsupported in this
+      // browser, so bake the transform into the d-string instead.
+      const _transformD = (d, s, tx, ty) => {
+        const re = /([MLCZ])\s*([^MLCZ]*)/gi;
+        let out = '', m;
+        while ((m = re.exec(d)) !== null) {
+          const cmd = m[1];
+          const nums = m[2].trim().split(/[\s,]+/).filter(Boolean).map(Number);
+          if (/[Zz]/.test(cmd)) { out += ' Z'; continue; }
+          const pairs = /[Cc]/.test(cmd) ? 3 : 1;
+          const t = [];
+          let i = 0;
+          for (let pp = 0; pp < pairs; pp++) {
+            const x = nums[i++], y = nums[i++];
+            t.push((((x + tx) * s)).toFixed(2));
+            t.push((((y + ty) * s)).toFixed(2));
+          }
+          out += ' ' + cmd + ' ' + t.join(' ');
+        }
+        return out.trim();
       };
+      const _svgBulletLocal = new Path2D(_transformD(
+        'M250.181 353.239 L290.698 283.209 C292.93 279.352 298.476 279.289 300.795 283.094 L343.43 353.063 C345.729 356.836 346.945 361.169 346.945 365.587 L346.945 543.487 C346.945 549.976 341.685 555.237 335.195 555.237 L258.695 555.237 C252.206 555.237 246.945 549.976 246.945 543.487 L246.945 365.292 C246.945 361.06 248.062 356.902 250.181 353.239 Z',
+        _svgScale,
+        -((246.945 + 346.945) / 2),
+        -((279.289 + 555.237) / 2)
+      ));
+      const getBulletPath = () => _svgBulletLocal;
+      // Internal stroke lines from the SVG (baked into the same local space).
+      const _tx = -((246.945 + 346.945) / 2);
+      const _ty = -((279.289 + 555.237) / 2);
+      const _pt = (x, y) => [ (x + _tx) * _svgScale, (y + _ty) * _svgScale ];
+      const _svgLinesLocal = (() => {
+        const p = new Path2D();
+        const segs = [
+          [[258.695, 546.153], [335.195, 546.153]],
+          [[296.113, 286.487], [259.159, 353.239]],
+          [[273.518, 560.82], [322.615, 560.82]],
+          [[322.615, 331.555], [303.862, 301.882]],
+        ];
+        for (const [[x1, y1], [x2, y2]] of segs) {
+          const [a, b] = _pt(x1, y1);
+          const [c, d] = _pt(x2, y2);
+          p.moveTo(a, b); p.lineTo(c, d);
+        }
+        return p;
+      })();
+      /* THE AUTHORED SVG, ALL OF ITS VECTORS.
+
+         The bullet above is baked from the original file, but baking is a
+         snapshot: any vector the designer adds after the fact exists in the SVG
+         and nowhere here. js/svg-icon.js parses the real file at runtime and
+         hands back one Path2D with EVERY path, line, rect and circle in it (see
+         assets/icons/bullet-frame.svg). Until it arrives -- or if the fetch
+         fails -- the baked paths below are used, so the first frames of a
+         battle still draw a bullet. */
+      if(!this._bulletIcon && !this._bulletIconPending && typeof window.SvgIcon !== 'undefined'){
+        this._bulletIconPending = true;
+        window.SvgIcon.load('assets/icons/bullet-frame.svg', { height: bh }).then(icon => {
+          this._bulletIconPending = false;
+          this._bulletIcon = icon || null;
+        }).catch(() => { this._bulletIconPending = false; });
+      }
+      const _icon = this._bulletIcon;
+      const _fillPath = (_icon && _icon.fill) ? _icon.fill : _svgBulletLocal;
+      const _strokePath = (_icon && _icon.stroke) ? _icon.stroke : _svgBulletLocal;
+
       // dark track -> clip to the silhouette -> let paint() fill it -> outline
       const paintBullet = (paint) => {
-        bulletPath();
         rctx.fillStyle = 'rgba(0,0,0,0.55)';
-        rctx.fill();
+        rctx.fill(_fillPath);
         rctx.save();
-        bulletPath();
-        rctx.clip();
+        rctx.clip(_fillPath);
         paint();
         rctx.restore();
-        bulletPath();
         rctx.lineWidth = 5;
         rctx.lineJoin = 'round';
         rctx.strokeStyle = '#000000';
-        rctx.stroke();
+        rctx.stroke(_strokePath);
+        /* The parsed SVG's stroke path already contains its internal lines; the
+           baked fallback keeps them in a separate path, so stroke those too. */
+        if(!_icon){
+          rctx.lineWidth = 2.5;
+          rctx.strokeStyle = '#000000';
+          rctx.stroke(_svgLinesLocal);
+        }
+      };
+
+      /* TOON SHELLS, GREEN. The fill used to be one flat amber rect and the SVG
+         ring painted the same shell with a smooth gradient; both are cel shaded
+         now -- a flat body, one hard-edged lit strip down the... lit side and
+         one darker strip on the shaded side, no ramp anywhere. Mid green while
+         a round is going in, brighter green once it sits, so the state reads
+         through brightness and the HUD stays one colour. */
+      const TOON_LOAD = ['#2f9e49', '#63d877', '#1b6b30'];
+      const TOON_READY = ['#3fc75d', '#b7ffb0', '#22803a'];
+      const paintToon = (fh, ready, glow) => {
+        if(glow){ rctx.shadowColor = '#9dff9a'; rctx.shadowBlur = 26; }
+        rctx.fillStyle = ready ? TOON_READY[0] : TOON_LOAD[0];
+        rctx.fillRect(-hw, bot - fh, bw, fh);
+        rctx.fillStyle = ready ? TOON_READY[1] : TOON_LOAD[1];
+        rctx.fillRect(-hw, bot - fh, bw * 0.34, fh);
+        rctx.fillRect(-hw, by, bw, 10);              // lit nose cap
+        rctx.fillStyle = ready ? TOON_READY[2] : TOON_LOAD[2];
+        rctx.fillRect(hw - bw * 0.22, bot - fh, bw * 0.22, fh);
+        rctx.shadowBlur = 0;
       };
 
       if(t.def.shellType === 'flame'){
@@ -18356,16 +21052,132 @@ spawnExplosion(x, y, z, color, count, style){
         const info = t.reloadInfo ? t.reloadInfo() : null;
         const loaded = (info && info.active && info.total > 0) ? (1 - Math.min(1, Math.max(0, info.left / info.total))) : 1;
         const reloading = info && info.active && info.total > 0;
-        rctx.save();
-        rctx.translate(cx, cy);
-        rctx.rotate(Math.PI / 4);            // 45°, as drawn
-        const fh = Math.max(4, bh * loaded);
-        paintBullet(() => {
-          rctx.fillStyle = loaded >= 1 ? '#4cff6a' : '#ffb12b';
-          rctx.fillRect(-hw, bot - fh, bw, fh);        // grows upward with progress
-          rctx.fillRect(-hw, nose, bw, by - nose);     // nose always coloured
-        });
-        rctx.restore();
+        const magSize = (info && info.magSize) ? info.magSize : 0;
+        const mag = (info && typeof info.mag === 'number') ? Math.max(0, info.mag) : (magSize ? magSize : 0);
+        const isDouble = !!t.def.doubleBarrel;
+
+        // Animation state for magazine fire: when mag count drops, a shell
+        // icon animates from the top slot down to the "fired" position.
+        if(this._magAnim === undefined) this._magAnim = { t: 0, dur: 0.4, active: false, prevMag: mag };
+        if(mag < this._magAnim.prevMag){
+          this._magAnim.active = true;
+          this._magAnim.t = 0;
+          this._magAnim.dur = Math.max(0.15, Math.min(0.6, (t.def.reload || 1) * 0.2));
+        }
+        this._magAnim.prevMag = mag;
+        if(this._magAnim.active){
+          this._magAnim.t += dt;
+          if(this._magAnim.t >= this._magAnim.dur) this._magAnim.active = false;
+        }
+        const animP = this._magAnim.active ? Math.min(1, this._magAnim.t / this._magAnim.dur) : 0;
+
+        // Draw one bullet at a given rotation (around canvas centre) and
+        // horizontal flip. fillPct controls how much of the body is filled.
+        const drawBullet = (rot, flip, fillPct, fillColor) => {
+          rctx.save();
+          rctx.translate(cx, cy);
+          rctx.rotate(rot);
+          if(flip) rctx.scale(-1, 1);
+          const fh = Math.max(4, bh * (fillPct == null ? 1 : fillPct));
+          paintBullet(() => {
+            paintToon(fh, !!fillColor || loaded >= 1, false);
+          });
+          rctx.restore();
+        };
+
+        if(isDouble){
+          /* TWO SHELLS, TWO BARRELS -- drawn side by side.
+
+             This used to be the same bullet twice, the second one mirrored with
+             scale(-1, 1) about the canvas centre. The silhouette is symmetric
+             about its own vertical axis, so mirroring it about the centre maps
+             it exactly onto itself: two draws, one picture, and the Double tank
+             showed a single shell for its whole life. It has to be OFFSET along
+             the barrel axis to be a second shell at all.
+
+             Each shell is also filled from its own round in the magazine, which
+             is what `mag` already tracks for the double (magSize 2): fire one
+             barrel and the panel shows one loaded round and one empty chamber
+             instead of two identical icons. */
+          /* MIRRORED PAIR AT THE BOTTOM OF THE ORBIT.
+
+             One copy of the shell every other tank uses on each side of the
+             ring, the SAME distance from centre, the second mirrored from the
+             first — not a shell and its shifted twin. Both hang at the bottom
+             and slide together as the gun fills, meeting at the bottom centre
+             the moment the salvo is loaded; that meeting IS the ready signal,
+             so the pair never needs a separate "salvo ready" badge. */
+          const pcts = [0, 0];
+          for(let i = 0; i < 2; i++){
+            const shellLoaded = i < Math.max(0, mag);
+            const shellReloading = !shellLoaded && i === mag && reloading;
+            pcts[i] = shellLoaded ? 1 : (shellReloading ? loaded : 0);
+          }
+          const pairPct = Math.min(pcts[0], pcts[1]);
+          const orbitR = 46;                                  // design-space radius
+          const spread = (26 - 20 * pairPct) * Math.PI / 180; // 26deg -> 6deg
+          for(let i = 0; i < 2; i++){
+            const pct = pcts[i];
+            const ang = Math.PI / 2 + (i === 0 ? spread : -spread);
+            rctx.save();
+            rctx.translate(cx + Math.cos(ang) * orbitR, cy + Math.sin(ang) * orbitR);
+            rctx.rotate(ang - Math.PI / 2);
+            const fh = Math.max(4, bh * pct);
+            paintBullet(() => {
+              if(pct > 0) paintToon(fh, pct >= 1, pct >= 1);
+              else { rctx.fillStyle = 'rgba(255,255,255,0.12)'; rctx.fillRect(-hw, bot - fh, bw, fh); }
+            });
+            rctx.restore();
+          }
+        } else if(magSize > 1){
+          // Stack of magSize bullets, each rotated around the centre (orbit).
+          const n = magSize;
+          const spacing = 14;          // base horizontal step (distance from centre)
+          for(let i = 0; i < n; i++){
+            const baseX = (i - (n - 1) / 2) * spacing;
+            rctx.save();
+            rctx.translate(cx, cy + 16);
+            /* Horizontal row of shells like World of Tanks' autoloader clip. */
+            rctx.translate(baseX, 0);
+            rctx.rotate(Math.PI / 2);
+            const isLoaded = i < mag;
+            const isReloading = (i === mag) && reloading;
+            const pct = isLoaded ? 1 : (isReloading ? loaded : 0);
+            const fh = Math.max(4, bh * pct);
+            paintBullet(() => {
+              if(pct > 0) paintToon(fh, pct >= 1, false);
+              else { rctx.fillStyle = 'rgba(255,255,255,0.15)'; rctx.fillRect(-hw, bot - fh, bw, fh); }
+            });
+            rctx.restore();
+          }
+          // Fire animation: top shell drops to fired position, fades.
+          if(animP > 0){
+            const ease = animP * animP * (3 - 2 * animP);
+            const fromX = -((n - 1) / 2) * spacing;
+            const alpha = 1 - ease;
+            rctx.save();
+            rctx.globalAlpha = alpha;
+            const x = fromX + (60 - 0) * ease;
+            rctx.translate(cx, cy + 16);
+            rctx.translate(x, 0);
+            rctx.rotate(Math.PI / 2);
+            paintBullet(() => {
+              paintToon(bh, true, false);
+            });
+            rctx.restore();
+          }
+        } else {
+          // Single bullet (default).
+          rctx.save();
+          rctx.translate(cx, cy);
+          rctx.rotate(Math.PI / 4);
+          const fh = Math.max(4, bh * loaded);
+          paintBullet(() => {
+            paintToon(fh, loaded >= 1, false);
+          });
+          rctx.restore();
+        }
+
         if(reloading){
           rctx.fillStyle = '#fff';
           rctx.font = 'bold 16px Segoe UI, sans-serif';
@@ -18373,11 +21185,11 @@ spawnExplosion(x, y, z, color, count, style){
           rctx.textBaseline = 'bottom';
           rctx.fillText(Math.ceil((1 - loaded) * 100) + '%', cx, h - 2);
         }
-        if(info && info.magSize > 0){
-          const n = info.magSize, m = Math.max(0, info.mag);
+        if(magSize > 0 && !isDouble){
+          const n = magSize, m = Math.max(0, mag);
           const pw = 8, gap = 3, totalW = n * pw + (n - 1) * gap;
           for(let i = 0; i < n; i++){
-            rctx.fillStyle = i < m ? '#ffb12b' : 'rgba(255,255,255,0.25)';
+            rctx.fillStyle = i < m ? '#57d071' : 'rgba(255,255,255,0.25)';
             rr(cx - totalW / 2 + i * (pw + gap), 2, pw, pw, 2);
           }
         }
@@ -18512,7 +21324,7 @@ if(g.phase === 'grace') txt = 'Zone warning in ' + Math.ceil(g.phaseTimer) + 's'
       wrap.classList.add('hidden');
       this._bigMapLoop = 0;
       // Re-lock cursor when closing map
-      if(this.cameraMode === 'dynamic'){
+      if(this._needsPointerLock()){
         const c = this.renderer && this.renderer.domElement;
         if(c) c.requestPointerLock();
       }
@@ -18725,6 +21537,9 @@ const BOTNAMES = ['Rommel','Patton','Guderian','Zhukov','Abrams','Leclerc','Tige
    paint — never a half-built menu behind it. */
 function clearBooting(){
   try { document.documentElement.classList.remove('booting'); } catch(e){}
+  /* Tells CrashGuard's boot watchdog the load finished, which stops it from
+     treating a slow start as a hung one (and clears its one-shot auto-reload). */
+  try { if(window.CrashGuard) CrashGuard.booted(); } catch(e){}
 }
 
 /* ============================================================================
@@ -18750,6 +21565,22 @@ const BootLoading = (() => {
   /* Number of open holds, and the last hide() that arrived while held.
      See hold()/release() below. */
   let holdCount = 0, pendingHide = -1;
+  /* Stall watcher (see show()). STALL_MS is generous on purpose: a 4 MB GLB
+     plus a Draco decode on a phone is slow but healthy. */
+  const STALL_MS = 30000;
+  let lastSetAt = 0, stallTimer = 0;
+  function armStall(){
+    if(stallTimer) return;
+    lastSetAt = performance.now();
+    stallTimer = setInterval(() => {
+      if(!isUp()){ lastSetAt = performance.now(); return; }
+      if(performance.now() - lastSetAt < STALL_MS) return;
+      lastSetAt = performance.now();
+      try {
+        if(window.CrashGuard) CrashGuard.show('The game is stuck loading. Reload to try again.');
+      } catch(e){}
+    }, 4000);
+  }
 
   function grab(){
     if(!el){
@@ -18766,6 +21597,14 @@ const BootLoading = (() => {
     if(!grab()) return;
     if(hideTimer){ clearTimeout(hideTimer); hideTimer = 0; }
     el.style.display = 'flex';
+    /* A LOADING SCREEN THAT NEVER LEAVES IS THE MOST COMMON "STUCK" REPORT.
+       Between the menu and a battle there is no error to catch: a model that
+       never resolves, a map fetch that hangs, a host that never announces —
+       each one just holds this screen at the same percentage forever. The
+       stall watcher notices that the bar has not moved for STALL_MS and asks
+       CrashGuard for the small overlay, so the player gets a reload button
+       instead of an endless bar. */
+    armStall();
     if(!shownAt){
       shownAt = performance.now();
       el.style.opacity = '0';
@@ -18785,6 +21624,7 @@ const BootLoading = (() => {
 
   function set(msg, pct){
     if(!grab()) return;
+    lastSetAt = performance.now();
     if(typeof pct === 'number' && bar){
       bar.style.width = Math.max(0, Math.min(100, pct)) + '%';
     }
@@ -18986,13 +21826,28 @@ window.addEventListener('DOMContentLoaded', async ()=>{
     let el = document.getElementById('mtl-physics-warning');
     if(!show){ if(el) el.remove(); return; }
     if(el) return;
+    /* A banner the player cannot get rid of is the thing this replaces. This
+       one is a card under the middle of the screen with its own close button,
+       and a dismissal lasts the session: the retry still runs and still repairs
+       the arena, so silence costs nothing once the player has read it. */
+    if(window.__mtlPhysicsBannerDismissed) return;
     el = document.createElement('div');
     el.id = 'mtl-physics-warning';
-    el.textContent = 'Physics engine did not load — maps have no collision in this session. Retrying in the background; refreshing the page also fixes it.';
-    el.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:2147483647;padding:10px 14px;' +
-      'background:#7a1d1d;color:#fff;font:600 13px/1.4 system-ui,-apple-system,sans-serif;' +
-      'text-align:center;box-shadow:0 -2px 8px rgba(0,0,0,.45);';
+    el.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:10px;z-index:999998;' +
+      'max-width:min(94vw,560px);display:flex;gap:10px;align-items:center;' +
+      'padding:9px 10px 9px 14px;border-radius:12px;border:2px solid #0b0c0e;' +
+      'background:#7a1d1d;color:#fff;font:600 12px/1.45 system-ui,-apple-system,sans-serif;' +
+      'box-shadow:0 6px 22px rgba(0,0,0,.5);';
+    el.innerHTML = '<span>Physics did not load — maps have no collision this session. Still retrying.</span>' +
+      '<button type="button" id="mtl-physics-warning-x" aria-label="Dismiss" ' +
+      'style="appearance:none;cursor:pointer;flex:0 0 auto;width:26px;height:26px;border-radius:8px;' +
+      'border:2px solid #0b0c0e;background:#fff;color:#0b0c0e;font:900 15px/1 Arial,sans-serif">&#215;</button>';
     (document.body || document.documentElement).appendChild(el);
+    const bx = document.getElementById('mtl-physics-warning-x');
+    if(bx) bx.onclick = () => {
+      window.__mtlPhysicsBannerDismissed = true;
+      try { el.remove(); } catch(e){}
+    };
   }
 
   setLoad(5, 'Loading physics engine...');

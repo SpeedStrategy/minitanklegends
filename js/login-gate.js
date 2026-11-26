@@ -74,7 +74,7 @@
      hand-edited constant rather than something derived from a timestamp: it has
      to mean "the build I intended" and not "whenever this file happened to be
      written". */
-  const GATE_BUILD = '20261018a';
+  const GATE_BUILD = '20261028a';
 
   let el = null;
   let checking = false;
@@ -119,17 +119,26 @@
      saying "nothing is saved" next to a button styled as saving is exactly the
      kind of contradiction that makes players stop trusting a game's UI.
 
-     The guest copy is the careful one. It is honest that progress does not
-     save, and equally careful NOT to make guest play sound like a trial or a
-     punishment: a guest can join clans, play battles, chat and use the shop
-     for this session. The only thing missing is persistence. */
+     The guest copy is the careful one, and it has to be true. It used to say
+     "Battles, clans, the shop, chat — everything works", which was two lies in
+     one line: clans are stored against an account (Menu._requireAccount blocks
+     founding and joining for a guest), and real-money bundles need somewhere to
+     be delivered. A player reads that sentence, goes to Clans, and is told to
+     create an account two clicks later — so the sentence costs the game more
+     trust than the sign-up it was trying to avoid.
+
+     What is actually true: battles, the garage, tanks, virtual shop purchases
+     and local progress all work for a guest, and the ONE thing missing is
+     persistence — plus the two features that are meaningless without an
+     account, which are named rather than glossed over. */
 
   const CHOICES = {
     guest: {
-      body: 'Play right away. Battles, clans, the shop, chat — everything works. ' +
-            'Your progress will <strong>not be saved</strong>; it stays on this ' +
-            'device and is gone when you close the tab.',
-      note: 'You can make an account at any time, and your guest progress moves across with it.',
+      body: 'Play right away. Battles, your garage, the shop and every tank you ' +
+            'unlock work as normal. Progress will <strong>not be saved</strong>; it ' +
+            'stays on this device and is gone when you close the tab. ' +
+            'Clans and real-money bundles need a free account.',
+      note: 'You can make an account at any time — signing up carries this garage across with it.',
     },
     login: {
       body: 'Enter the username or email and password for your account. Your coins, ' +
@@ -212,13 +221,20 @@
      What a guest is: a player with no account, whose progress lives in this
      browser and nowhere else.
 
-     What a guest is NOT: a second-class player. Nothing below disables clans,
-     chat, the shop or matchmaking. The whole difference is that saveSettings()
-     finds no session token and so never uploads anything — which is already
-     true of the existing code (config.js calls Auth.onSettingsSaved, and that
-     returns immediately when there is no token). So a guest needs no separate
-     code path through the game at all, which is why this is a short function
-     rather than a mode flag threaded through everything.
+     What a guest is NOT: a second-class player in battle. Nothing below
+     disables the shop's virtual purchases, the garage, matchmaking or the
+     upgrade tree. The one real difference is that saveSettings() finds no
+     session token and so never uploads anything — which is already true of the
+     existing code (config.js calls Auth.onSettingsSaved, and that returns
+     immediately when there is no token). So a guest needs no separate code
+     path through the game at all, which is why this is a short function rather
+     than a mode flag threaded through everything.
+
+     Two features DO need an account, and the gate's copy says so out loud now:
+     clans (Menu._requireAccount — a roster, its chat and the tag on the name
+     live on the account) and real-money bundles (there is nowhere to deliver
+     them). Do not add "everything works" back to that sentence without
+     deleting those checks first.
 
      The one flag worth recording is 'chosen', so the chooser is not shown again
      on the next visit. That is a UI preference, not progress. */
@@ -688,6 +704,15 @@ function updateStrength() {
        The boot sequence removes `booting` once the menu is genuinely up. That
        is game.js's job, not this file's, because only game.js knows when the
        menu is genuinely ready. */
+
+    /* THE GATE IS OUT OF THE WAY — SAY SO.
+
+       The first-run tutorial offer (js/tutorial.js) must appear after this,
+       and only after this: shown over the chooser it would be a third choice
+       on a screen that only has two. An event is the honest signal, and it
+       covers every way in (guest, login, signup, and the "already decided"
+       fast path) without the gate needing to know the tutorial exists. */
+    try { window.dispatchEvent(new CustomEvent('mtl:gate-unlocked')); } catch (e) {}
   };
 
   /* ---------------------------------------------------------------- reopen
@@ -826,6 +851,7 @@ function updateStrength() {
     const pass2 = (($('gate-reg-pass2') || {}).value) || '';
     message('register', '');
     if (!user || !email || !pass || !pass2) { message('register', 'Please fill in every field', 'bad'); return; }
+    if (user.length < 3 || user.length > 12) { message('register', 'Username must be 3-12 characters', 'bad'); return; }
     if (pass !== pass2) { message('register', 'The two passwords do not match', 'bad'); return; }
     if (pass.length < 8) { message('register', 'Password must be at least 8 characters', 'bad'); return; }
 

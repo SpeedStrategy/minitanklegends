@@ -16,7 +16,7 @@ const checks = [
   ['world taiga->bush',        /noBillboard = lower\.includes\('taiga'\)/.test(w)],
   ['world bush-branch taiga',  /\(lower\.includes\('bush'\) \|\| lower\.includes\('taiga'\)\)/.test(w)],
   ['game orphan tail gone',    !/\n        time: this\.time,\n        glad: this\.glad/.test(g)],
-  ['game windFoliage merge',   /this\._windFoliage = gPines\.concat\(_uprightBushes\)/.test(g)],
+  ['game windFoliage merge',   /this\._windFoliage = gPines\.concat\(_uprightBushes(?:,\s*_planted)?\)/.test(g)],
   ['game billboard skip',      /if\(b\.noBillboard\) continue;/.test(g)],
   ['net Object.assign',        /Object\.assign\(Net, \{/.test(n)],
   ['voting hill entry',        /id: 'hill',/.test(v)],

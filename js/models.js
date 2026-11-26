@@ -12,6 +12,7 @@ const Models = window.Models = {
   _available: null,  // null = not yet probed
 
   loader(){
+    this._installMobileDecodeCap();
     if(!this._loader){
       let GLTF = null;
       if(window.THREE && window.THREE.GLTFLoader) GLTF = window.THREE.GLTFLoader;
@@ -132,21 +133,60 @@ const Models = window.Models = {
     return typeof window.__GLB_DATA__ !== 'undefined' && !!window.__GLB_DATA__[name];
   },
 
-  /* Load a model async; returns a Promise<THREE.Group|null> */
+  /* Load a model async; returns a Promise<THREE.Group|null>.
+
+     CONCURRENT REQUESTS FOR THE SAME MODEL SHARE ONE LOAD.
+
+     The cache entry used to be created up front with gltf:null, and every
+     later caller read it and got `Promise.resolve(null)` while the first load
+     was still in flight. A caller that gets null keeps the procedural box body
+     it was built with, so that tank stayed a tank made of cubes for the whole
+     match.
+
+     This is not a corner case: a match spawns its bots in one loop and several
+     of them share a model (three Hellcats drive helix, two Groms drive
+     tl_GROM_FIX), so on any match where those models were not already cached
+     the duplicates were exactly the cube tanks players reported -- one real
+     tank and one box beside it.
+
+     Now the first caller starts the fetch and stores the promise; everybody
+     else waits on it and receives their OWN clone, because a THREE.Group can
+     only have one parent -- handing the same group to two tanks would move it
+     from the first to the second. */
   load(name){
-    if(this._cache[name]) return Promise.resolve(this._cache[name].gltf && this._clone(name));
-    this._cache[name] = {gltf:null, tried:false};
+    const cache = this._cache || (this._cache = {});
+    const entry = cache[name] || (cache[name] = {gltf:null, tried:false, ready:null});
+    if(entry.ready){
+      return entry.ready.then(() => entry.gltf ? this._clone(name) : null);
+    }
+    if(entry.gltf) return Promise.resolve(this._clone(name));
     if(!this.hasModel(name)){
-      this._cache[name].tried = true;
+      entry.tried = true;
       return Promise.resolve(null);
     }
     const loader = this.loader();
-    if(!loader) return this._loadCollada(name);
-    // Try .glb → .gltf → .dae
-    return this._tryLoad(name, '.glb')
-      .catch(()=> this._tryLoad(name, '.gltf'))
-      .catch(()=> this._loadCollada(name))
-      .catch(()=>{ this._cache[name].tried = true; return null; });
+    const start = loader
+      // Try .glb → .gltf → .dae
+      ? this._tryLoad(name, '.glb')
+          .catch(()=> this._tryLoad(name, '.gltf'))
+          .catch(()=> this._loadCollada(name))
+      : this._loadCollada(name);
+    entry.ready = start.then(grp => {
+      entry.ready = null;
+      entry.tried = true;
+      if(!grp || !entry.gltf){
+        /* A failed load is not a verdict: drop the entry so the next tank of
+           this model tries again instead of being a cube forever. */
+        delete cache[name];
+        return null;
+      }
+      return grp;
+    }, () => {
+      entry.ready = null;
+      delete cache[name];
+      return null;
+    });
+    return entry.ready.then(() => entry.gltf ? this._clone(name) : null);
   },
 
   /* Warm _cache for a list of names, keeping no clones.
@@ -400,6 +440,187 @@ const Models = window.Models = {
     return changed;
   },
 
+  /* A LAST-SWEEP CEILING ACROSS A WHOLE SCENE.
+
+     applyTextureBudget is per model and runs the moment that model loads, which
+     is exactly right for the textures it can see and blind to everything that
+     changes afterwards: a map sheet the world re-materialises with a fresh
+     Toon material, a canvas-built skin, an asset that arrives through another
+     path entirely. Those never meet a budget, and one 1920x1080 diffuse costs
+     7.9 MB of VRAM whether or not anything is ever close enough to resolve it.
+
+     So this walks every material in the tree and applies the same resample with
+     a CEILING passed in by the caller (1024 desktop, 512 mobile). It is
+     deliberately not a second opinion on quality: it only touches textures that
+     are larger than the ceiling, and the ceiling is chosen above what any
+     gameplay view can resolve. Returns how many were replaced.
+
+     Replacements here are treated as unowned: the map is parsed per battle and
+     its textures die with it. Anything already budgeted is skipped by
+     _shrinkTexture, so a shared tank texture is never disposed from under the
+     dozen tanks wearing it. */
+  enforceMaxTextureSize(root, maxSize){
+    if(!root || !(maxSize > 0)) return 0;
+    const prev = this._texBudget;
+    this._texBudget = Math.max(2, Math.round(maxSize));
+    let changed = 0;
+    try {
+      const seen = new Set();
+      root.traverse(o => {
+        const mats = Array.isArray(o.material) ? o.material : (o.material ? [o.material] : []);
+        for(const mat of mats){
+          if(!mat || seen.has(mat)) continue;
+          seen.add(mat);
+          for(const k of ['map','normalMap','emissiveMap','roughnessMap','metalnessMap','aoMap','alphaMap']){
+            const t = mat[k];
+            if(!t || !t.image) continue;
+            const s = this._shrinkTexture(t, false);
+            if(s && s !== t){ mat[k] = s; mat.needsUpdate = true; changed++; }
+          }
+        }
+      });
+    } finally {
+      this._texBudget = prev;   // the per-model budget is not ours to keep
+    }
+    return changed;
+  },
+
+  /* ----------------------------------------------------------------
+     PHONE-SIZED TEXTURE DECODE.
+
+     A GLB carries its pictures INSIDE the file, so GLTFLoader decodes every
+     embedded image at the size the artist exported it, and only THEN does
+     applyTextureBudget() resample it down to 512. On a desktop that is a
+     harmless flash of memory. On a phone it is the single biggest allocation
+     in the whole game, and it happens once per map load, before a single frame
+     is drawn:
+
+       TL_Ash Sector_map.glb / TL_fields_map.glb
+         30 embedded images, 23 of them 2048x2048
+         = ~400 MB of decoded bitmaps alive at the same time
+         (vs. 11 MB of textures in the whole running battle)
+
+     WebKit kills a tab rather than let it hold that much, and because every
+     attempt to load the same map repeats the spike the player does not get one
+     crash, they get Safari's "a problem repeatedly occurred with this
+     webpage" loop. Nothing after the load is at fault -- measured in-battle
+     the game sits at 57 GPU textures, 11 MP of texture area and a 50 MB heap.
+
+     So on a phone the embedded blobs are decoded ALREADY SMALL, through
+     createImageBitmap's own resize options: the cap is exactly the 512 px the
+     texture budget would have shrunk to anyway, so nothing that is visible on
+     a 414-point-wide screen changes, and the peak is 400 MB -> ~30 MB.
+
+     TWO HOOKS, because GLTFLoader picks its decoder by browser: modern Safari
+     goes through ImageBitmapLoader, which calls the global createImageBitmap();
+     Safari before 17 falls back to TextureLoader/ImageLoader, which builds an
+     <img> from a blob: URL. Both are wrapped here and both hand back a picture
+     that is already phone-sized. The wrapper is a plain passthrough for
+     anything that is not a Blob, so canvas snapshots, ImageData, video frames
+     and every non-GLB image path (kenney sheets, sprays, UI art) keep exactly
+     the decoder they had. If a browser refuses the resize options the call is
+     retried untouched, so the worst case is the old behaviour, never a missing
+     texture. */
+  _MOBILE_TEX_CAP: 512,
+
+  _mobileTexCap(){
+    try {
+      let mobile = false;
+      if(typeof Menu !== 'undefined' && Menu && typeof Menu._detectPlatform === 'function'){
+        mobile = Menu._detectPlatform() !== 'desktop';
+      } else {
+        mobile = /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+      }
+      if(!mobile) return 0;
+      if(typeof createImageBitmap !== 'function') return 0;
+      return this._MOBILE_TEX_CAP;
+    } catch(e){ return 0; }
+  },
+
+  /* Pixel size straight out of the picture's own header. The blob is sliced to
+     a few hundred bytes for this, so it costs nothing and no decoder runs.
+     PNG and JPEG cover every embedded image the maps ship; anything else gets
+     null and keeps the old (unresized) path. */
+  async _blobImageSize(blob){
+    try {
+      const head = new DataView(await blob.slice(0, 4096).arrayBuffer());
+      if(head.byteLength >= 24 && head.getUint8(0) === 0x89 && head.getUint8(1) === 0x50){
+        return { w: head.getUint32(16), h: head.getUint32(20) };          // PNG IHDR
+      }
+      if(head.byteLength >= 4 && head.getUint8(0) === 0xFF && head.getUint8(1) === 0xD8){
+        let i = 2;                                                       // JPEG SOFn
+        while(i < head.byteLength - 9){
+          if(head.getUint8(i) !== 0xFF){ i++; continue; }
+          const m = head.getUint8(i + 1);
+          if(m >= 0xC0 && m <= 0xCF && m !== 0xC4 && m !== 0xC8 && m !== 0xCC){
+            return { h: head.getUint16(i + 5), w: head.getUint16(i + 7) };
+          }
+          i += 2 + head.getUint16(i + 2);
+        }
+      }
+      return null;
+    } catch(e){ return null; }
+  },
+
+  /* Installed once, the first time any model loads, before a byte of GLB has
+     been parsed. */
+  _installMobileDecodeCap(){
+    if(this._decodeCapInstalled) return;
+    this._decodeCapInstalled = true;
+    const cap = this._mobileTexCap();
+    if(!cap) return;
+    const IL = window.THREE && window.THREE.ImageLoader;
+    if(!IL || !IL.prototype || typeof IL.prototype.load !== 'function') return;
+
+    const self = this;
+    let reported = 0;
+    const note = (d, tw, th) => {
+      reported++;
+      if(reported === 1){
+        console.info('[Models] phone texture decode capped at ' + cap + 'px (' + d.w + 'x' + d.h + ' -> ' + tw + 'x' + th + ')');
+      }
+    };
+
+    /* HOOK 1 -- createImageBitmap(), the path modern Safari's GLTFLoader takes. */
+    const origCIB = window.createImageBitmap;
+    if(typeof origCIB === 'function'){
+      window.createImageBitmap = function(source, options){
+        if(!(typeof Blob !== 'undefined' && source instanceof Blob)){
+          return origCIB.call(window, source, options);
+        }
+        const blob = source;
+        return self._blobImageSize(blob).then(d => {
+          if(!d || !d.w || !d.h || Math.max(d.w, d.h) <= cap){
+            return origCIB.call(window, blob, options);
+          }
+          const k = cap / Math.max(d.w, d.h);
+          const tw = Math.max(1, Math.round(d.w * k));
+          const th = Math.max(1, Math.round(d.h * k));
+          note(d, tw, th);
+          /* three passes ONE options object that it keeps and reuses, so a copy
+             is passed instead of writing resizeWidth onto its own. */
+          const o = Object.assign({}, options || {});
+          o.resizeWidth = tw; o.resizeHeight = th; o.resizeQuality = 'medium';
+          return origCIB.call(window, blob, o);
+        }).catch(() => origCIB.call(window, blob, options));
+      };
+    }
+
+    /* HOOK 2 -- the <img> path, for Safari versions before ImageBitmapLoader. */
+    const orig = IL.prototype.load;
+    IL.prototype.load = function(url, onLoad, onProgress, onError){
+      if(!onLoad || !/^blob:/i.test(String(url || '')) || typeof window.createImageBitmap !== 'function'){
+        return orig.call(this, url, onLoad, onProgress, onError);
+      }
+      const loader = this;
+      fetch(url)
+        .then(r => { if(!r.ok) throw new Error('blob fetch ' + r.status); return r.blob(); })
+        .then(blob => window.createImageBitmap(blob).then(bm => onLoad(bm)))
+        .catch(() => orig.call(loader, url, onLoad, onProgress, onError));
+      return undefined;
+    };
+  },
+
   _clone(name){
     const src = this._cache[name].gltf;
     if(!src) return null;
@@ -496,75 +717,16 @@ const Models = window.Models = {
   bakeNodeScales(root){
     if(!root) return 0;
     root.updateMatrixWorld(true);
-    const S = new THREE.Matrix4(), L = new THREE.Matrix4(), T = new THREE.Matrix4();
-    const invN = new THREE.Matrix4();
+
     const nodes = [];
     root.traverse(o => nodes.push(o));
 
-    /* SNAPSHOT THE NAMED MARKER EMPTIES BEFORE ANY SCALE GOES AWAY.
+    /* ONE BUFFER PER MESH, BEFORE ANY BAKING HAPPENS.
 
-       Baking a node's scale folds it into that node's VERTICES and then resets
-       the node's scale to 1. Vertices keep their world position because the
-       conjugate does the work. A CHILD empty does not: it inherits the scale
-       through the hierarchy, so the moment its parent is reset the empty's own
-       translation is no longer multiplied by it, and it jumps outwards by
-       (1 - scale) x offset.
-
-       That is the muzzle. Hellfire's `firing` empty hangs 5.06 behind a gun node
-       scaled 0.45 on Z; after the bake it sat 5.06 out instead of 2.28, which
-       measured as a firing point 15.3 world units in front of the tank and 19.5
-       from its turret pivot (see test/harness/tank-rig-harness.html). The gun it
-       belongs to did not move at all -- only the invisible marker the shell, the
-       muzzle flash, the flame cone and the aim line are all read from. Burst and
-       Demolisher drift the same way, just less.
-
-       The world positions are remembered here and written back once the bake is
-       done, as a local translation in whatever parent the marker ends up under.
-       Only non-mesh markers are touched: a mesh child was baked by the
-       innermost-scaled-ancestor rule above, so its geometry already accounts
-       for the hierarchy and moving its node would double the correction. */
-    const markers = [];
-    root.traverse(o => {
-      if(o.isMesh || !o.name) return;
-      const n = String(o.name).toLowerCase();
-      if(n.indexOf('firing') >= 0 || n.indexOf('muzzle') >= 0 ||
-         n.indexOf('shell') >= 0 || n.indexOf('ejection') >= 0) markers.push(o);
-    });
-    const markerWorld = markers.map(m => m.getWorldPosition(new THREE.Vector3()));
-    /* And the box of the part each marker hangs off, so the restore below can
-       tell "the empty drifted away from its part" from "the part itself moved".
-       Only the first one is this method's to fix. */
-    const markerPartBox = markers.map(m => {
-      if(!m.parent) return null;
-      const b = new THREE.Box3().setFromObject(m.parent);
-      return b.isEmpty() ? null : b.clone();
-    });
-
-    /* ONE BUFFER PER NODE, BEFORE ANY BAKING HAPPENS.
-
-       A glTF mesh can be referenced by many nodes at once, and GLTFLoader hands
-       every one of them the IDENTICAL BufferGeometry object. Baking is a
-       destructive edit of a position buffer, so a shared buffer gets edited
-       once per node that reaches it. Grom's twelve road wheels are all mesh 0:
-       each rescales the buffer the others are using, and by the twelfth the
-       geometry is 0.55^12 of its real size. The tank rendered as a bare hull
-       with no wheels, and nothing threw — the sizes were just quietly, invisibly
-       wrong.
-
-       Nor can it be fixed by baking each buffer once and skipping the rest,
-       because those nodes do not all carry the same scale. The Helix has ONE
-       mesh shared by TEN nodes across FOUR different scales; Predator has eight
-       nodes on one mesh at three. Bake once, reset the other nine to scale 1,
-       and nine parts are redrawn at the first node's proportions — measured at
-       22.7 units against a true 13.9.
-
-       Which leaves cloning, and the ORDER is the whole thing. Cloning lazily,
-       inside the bake loop, is the same bug wearing a hat: by the time the second
-       node notices the buffer is taken, the first has already written into it,
-       so the clone inherits the damage and bakes it again. So the split happens
-       in a pre-pass over the PRISTINE tree, before a single vertex is touched.
-       After that every node owns its buffer outright and the bake loop can be
-       as simple as it looks. */
+       A glTF mesh can be referenced by many nodes at once and GLTFLoader hands
+       every one of them the IDENTICAL BufferGeometry. Baking is a destructive
+       edit of a position buffer, so a shared buffer would be edited once per
+       node that reaches it. Cloning here means every mesh owns its buffer. */
     const owner = new Set();
     for(const n of nodes){
       n.traverse(o => {
@@ -574,124 +736,70 @@ const Models = window.Models = {
       });
     }
 
-    /* EACH MESH IS BAKED BY EXACTLY ONE NODE — ITS NEAREST SCALED ANCESTOR.
-
-       This is the second half of the fix, and without it the clone above buys
-       nothing. The obvious loop walks each scaled node's whole subtree, so a
-       mesh under TWO scaled nodes is baked twice: once by the outer node's
-       subtree walk and again when the loop reaches the inner node itself. Two
-       bakes is a scale applied twice — the Helix came out 44% taller than the
-       file says, the Ghost 9%, Grom 10% narrower.
-
-       The rule that fixes it is simply "innermost scaled ancestor wins", which is
-       also the only correct one: the inner node's conjugate is the one that must
-       be removed for the mesh's own local transform to become a pure rotation,
-       and once that node's scale is 1 the outer scale still reaches the vertices
-       through the hierarchy exactly as before. `nodes` is in traversal order,
-       parents before children, so walking it BACKWARDS makes the deepest node the
-       first to claim a mesh and the claim then sticks.
-
-       A mesh with no scaled ancestor at all is claimed by nobody and is never
-       touched — correct, since there is no scale to bake away. */
-    const scaled = nodes.filter(n => {
-      const s = n.scale;
-      return !n.isSprite && !(Math.abs(s.x - s.y) < 1e-6 && Math.abs(s.y - s.z) < 1e-6);
+    /* REMEMBER EVERY VISIBLE MESH'S WORLD TRANSFORM AND EVERY MARKER EMPTY'S
+       WORLD POSITION. Removing all node scales moves both; they are put back
+       below, exactly. */
+    const meshes = [];
+    root.traverse(o => {
+      if(o.isMesh && o.geometry && o.geometry.attributes && o.geometry.attributes.position) meshes.push(o);
     });
-    const claim = new Map();      // node -> meshes it is responsible for
-    for(let i = scaled.length - 1; i >= 0; i--){
-      const n = scaled[i];
-      n.traverse(o => {
-        if(!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
-        if(claim.has(o)) return;
-        if(!claim.has(n)) claim.set(n, []);
-        claim.get(n).push(o);
-      });
-    }
+    root.updateMatrixWorld(true);
+    const meshWorld = meshes.map(m => m.matrixWorld.clone());
 
-    let baked = 0, mirrored = 0;
-    for(const [n, meshes] of claim){
+    const markers = [];
+    root.traverse(o => {
+      if(o.isMesh || !o.name) return;
+      const n = String(o.name).toLowerCase();
+      if(n.indexOf('firing') >= 0 || n.indexOf('muzzle') >= 0 ||
+         n.indexOf('shell') >= 0 || n.indexOf('ejection') >= 0) markers.push(o);
+    });
+    const markerWorld = markers.map(m => m.getWorldPosition(new THREE.Vector3()));
+
+    /* REMOVE EVERY NODE SCALE. A non-uniform scale above a rotating node makes
+       the part shear instead of rotate ("rotate and it goes bulbous"). Moving
+       the scale into the vertices once, at load, leaves every node at scale 1 so
+       rotation is a pure rotation. Sprites are skipped: three rewrites a
+       Sprite's scale from its own size every frame. */
+    for(const n of nodes){
+      if(n.isSprite) continue;
       const s = n.scale;
-      n.updateMatrixWorld(true);
-
-      /* A NEGATIVE determinant is a mirror, not a squash — it is how exporters
-         store a flipped copy. Grom's launcher `Cylinder` is scaled
-         [-0.505, -0.654, -0.193]. Baking that verbatim moves the vertices
-         correctly and inverts the triangle winding, so the barrel draws from the
-         inside out.
-
-         The equivalent transform with orientation preserved is the magnitudes
-         plus a winding reversal, so that is what is baked: same place, same size,
-         still facing out. */
-      const flip = (s.x * s.y * s.z) < 0;
-      S.makeScale(flip ? Math.abs(s.x) : s.x, flip ? Math.abs(s.y) : s.y, flip ? Math.abs(s.z) : s.z);
-
-      invN.copy(n.matrixWorld).invert();
-      for(const o of meshes){
-        /* The pre-pass above already guaranteed this buffer belongs to this node alone. */
-        L.multiplyMatrices(invN, o.matrixWorld);
-        T.copy(L).invert().multiply(S).multiply(L);
-        o.geometry.applyMatrix4(T);
-        /* `this.`, not a bare name. reverseWinding is a SIBLING method in this object
-           literal, and a sibling method is not in lexical scope — the bare call
-           is a ReferenceError, not a lookup. That error fired inside traverse
-           during the very first model load, so every tank in the game was
-           throwing before it drew anything. The arrow callback keeps `this`
-           bound to the Models object, which is what makes the qualified call
-           resolve. */
-        if(flip){ this.reverseWinding(o.geometry); mirrored++; }
-        o.geometry.computeBoundingBox();
-        o.geometry.computeBoundingSphere();
-        baked++;
+      if(Math.abs(s.x - 1) > 1e-9 || Math.abs(s.y - 1) > 1e-9 || Math.abs(s.z - 1) > 1e-9){
+        n.scale.set(1, 1, 1);
       }
-      /* Reset the scale ONLY for nodes that actually baked something, and only
-         once they have. A node that owns no mesh here had all of its geometry
-         claimed by a scaled node deeper in its subtree; its scale is still doing
-         real work on that subtree and was never written into any vertex, so
-         zeroing it silently collapses everything below it. Resetting a scale
-         that was not baked is not a no-op — it is a rescale, in the wrong
-         direction, of geometry nobody measured.
-
-         Bake and reset are one operation. Doing half of it is how this function
-         managed to be wrong in three separate ways. */
-      if(!meshes.length) continue;
-      n.scale.set(1, 1, 1);
-      n.updateMatrixWorld(true);
     }
-    /* PUT THE MARKERS BACK WHERE THE AUTHOR LEFT THEM. See the snapshot note at
-       the top of this method for why the bake moves them. */
+    root.updateMatrixWorld(true);
+
+    /* ONE TRANSFORM PER MESH: v' = Wn^-1 * Wo * v, where Wo is the mesh's world
+       transform before the scales came off and Wn is the scale-free one.
+
+       This is the fix for nested non-uniform scales. The old code baked each
+       mesh with its INNERMOST scaled ancestor only and then reset that ancestor
+       to 1, so an inner mesh lost its OUTER ancestor's scale entirely. On
+       Hellfire that put the muzzle six world units off the gun; on Burst it left
+       the gun 23 degrees off the barrel. Preserving the whole world transform
+       makes nested scales compose exactly as authored. */
+    const T = new THREE.Matrix4();
+    let baked = 0, mirrored = 0;
+    for(let i = 0; i < meshes.length; i++){
+      const m = meshes[i];
+      T.copy(m.matrixWorld).invert().multiply(meshWorld[i]);
+      if(T.determinant() < 0){ this.reverseWinding(m.geometry); mirrored++; }
+      m.geometry.applyMatrix4(T);
+      m.geometry.computeBoundingBox();
+      m.geometry.computeBoundingSphere();
+      baked++;
+    }
+
+    /* PUT THE MARKERS BACK WHERE THE AUTHOR LEFT THEM. */
     for(let i = 0; i < markers.length; i++){
       const m = markers[i];
       if(!m.parent) continue;
-      /* updateWorldMatrix(true, ...) pulls the whole ANCESTOR chain current.
-         updateMatrixWorld only walks down, and every scale this method just
-         reset lives above the marker. */
       m.parent.updateWorldMatrix(true, false);
-
-      /* ONLY PUT IT BACK IF THE PART IS STILL WHERE THE TIP IS.
-
-         Some models nest one scaled node under another (Grom's launcher under
-         its turret). Removing the outer scale moves that whole part -- a
-         separate, larger problem than this one -- so the marker's authored
-         position can end up a barrel away from the gun the player can see.
-         In that case the marker stays on its part; a marker snapshot cannot
-         repair a part that moved.
-
-         Tested against the part's CURRENT box, in world space: 0.75 units is
-         the same "still on the gun" tolerance the rig harness uses, and it is a
-         world distance, so a large model is not held to a tighter standard than
-         a small one. */
-      const now = new THREE.Box3().setFromObject(m.parent);
-      if(markerPartBox[i] && !now.isEmpty() &&
-         now.distanceToPoint(markerWorld[i]) > 0.75) continue;
-
       const invP = new THREE.Matrix4().copy(m.parent.matrixWorld).invert();
       m.position.copy(markerWorld[i].applyMatrix4(invP));
       m.updateMatrixWorld(true);
+      m.matrixWorldNeedsUpdate = true;
     }
-
-    /* Nodes deeper in `scaled` may hold an ancestor whose scale was baked away by
-       a descendant's reset; one more pass over the whole tree is not needed,
-       because each node resets its OWN scale exactly once, above. */
     return baked;
   },
 

@@ -237,7 +237,17 @@
     });
 
     var pick = reportable[0];
-    show(pick.what, pick.ageSec, pick.key);
+    /* NO PANEL. This used to pin a wide monospace paragraph over the bottom of
+       the screen on the next load — unreadable on a phone and impossible to
+       dismiss. The heartbeat still runs (the label is the useful part), but it
+       now reports to the console only: a previous session ending is not a
+       crash the player can act on, and a wall of text about it is worse than
+       nothing. Real, current failures go to CrashGuard's overlay, which is
+       small, dismissible and actually legible. */
+    try {
+      console.warn('[freeze-guard] previous session stopped while doing:', pick.what,
+        '(' + pick.ageSec + 's before this load)');
+    } catch (e) {}
 
     /* One panel per load. A plausible incident that did not win the tie-break
        is left in place for a later load; an implausible one is noise and goes. */

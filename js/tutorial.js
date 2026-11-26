@@ -23,7 +23,7 @@
      tutorialPromptSeen  the first-join offer was shown and answered
      tutorialDone        the course was finished
      tutorialStarterPack the one-time reward was actually paid
-   The range itself stays reachable from TRAINING in the main menu
+   The range itself stays reachable from the TRAINING gamemode card
    forever — "you can come back and just test a tank".
    ============================================================ */
 window.Tutorial = (function(){
@@ -149,7 +149,7 @@ function buildUI(){
       '<div class="tut-kicker">NEW COMMANDER</div>' +
       '<h2 class="tut-title">START WITH THE BASICS?</h2>' +
       '<p class="tut-copy">The Testgrounds is a private range: six targets, three dummy tanks and one live bot that drives and shoots back. No clock, no score, nothing saved against you.</p>' +
-      '<p class="tut-copy tut-copy-dim">Not now? You can finish the tutorial later from <b>TRAINING</b> in the main menu — the range stays open forever, for testing any tank you own.</p>' +
+      '<p class="tut-copy tut-copy-dim">Not now? You can finish the tutorial later from the <b>TRAINING</b> card on the gamemode screen — the range stays open forever, for testing any tank you own.</p>' +
       '<div class="tut-pack">' +
         '<span class="tut-pack-label">FINISH IT AND KEEP</span>' +
         '<span class="tut-pack-item"><img src="assets/currency/gold.webp" alt="">1,000 gold</span>' +
@@ -544,7 +544,7 @@ var LINES = {
       text:'Welcome to the Testgrounds — a private range that never counts against you. No clock, no score, no defeat.' },
     { text:'Your tank is real and the gun is real. Everything here exists so you can learn what they do.' },
     { cam:{ kind:'tank', dur:1.6 },
-      text:'You can come back to this map any time from TRAINING in the main menu — it stays open forever.' },
+      text:'You can come back to this map any time from the TRAINING card on the gamemode screen — it stays open forever.' },
     { text:'Let us start with the controls.' },
   ],
   aim: [

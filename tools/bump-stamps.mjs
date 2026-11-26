@@ -141,9 +141,13 @@ const nonAscii = (out.match(/[^\x00-\x7F]/g) || []).length;
    itself was missing from disk even at HEAD; it is restored and asserted
    above, and 46 is the honest current count, re-verified with a byte scan.
    2026-11-04: 37; 2026-11-12: 44 after pulling production. The old platoon markup (9 non-ASCII characters) was
-   replaced by the 3-seat room, which writes its symbols as entities. */
-if (nonAscii !== 48) {
-  problems.push(`non-ASCII count is ${nonAscii}, expected 48 — the file has been ` +
+   replaced by the 3-seat room, which writes its symbols as entities.
+   2026-11-27: 53 after merging production's index.html (52 characters — the
+   v1.03 page carries three more symbols than the 48 baseline knew about) plus
+   the crash-guard comment block added above the boot module. Counted as
+   CHARACTERS, not bytes; the BOM is included and asserted separately. */
+if (nonAscii !== 53) {
+  problems.push(`non-ASCII count is ${nonAscii}, expected 53 — the file has been ` +
                 `damaged or is being read/written with the wrong encoding`);
 }
 

@@ -619,13 +619,37 @@ input:focus{border-color:var(--accent)}
    tank - it now sits down-left of the turret, where the arrow in the sketch
    points. Offsets are from screen centre, so it stays the same distance from
    the tank (the follow-cam keeps the tank centred) at any window size. */
-#reload-indicator{position:absolute;left:calc(50% - 214px);bottom:calc(50% - 90px);width:112px;height:112px;pointer-events:none}
+/* CENTRED ABOVE THE HEALTH BAR. The slot used to hang a quarter-screen to the
+   left of the HP bar; the shells belong over the gun, so both the canvas and
+   the SVG ring below share the horizontal centre of the screen and sit just
+   clear of the health bar. */
+#reload-indicator{position:absolute;left:50%;bottom:66px;width:168px;height:168px;transform:translateX(-50%);pointer-events:none}
 
-@media (max-width:768px){#reload-indicator{width:92px;height:92px;left:calc(50% - 155px);bottom:calc(50% - 70px)}}
+@media (max-width:768px){#reload-indicator{width:138px;height:138px;left:50%;bottom:54px;transform:translateX(-50%)}}
 
-@media (max-height:500px){#reload-indicator{width:76px;height:76px}}
+@media (max-height:500px){#reload-indicator{width:114px;height:114px}}
 
 @media (max-height:400px){#reload-indicator{display:none}}
+
+/* AUTO-RELOADER MAGAZINE HUD — the SVG ring that takes over this slot on
+   magazine tanks (js/autoreload-hud.js). Anchored to the CENTRE of the canvas
+   above (left = 50%-244px, bottom = 50%-34px for the 112px box) and grown to
+   220px, because the ring is authored in a 320-unit viewBox and shrunk into
+   112px its 22-unit shells read as specks. The negative translate centres it
+   on that point instead of aligning its corner. */
+#autoreload-hud{position:absolute;left:50%;bottom:56px;
+  width:330px;height:330px;transform:translate(-50%,0);
+  pointer-events:none;display:none;overflow:visible}
+
+#autoreload-hud .halo-ready-flash{animation:ar-ready-pulse .45s ease-out}
+@keyframes ar-ready-pulse{0%{opacity:0}30%{opacity:1}100%{opacity:.55}}
+
+@media (max-height:500px){#autoreload-hud{left:50%;bottom:40px;width:180px;height:180px;transform:translate(-50%,0)}}
+@media (max-width:768px){#autoreload-hud{left:50%;bottom:40px;width:180px;height:180px;transform:translate(-50%,0)}}
+/* !important because the module sets an inline display:block while the ring
+   owns the slot; on a 400px-tall window the slot is hidden the same way the
+   canvas above is. */
+@media (max-height:400px){#autoreload-hud{display:none!important}}
 
 /* Super ability slot — sits further left of the HP bar (mirror of reload indicator) */
 #super-wrap{position:absolute;left:calc(50% - 270px);bottom:18px;width:68px;height:68px;transition:opacity .5s ease}
@@ -1125,6 +1149,47 @@ input:focus{border-color:var(--accent)}
   .settings-action-row .settings-btn{ text-align:center; }
 }
 
+/* OFFLINE PACK PROGRESS (Settings -> Other).
+
+   A real bar rather than a spinner: the download is ~118 MB over a phone
+   connection, and a percent that moves is the difference between "working" and
+   "hung". The two-line footer carries the file count next to the size so a
+   stalled run is distinguishable from a slow one. */
+.offline-progress{ margin-top:10px; }
+.offline-bar{
+  height:11px;
+  border:2px solid #0b0c0e;
+  border-radius:7px;
+  background:#232323;
+  overflow:hidden;
+}
+.offline-bar > i{
+  display:block;
+  height:100%;
+  width:0%;
+  border-radius:5px;
+  background:linear-gradient(90deg,#7cc7ff,#bdefff);
+  transition:width .18s linear;
+}
+.offline-progress-text{
+  display:flex;
+  justify-content:space-between;
+  gap:10px;
+  margin-top:5px;
+  font-size:11px;
+  color:var(--muted);
+  font-variant-numeric:tabular-nums;
+}
+.offline-link{
+  display:inline-block;
+  margin-top:8px;
+  font-size:11px;
+  color:var(--muted);
+  text-decoration:underline;
+  cursor:pointer;
+}
+.offline-link:hover{ color:#fff; }
+
 
 
 /* Range + color inputs (base styling for pickers outside the settings screen) */
@@ -1256,6 +1321,50 @@ input[type=color]{width:100%;height:38px;background:#1c1c1c;border:1px solid var
 .menu-preview.hidden {
 
   display: none !important;
+
+}
+
+/* ============ VERSION STAMP ============
+
+   Bottom-left of the MAIN MENU only. The element is a child of #menu-main, so
+   store, garage, settings and every battle screen hide it together with the
+   menu they replace — nothing here has to know who is on screen.
+
+   SMALL BUT READABLE: 11px at weight 700 on its own dark pill, because the
+   garage behind the menu ranges from bright sand to night sky and bare text
+   disappears on one end of that. The pill is the readability, not decoration.
+
+   The number itself lives in index.html (#main-menu-version). Bump it there. */
+
+.main-menu-version {
+
+  position: absolute;
+
+  left: max(14px, env(safe-area-inset-left, 14px));
+
+  bottom: max(12px, env(safe-area-inset-bottom, 12px));
+
+  z-index: 3;
+
+  padding: 3px 7px;
+
+  border-radius: 6px;
+
+  background: rgba(8, 10, 14, 0.48);
+
+  border: 1px solid rgba(255, 255, 255, 0.10);
+
+  color: rgba(255, 255, 255, 0.74);
+
+  font: 700 11px/1.15 "Segoe UI", Arial, sans-serif;
+
+  letter-spacing: 0.04em;
+
+  pointer-events: none;
+
+  user-select: none;
+
+  -webkit-user-select: none;
 
 }
 
@@ -5787,6 +5896,9 @@ html, body {
 
 #profile-wrap .profile {
   position: static;
+  display: flex;
+  align-items: center;
+  gap: calc(var(--ui-scale) * 10px);
 }
 
 #btn-settings-gear {
@@ -7224,66 +7336,58 @@ html, body {
   box-shadow: 0 3px 0 #000, inset 0 1px 0 rgba(255,255,255,.14) !important;
 }
 
-/* ================= SPECTATOR BAR (WoT-style bottom tank switch) ================= */
+/* ================= SPECTATOR STRIP (teammate cards only) =================
+   After you die you watch your OWN TEAM. The strip is one row: arrow, cards,
+   arrow. No label, no pill, no exit button — the arrows are the only chrome,
+   and it rides well above the bottom edge so it never covers the tank you are
+   watching. Keyboard: Q/E, the arrow keys, A/D, Z/C, comma/period, Space and
+   1-9 all move through the same list (see Game._spectatePrev/_spectateNext and
+   the digit shortcut in Game._specKeyFn). */
 #spectate-bar {
   position: fixed;
   left: 50%;
-  bottom: 14px;
+  bottom: 15vh;
   transform: translateX(-50%);
   z-index: 90;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   align-items: center;
-  gap: 6px;
-  width: min(92vw, 760px);
+  gap: 10px;
+  width: auto;
+  max-width: min(94vw, 1000px);
   pointer-events: auto;
   font-family: 'Lilita One', 'Arial Black', sans-serif;
 }
-.spectate-top {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: rgba(12,16,22,.82);
-  border: 2px solid rgba(255,255,255,.18);
-  border-radius: 999px;
-  padding: 4px 10px;
-  box-shadow: 0 4px 14px rgba(0,0,0,.4);
-  backdrop-filter: blur(3px);
-}
-.spectate-label {
-  font-size: 11px;
-  letter-spacing: 2px;
-  color: #ffb12b;
-}
-.spectate-nav {
-  display: flex;
-  gap: 4px;
-}
-.spec-nav-btn {
-  background: linear-gradient(160deg, #4a4f58, #23262c);
-  border: 2px solid #000;
-  border-radius: 999px;
-  color: #fff;
-  font-size: 14px;
-  font-weight: 700;
-  width: 28px;
-  height: 28px;
-  cursor: pointer;
+.spec-side-arrow {
+  flex: 0 0 auto;
+  width: 52px;
+  height: 52px;
+  padding: 0 0 4px;
+  border: 3px solid #000;
+  border-radius: 14px;
+  background: linear-gradient(180deg, #ffffff, #d8dade);
+  color: #14161a;
+  font-family: 'Lilita One', 'Arial Black', sans-serif;
+  font-size: 34px;
   line-height: 1;
-  padding: 0;
+  cursor: pointer;
   box-shadow: 0 3px 0 #000;
-  transition: transform .1s, filter .1s;
+  transition: transform .1s, box-shadow .1s, filter .1s;
 }
-.spec-nav-btn:hover { filter: brightness(1.2); }
-.spec-nav-btn:active { transform: translateY(1px); box-shadow: 0 2px 0 #000; }
+.spec-side-arrow:hover { filter: brightness(1.06); transform: translateY(-2px); box-shadow: 0 5px 0 #000; }
+.spec-side-arrow:active { transform: translateY(2px); box-shadow: 0 0 0 #000; }
 .spectate-chips {
   display: flex;
-  gap: 6px;
+  gap: 8px;
   max-width: 100%;
   overflow-x: auto;
-  padding: 4px 6px;
+  padding: 4px 2px;
   scrollbar-width: thin;
 }
+/* The old pill wrappers and the exit button are retired with the label. The
+   rules stay as no-ops in case an older cached index.html still carries the
+   markup: hidden rather than broken-looking. */
+.spectate-top, .spectate-exit { display: none; }
 .spec-chip {
   display: flex;
   flex-direction: column;
@@ -7324,14 +7428,7 @@ html, body {
   font-size: 10px;
   letter-spacing: .5px;
 }
-.spectate-exit {
-  background: rgba(12,16,22,.82);
-  border: 2px solid rgba(255,255,255,.18);
-  border-radius: 999px;
-  padding: 3px;
-  box-shadow: 0 4px 14px rgba(0,0,0,.4);
-  backdrop-filter: blur(3px);
-}
+
 .spec-exit-btn {
   background: linear-gradient(160deg, #f87171, #b91c1c);
   border: 2px solid #000;
@@ -7348,9 +7445,10 @@ html, body {
 .spec-exit-btn:hover { filter: brightness(1.15); }
 .spec-exit-btn:active { transform: translateY(1px); box-shadow: 0 2px 0 #000; }
 @media (max-width: 420px) {
-  #spectate-bar { bottom: 10px; }
+  #spectate-bar { bottom: 12vh; gap: 6px; }
   .spec-chip { min-width: 62px; padding: 4px 6px; }
-  #spectate-bar { width: 96vw; }
+  .spec-side-arrow { width: 42px; height: 42px; font-size: 26px; }
+  #spectate-bar { max-width: 98vw; }
 }
 /* Zone placeholders (nearest orange/red cell markers) */
 .glad-mark{
@@ -13695,7 +13793,15 @@ body.is-phone-layout #results-overlay .res-backdrop{background:rgba(9,11,15,.9)!
 #impact-reticle .w,#impact-reticle .e{top:15.5px;height:3px;width:10px}
 #impact-reticle .n{top:0}#impact-reticle .s{bottom:0}#impact-reticle .w{left:0}#impact-reticle .e{right:0}
 #impact-reticle.blocked i{background:#ffb12b}
+/* On a tank: red, the same promise the cursor crosshair makes. Declared after
+   .blocked so a shot that hits an enemy reads red, not "wall". */
+#impact-reticle.hit{transform:scale(1.12)}
+#impact-reticle.hit i{background:#ff2f2f;box-shadow:0 0 0 1.5px rgba(0,0,0,.75),0 0 10px rgba(255,47,47,.9)}
 body:has(.menu:not(.hidden)) #impact-reticle,body.tkp-open #impact-reticle{display:none!important}
+/* The pointer ring is a battle mark: it must not float over a menu, a results
+   card, the fullscreen prompt or any other modal. Same rule the impact reticle
+   already follows. */
+body:has(.menu:not(.hidden)) #strategic-reticle,body.tkp-open #strategic-reticle,body:has(.fullscreen-overlay:not(.hidden)) #strategic-reticle,body:has(#game-over:not(.hidden)) #strategic-reticle{display:none!important}
 
 /* Mobile fire stick: lit while aimed, red in the centre cancel zone. */
 #joystick-turret.stick-aim .joystick-outer{border-color:#ffb12b;box-shadow:0 0 16px rgba(255,177,43,.7)}
@@ -13823,6 +13929,15 @@ body.is-phone-layout #menu-profile .profile-card { margin: 8px auto 16px; max-he
   opacity:0;
 }
 .battle-intro.bi-in{ opacity:1; }
+/* THE INTRO IS DECORATION, AND IT MUST NOT EAT CLICKS.
+
+   #hud > *{pointer-events:auto} (below, near the HUD block) is one ID plus a
+   universal selector, so it BEATS .battle-intro's plain class rule. That left
+   this full-screen, z-index 9000 layer interactive for its whole 1.6 s life:
+   the first clicks of a battle on the super button, the menu button or the
+   minimap landed on the intro instead of the HUD and simply did nothing.
+   This selector matches the same specificity that turned it on. */
+#hud > .battle-intro{ pointer-events:none; }
 .bi-bar{
   position:relative;
   width: min(78vw, 920px);
@@ -16955,9 +17070,9 @@ body.rs-lock #mtl-back-slot{ display:none !important; }
   gap: calc(var(--ui-scale, 1) * 10px);
 }
 #profile-wrap .profile-name{
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-width: 0;
-  max-width: calc(var(--ui-scale, 1) * 230px);
+  max-width: none;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -16972,7 +17087,7 @@ body.rs-lock #mtl-back-slot{ display:none !important; }
   flex: none;
 }
 #profile-wrap .profile-top .trophy-menu-btn{
-  margin: 0 0 0 auto;
+  margin: 0;
   width: calc(var(--ui-scale, 1) * 44px);
   height: calc(var(--ui-scale, 1) * 44px);
   flex: none;
@@ -17053,7 +17168,7 @@ body.rs-lock #mtl-back-slot{ display:none !important; }
 #profile-wrap .profile-clan:empty{ display: none; }
 #profile-wrap .profile-name{
   min-width: 0;
-  max-width: calc(var(--ui-scale, 1) * 180px);
+  max-width: none;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
@@ -17629,7 +17744,7 @@ body:not(.is-mobile) #menu-tank .tm-overlay-top-left{
   flex: 0 0 auto;
   width: calc(var(--ui-scale) * 37px);
   height: calc(var(--ui-scale) * 37px);
-  margin-top: calc(var(--ui-scale) * 4px);
+  margin: 0;
   padding: calc(var(--ui-scale) * 2px);
   display: grid; place-items: center;
   border-radius: calc(var(--ui-scale) * 6px);
@@ -17722,18 +17837,26 @@ body:not(.is-mobile) #menu-tank .tm-overlay-top-left{
    wallet reaches both edges without touching the markup. */
 #profile-wrap .profile{
   width: 100%;
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
-  column-gap: calc(var(--ui-scale) * 10px);
-  row-gap: calc(var(--ui-scale) * 9px);
-  align-items: center;
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-scale) * 9px);
+  align-items: stretch;
 }
-#profile-wrap .profile-stack{ display: contents; }
-#profile-wrap .profile-top{ grid-column: 2; grid-row: 1; }
+#profile-wrap .profile-stack{
+  display: flex;
+  flex-direction: column;
+  gap: calc(var(--ui-scale) * 9px);
+}
+#profile-wrap .profile-top{
+  display: flex;
+  align-items: center;
+  gap: calc(var(--ui-scale) * 8px);
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
 /* the wallet: three equal slots, divided from the identity row by an ink rule */
 #profile-wrap .profile-bottom{
-  grid-column: 1 / -1;
-  grid-row: 2;
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: calc(var(--ui-scale) * 6px);
@@ -19143,4 +19266,464 @@ body.is-mobile .tut-btn{ width: 100%; }
 
 @media (prefers-reduced-motion: reduce){
   .ts-card, .ts-card .ts-art img, .ts-card .ts-star{ transition: none !important; }
+}
+
+/* ---- Cosmetics → Screen: the overlay / shader picker -------------------
+   Thirteen cards in two groups. The picker is cosmetic, so it stays in the
+   cosmetics bar's own visual language: dark card, amber border when active. */
+.tm-fx-wrap{display:flex;flex-direction:column;gap:8px;max-height:100%;overflow:auto;padding-right:4px}
+.tm-fx-title{font-family:'Lilita One',system-ui,sans-serif;font-size:13px;letter-spacing:.06em;color:#ffb12b;text-transform:uppercase}
+.tm-fx-note{font-family:'Nunito',sans-serif;font-size:10px;opacity:.5;letter-spacing:.02em;text-transform:none}
+.tm-fx-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
+.tm-fx-card{display:flex;flex-direction:column;gap:2px;text-align:left;padding:8px 10px;border-radius:6px;
+  background:rgba(0,0,0,.3);border:1px solid rgba(255,255,255,.06);color:#e9edf3;cursor:pointer;
+  transition:border-color .18s,transform .18s,box-shadow .18s}
+.tm-fx-card:hover{border-color:rgba(255,177,43,.35);transform:translateY(-2px)}
+.tm-fx-card.active{border-color:#ffb12b;box-shadow:0 0 12px rgba(255,177,43,.18)}
+.tm-fx-name{font-weight:800;font-size:13px}
+.tm-fx-desc{font-size:11px;line-height:1.35;opacity:.62}
+.tm-fx-inline{max-height:none;margin:0 0 12px;padding:8px 10px;border:1px solid rgba(255,255,255,.06);
+  border-radius:8px;background:rgba(0,0,0,.22)}
+/* The picker sits inside .tm-styles-container, which is a flex ROW: without a
+   full-width basis it shrink-wraps to one narrow column and the cards stack
+   into a tall strip (measured 92px wide, 1236px tall). Take the whole row. */
+.tm-fx-inline{flex:0 0 100%;width:100%;box-sizing:border-box}
+/* Make the screen/shader picker cards read as the same kind of object as the
+   tank style cards above them: same slab, same border, same hover lift, same
+   amber "equipped" highlight. They are styles too -- just of the screen. */
+.tm-fx-card{
+  background:#1d2027;border:3px solid #0d0f14;border-radius:14px;
+  box-shadow:0 5px 0 #0d0f14;padding:10px 10px 12px;gap:8px;
+  transition:transform .16s ease,box-shadow .16s ease}
+.tm-fx-card:hover{border-color:#0d0f14;transform:translateY(-2px);box-shadow:0 7px 0 #0d0f14}
+.tm-fx-card.active{border-color:#ffb12b;box-shadow:0 0 0 0 #0d0f14,0 0 14px rgba(255,177,43,.35)}
+.tm-fx-name{font-size:14px}
+.tm-fx-desc{font-size:12px;opacity:.68}
+/* Rarity pill on the screen/shader style cards. Sits in the card's corner so
+   the animated / effect-heavy ones read as higher tier at a glance. */
+.tm-fx-rarity{
+  position:absolute;top:8px;right:8px;font:800 9px/1 'Fredoka',system-ui,sans-serif;
+  letter-spacing:.6px;padding:3px 6px;border-radius:6px;
+  background:rgba(0,0,0,.55);color:#cfd6e2;border:1px solid rgba(255,255,255,.12)}
+.tm-fx-card{position:relative}
+.tm-fx-rarity--epic{color:#b388ff;border-color:rgba(179,136,255,.4)}
+.tm-fx-rarity--legendary{color:#ffb12b;border-color:rgba(255,177,43,.5)}
+.tm-fx-rarity--common{color:#9aa3b2}
+
+/* ============================================================================
+   GAMEMODE SCREEN LAYOUT — built from layout2.svg (TL/layout2.svg)
+
+   The artboard is 1920x1080 with seven boxes: two in the left column, two in
+   the middle-left, two in the middle-right, and ONE FULL-HEIGHT box on the
+   right. That is the shape used here, with the right-hand box reserved for
+   TRAINING (it is the only card tall enough to hold two buttons) and Team
+   Deathmatch in the top-left slot the layout puts first. The middle-right
+   column's two boxes are merged into one tall STEAL THE FLAG card, which is
+   the only change to the drawing and keeps every card at a usable size.
+
+   Card order in the DOM is unchanged, so _selectGamemode, .selected and the
+   PLAY validation all keep working off data-gamemode exactly as before.
+   ============================================================================ */
+#menu-gamemode-select .gm-fullscreen{
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+#menu-gamemode-select .gm-cards{
+  display: grid !important;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  grid-template-columns: 0.86fr 0.86fr 0.86fr 0.86fr;
+  grid-template-rows: 1fr 1fr;
+  grid-template-areas:
+    "tdm  ctc   flag train"
+    "glad base  flag train";
+  gap: 16px;
+  padding: 6px 26px 26px;
+  place-content: stretch;
+  justify-content: stretch;
+  align-items: stretch;
+  overflow: hidden;
+}
+#menu-gamemode-select .gm-cards > .gm-card{
+  width: auto !important;
+  height: auto !important;
+  min-width: 0;
+  min-height: 0;
+  flex-shrink: 1;
+}
+#menu-gamemode-select .gm-card[data-gamemode="team-deathmatch"]{ grid-area: tdm; }
+#menu-gamemode-select .gm-card[data-gamemode="gladiator"]{ grid-area: glad; }
+#menu-gamemode-select .gm-card[data-gamemode="captureTheCircle"]{ grid-area: ctc; }
+#menu-gamemode-select .gm-card[data-gamemode="baseDefend"]{ grid-area: base; }
+#menu-gamemode-select .gm-card[data-gamemode="stealFlag"]{ grid-area: flag; }
+#menu-gamemode-select #gm-card-training{ grid-area: train; }
+
+/* TRAINING: the card itself is the button. Clicking it opens two WHITE buttons
+   over the dark card — the only two things a practice range can start. */
+#menu-gamemode-select #gm-card-training .gm-train-actions{
+  position: absolute;
+  left: 0; right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  display: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  padding: 0 22px;
+  z-index: 4;
+}
+#menu-gamemode-select #gm-card-training.train-open .gm-train-actions{ display: flex; }
+#menu-gamemode-select #gm-card-training.train-open .gm-card-overlay{
+  background: rgba(6, 8, 12, 0.86);
+}
+#menu-gamemode-select .gm-train-btn{
+  font-family: 'Lilita One', 'Arial Black', sans-serif;
+  font-size: 16px;
+  letter-spacing: 1.4px;
+  color: #14161a;
+  background: #ffffff;
+  border: 3px solid #000;
+  border-radius: 12px;
+  padding: 12px 10px;
+  cursor: pointer;
+  box-shadow: 0 4px 0 #000;
+  transition: transform .1s, box-shadow .1s, background .1s;
+}
+#menu-gamemode-select .gm-train-btn:hover{ background: #fff6d8; transform: translateY(-2px); box-shadow: 0 6px 0 #000; }
+#menu-gamemode-select .gm-train-btn:active{ transform: translateY(2px); box-shadow: 0 0 0 #000; }
+
+/* Phone / narrow: one column, the same order, scrollable. */
+@media (max-width: 900px){
+  #menu-gamemode-select .gm-cards{
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: none;
+    grid-auto-rows: minmax(170px, auto);
+    grid-template-areas: none;
+    overflow-y: auto;
+    gap: 12px;
+    padding: 6px 14px 20px;
+  }
+  #menu-gamemode-select .gm-cards > .gm-card{ grid-area: auto !important; min-height: 170px; }
+}
+
+/* Tall-card polish for the layout2 grid: a 2-row-tall card should not park its
+   text on the floor with half a card of nothing above it, and the training
+   buttons belong in that empty upper half rather than on top of the title. */
+#menu-gamemode-select .gm-card[data-gamemode="stealFlag"] .gm-card-content{
+  justify-content: center;
+}
+
+/* The grid above stretches to whatever height the screen gives it, which on a
+   narrow window turned every card into a 209x350 slab (and on a 1080p screen
+   into an even taller one). Cap the board, keep it centred, and the cards keep
+   the proportions the drawing was made for. */
+#menu-gamemode-select .gm-cards{
+  max-width: 1235px;
+  max-height: min(72vh, 660px);
+  margin: auto;
+}
+
+/* TRAINING is a full-height card with no photo art, so its text sits in the
+   middle of the card (like STEAL THE FLAG) instead of on the floor with half a
+   card of nothing above it. Clicking it fades that text back and drops the two
+   white buttons into the same centre slot, so they never fight for space. */
+#menu-gamemode-select #gm-card-training .gm-card-content{
+  justify-content: center;
+  transition: opacity .18s ease;
+}
+#menu-gamemode-select #gm-card-training.train-open .gm-card-content{
+  opacity: .12;
+}
+#menu-gamemode-select #gm-card-training .gm-train-actions{
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+
+/* ============================================================
+   COMPACT COSMETICS SHELF (tank window)
+
+   The bottom block is bottom-anchored, so every pixel the shelf grows is a
+   pixel of tank the player cannot see. The tabs, section chrome and cards
+   were still sized for a full page; here they are tightened so the whole
+   cosmetics panel stays a short shelf and the tank keeps the screen.
+   The scroll body is capped as well, so a long style list cannot push the
+   bar back up over the model.
+   ============================================================ */
+@media (min-width: 641px){
+  /* Actions row: thinner slabs and XP card, not a second panel. */
+  #menu-tank .tm-bottom-actions{ padding: 0 16px 6px; gap: 10px; }
+  #menu-tank .tm-btn{ padding: 10px 20px; font-size: 11px; }
+  #menu-tank .tm-btn-select{ padding: 12px 28px; font-size: 13px; margin-bottom: 0; }
+  #menu-tank .tm-xp-block{ width: 300px; padding: 8px 10px 9px; }
+
+  /* Tab row: three shorter slabs. */
+  #menu-tank .tm-cosmo-tabs{ padding: 6px 14px 0; gap: 7px; }
+  #menu-tank .tm-cosmo-tab{
+    margin-bottom: 6px;
+    padding: 7px 0 8px;
+    font-size: 11px;
+    letter-spacing: 1px;
+    border-width: 2px;
+    box-shadow: 0 3px 0 #0b0c0e, inset 0 1px 0 rgba(255,255,255,0.08);
+  }
+  #menu-tank .tm-cosmo-tab:hover{ box-shadow: 0 4px 0 #0b0c0e, inset 0 1px 0 rgba(255,255,255,0.1); }
+  #menu-tank .tm-cosmo-tab.active{ box-shadow: 0 3px 0 #0b0c0e, inset 0 1px 0 rgba(255,255,255,0.5); }
+
+  /* The shelf fits the tallest tab (Style) exactly, so nothing is clipped and
+     the body never scrolls vertically; only the card rows scroll sideways. */
+  #menu-tank .tm-cosmo-body{
+    padding: 0 14px 4px;
+    height: 209px;
+    max-height: none;
+    overflow-y: hidden;
+  }
+
+  /* Sprays: one tight row. */
+  #menu-tank .tm-sprays-section{ padding: 6px 10px 8px; }
+  #menu-tank .tm-sprays-section-title{
+    margin-bottom: 5px; padding-bottom: 5px; font-size: 10px;
+  }
+  #menu-tank .tm-spray-hintbar{ padding: 4px 8px; margin-bottom: 6px; font-size: 10px; }
+  #menu-tank .tm-sprays-grid{ gap: 6px; }
+  #menu-tank .tm-spray-card{ padding: 5px 7px; gap: 1px 7px; }
+  #menu-tank .tm-spray-art{ width: 36px; height: 36px; }
+  #menu-tank .tm-spray-empty{ gap: 2px; }
+  #menu-tank .tm-spray-placeholder{ padding: 6px 16px 2px; font-size: 10px; }
+  #menu-tank .tm-spray-store{ padding: 6px 16px; font-size: 10px; margin-bottom: 6px; }
+
+  /* Styles / paints: shorter cards, smaller hint, same sideways shelf. */
+  #menu-tank .tm-styles-container{ gap: 8px; }
+  #menu-tank .tm-style-hint{ font-size: 10px; line-height: 1.35; margin-bottom: 6px; }
+  #menu-tank .tm-styles-grid{ grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+  #menu-tank .tm-style-card{ padding: 7px 7px 8px; gap: 5px; border-width: 2px; }
+  #menu-tank .style-art{ height: 68px; margin-bottom: 10px; }
+
+  /* Paints: the part switch and the colour cards share the same short shelf. */
+  #menu-tank .tm-sprays-section:has(.tm-paint-parts){ padding-top: 4px; padding-bottom: 4px; }
+  #menu-tank .tm-sprays-section:has(.tm-paint-parts) .tm-sprays-section-title{
+    margin-bottom: 2px; padding-bottom: 2px; font-size: 9px;
+  }
+  #menu-tank .tm-paint-parts{ margin-bottom: 2px; padding: 2px 8px; }
+  #menu-tank .tm-paint-card{
+    height: 116px; min-height: 116px;
+    padding: 5px 6px 6px; gap: 2px;
+  }
+  #menu-tank .tm-paint-swatch{ height: 40px; flex-basis: 40px; }
+  #menu-tank .tm-paint-desc{ -webkit-line-clamp: 1; }
+  #menu-tank .tm-paint-view{ padding: 3px 7px; font-size: 8.5px; }
+}
+
+/* Hard cap for the shelf rules above (they set 190px/46vh, 185px grids and
+   180px style cards). Those sizes are what kept the bar tall no matter how
+   much the tab chrome was tightened, so the compact pass has to win here. */
+body:not(.is-phone-layout) #menu-tank .tm-cosmo-body{
+  flex: 0 0 auto;
+  min-height: 0;
+  height: 209px;
+  max-height: none;
+  padding-bottom: 4px;
+  overflow-y: hidden;
+}
+body:not(.is-phone-layout) #menu-tank .tm-styles-grid{ min-height: 0; }
+body:not(.is-phone-layout) #menu-tank .tm-style-card{ min-height: 116px; height: 116px; }
+body:not(.is-phone-layout) #menu-tank .tm-style-card .style-art{ height: 58px; flex-basis: 58px; margin: 0 0 2px; }
+body:not(.is-phone-layout) #menu-tank .tm-style-card .tm-style-desc{ -webkit-line-clamp: 1; }
+body:not(.is-phone-layout) #menu-tank .tm-paints-grid{ min-height: 0; }
+body:not(.is-phone-layout) #menu-tank .tm-xp-block{ padding: 6px 9px 7px; }
+body:not(.is-phone-layout) #menu-tank .tm-xp-head{ margin-bottom: 5px; }
+
+/* ============================================================
+   TANK VIEWER — PLACEMENT TOOLS (white bold SVG slabs, left edge)
+   ============================================================ */
+.tm-spray-tools{
+  position: absolute;
+  left: 16px;
+  top: 44%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  z-index: 65;
+  pointer-events: auto;
+}
+.tm-stool{
+  position: relative;
+  width: 52px;
+  height: 52px;
+  padding: 5px 4px 4px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1px;
+  color: #fff;
+  background: linear-gradient(180deg, #2b3039, #20242b);
+  border: 2px solid #0b0c0e;
+  border-radius: 11px;
+  box-shadow: 0 4px 0 #0b0c0e, inset 0 1px 0 rgba(255,255,255,.09);
+  cursor: pointer;
+  touch-action: none;
+  transition: transform .1s, box-shadow .1s, border-color .12s, background .12s;
+  -webkit-tap-highlight-color: transparent;
+}
+.tm-stool svg{
+  width: 22px;
+  height: 22px;
+  display: block;
+  color: #fff;
+  filter: drop-shadow(0 0 5px rgba(255,255,255,.18));
+  transition: filter .12s, transform .12s;
+}
+.tm-stool:hover{
+  transform: translateY(-1px);
+  background: linear-gradient(180deg, #363c46, #262b33);
+  box-shadow: 0 5px 0 #0b0c0e, inset 0 1px 0 rgba(255,255,255,.12);
+}
+.tm-stool:hover svg{ filter: drop-shadow(0 0 7px rgba(255,255,255,.42)); }
+.tm-stool:active{ transform: translateY(3px); box-shadow: 0 1px 0 #0b0c0e; }
+.tm-stool.on{
+  border-color: #ffd24a;
+  background: linear-gradient(180deg, #3a3424, #2a261c);
+  box-shadow: 0 4px 0 #0b0c0e, 0 0 14px rgba(255,210,74,.22), inset 0 1px 0 rgba(255,255,255,.12);
+}
+.tm-stool.on svg{ color: #ffd24a; filter: drop-shadow(0 0 6px rgba(255,210,74,.5)); }
+.tm-stool-val{
+  position: absolute;
+  left: 58px;
+  top: 50%;
+  transform: translateY(-50%) translateX(-4px);
+  min-width: 40px;
+  text-align: center;
+  padding: 4px 7px;
+  border: 2px solid #0b0c0e;
+  border-radius: 8px;
+  background: #0f1216;
+  color: #ffd24a;
+  font: 900 10px/1 'Fredoka', 'Segoe UI', system-ui, sans-serif;
+  letter-spacing: .4px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity .12s, transform .12s;
+}
+.tm-stool.on .tm-stool-val{ opacity: 1; transform: translateY(-50%) translateX(0); }
+
+/* ============================================================
+   UPGRADE RESEARCH — LAYOUT TOGGLE + HORIZONTAL PATH
+   ============================================================ */
+.tr-layout-toggle{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 11px;
+  color: #fff;
+  background: linear-gradient(180deg, #2b3039, #20242b);
+  border: 2px solid #0b0c0e;
+  border-radius: 9px;
+  box-shadow: 0 3px 0 #0b0c0e, inset 0 1px 0 rgba(255,255,255,.09);
+  font: 900 9.5px/1 'Fredoka', 'Segoe UI', system-ui, sans-serif;
+  letter-spacing: 1.6px;
+  cursor: pointer;
+  transition: transform .1s, box-shadow .1s, background .12s;
+}
+.tr-layout-toggle svg{ width: 15px; height: 15px; color: #fff; filter: drop-shadow(0 0 4px rgba(255,255,255,.2)); }
+.tr-layout-toggle:hover{
+  transform: translateY(-1px);
+  background: linear-gradient(180deg, #363c46, #262b33);
+  box-shadow: 0 4px 0 #0b0c0e, inset 0 1px 0 rgba(255,255,255,.12);
+}
+.tr-layout-toggle:hover svg{ filter: drop-shadow(0 0 6px rgba(255,255,255,.45)); }
+.tr-layout-toggle:active{ transform: translateY(2px); box-shadow: 0 1px 0 #0b0c0e; }
+
+/* Horizontal: progression runs left→right; the graph starts at the left edge
+   instead of being centred, and both axes scroll. */
+.tm-research.horizontal .tr-rows{ overflow: auto; }
+.tm-research.horizontal .tr-graph{ margin: 0; }
+.tr-graph.horiz .tr-lane-tag.horiz{
+  top: auto;
+  width: auto;
+  min-width: 120px;
+  text-align: left;
+  padding-left: 0;
+  letter-spacing: 2.4px;
+  white-space: nowrap;
+}
+
+/* ============================================================
+   COSMETICS SHELF — TIDY PASS (tank window)
+
+   The shelf had grown three bands of helper copy above a fixed 190px of cards
+   and sat flush on the bottom edge of the window. The copy is gone (the title
+   row already says what the tab is), the cards get the pixels, and the last
+   row now has real breathing room instead of touching the screen edge.
+   ============================================================ */
+
+/* Emoji and image icons sit on the text baseline by default, which leaves them
+   a few pixels low in a button or a card head. Flex centring fixes every
+   .tm-icon at once: tabs, action buttons, panel headers, card titles. */
+#menu-tank .tm-icon{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+  vertical-align: middle;
+}
+#menu-tank .tm-cosmo-tab .tm-icon{ font-size: 14px; }
+
+#menu-tank .tm-sprays-section-title{
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+#menu-tank .tm-sprays-section-title .tm-ico{
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  font-size: 13px;
+  line-height: 1;
+}
+/* The count / budget rides the right end of the title, not under it. */
+#menu-tank .tm-spray-budget{ margin-left: auto; }
+
+/* Room under the last card row, so the shelf is not sliced by the window edge. */
+#menu-tank .tm-cosmo-body{ padding-bottom: 12px; }
+
+/* Bigger spray tiles. The grid has room for three across at the widths the
+   window is actually played at; 268px is the point where a name and its tag
+   stop being squeezed. */
+body:not(.is-phone-layout) #menu-tank .tm-sprays-grid{
+  grid-template-columns: repeat(auto-fill, minmax(268px, 1fr));
+  gap: 12px;
+}
+body:not(.is-phone-layout) #menu-tank .tm-spray-card{
+  padding: 10px 12px;
+  gap: 12px;
+}
+body:not(.is-phone-layout) #menu-tank .tm-spray-art{
+  width: 58px;
+  height: 58px;
+  flex: 0 0 58px;
+}
+
+/* Style cards: the art is the point of the card, so it gets 12 more pixels and
+   the card 8 — paid for by the removed hint block. */
+body:not(.is-phone-layout) #menu-tank .tm-style-card{
+  min-height: 188px;
+  height: 188px;
+}
+body:not(.is-phone-layout) #menu-tank .tm-style-card .style-art{
+  height: 84px;
+  flex-basis: 84px;
+}
+
+/* The spray row is a horizontal scroller of fixed-width cards, not a CSS grid
+   (see the ONE ROW note above), so the card is sized by flex-basis, not by a
+   grid column. 272 gives the name, the tag and the ✕ room to breathe. */
+body:not(.is-phone-layout) #menu-tank .tm-spray-card{
+  flex: 0 0 272px;
 }

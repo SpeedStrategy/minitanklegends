@@ -1287,12 +1287,30 @@ class BotBrain {
       use = true;
     } else if(type === 'nova' && seen && dist < 13){
       use = true;
+    } else if(type === 'smokebomb' && (hurt || (seen && dist < 40))){
+      /* Smoke on itself when it is losing, otherwise between the two tanks, so
+         the screen covers the retreat as well as the moment. */
+      use = true; pick = (hurt || !target) ? { x: me.x, z: me.z } : { x: (me.x + target.x) / 2, z: (me.z + target.z) / 2 };
     } else if(type === 'big_shells' && seen && dist < 45){
       use = true;
     } else if(type === 'mine_dash' && seen && dist < 40){
       use = true;
     } else if(type === 'oil' && seen && dist < 14){
       use = true;
+    } else if(type === 'heal_aura'){
+      /* Bradley's circle is worth casting when SOMEBODY inside it needs it --
+         not on cooldown because the meter is full. */
+      const R = me.def.healAuraRadius || 14;
+      if(me.hp < me.maxHp * 0.75) use = true;
+      else if(game && game.tanks){
+        for(const o of game.tanks){
+          if(!o || o === me || !o.alive || o.dying) continue;
+          const friend = (typeof Shell !== 'undefined' && Shell.isAlly)
+            ? Shell.isAlly(me, o) : (me.team && o.team === me.team);
+          if(!friend || o.hp >= o.maxHp * 0.75) continue;
+          if(Math.hypot(o.x - me.x, o.z - me.z) <= R){ use = true; break; }
+        }
+      }
     }
     if(!use) return;
     if(me.activateSuper()){

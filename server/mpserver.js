@@ -951,9 +951,51 @@ async function handleRest(req, res, url) {
     });
   }
 
+  if (p === '/api/maps/custom' && req.method === 'GET') {
+    /* DROP-IN MAPS. Every .glb sitting in assets/maps/custom/ becomes a
+       voteable map, no code change needed. The folder is listed fresh on each
+       request, so adding or removing a file is live on the very next lobby.
+
+       Optional sidecar: <samename>.json next to <samename>.glb, e.g.
+         { "name": "My Ridge", "desc": "...", "scale": 120, "worldHalf": 470,
+           "preview": "mythumb.jpg" }
+       Anything missing falls back to sensible defaults: scale 120 and a world
+       boundary derived from the model's own extents (see _fitWorldToMap).
+
+       A static host (pages deploy) has no such endpoint, the client's fetch
+       404s, and the game runs with the built-in roster — the same as before
+       this existed. Never reported as an error. */
+    const dir = path.join(ROOT, 'assets', 'maps', 'custom');
+    const maps = [];
+    try {
+      for (const f of fs.readdirSync(dir).sort()) {
+        if (!f.toLowerCase().endsWith('.glb')) continue;
+        const base = f.slice(0, -4);
+        const slug = 'custom-' + (
+          base.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'map');
+        const entry = {
+          id: slug,
+          file: f,
+          /* The URL ships pre-encoded, because the file name is allowed
+             anything — spaces, unicode — and static serving decodes it. */
+          url: encodeURIComponent(f),
+          size: Math.round(fs.statSync(path.join(dir, f)).size / 1048576 * 10) / 10,
+        };
+        try {
+          const sc = JSON.parse(fs.readFileSync(path.join(dir, base + '.json'), 'utf8'));
+          if (typeof sc.name === 'string' && sc.name.trim()) entry.name = sc.name.trim().slice(0, 40);
+          if (typeof sc.desc === 'string' && sc.desc.trim()) entry.desc = sc.desc.trim().slice(0, 80);
+          if (Number.isFinite(sc.scale) && sc.scale > 0 && sc.scale <= 2000) entry.scale = sc.scale;
+          if (Number.isFinite(sc.worldHalf) && sc.worldHalf > 0 && sc.worldHalf <= 5000) entry.worldHalf = sc.worldHalf;
+          if (typeof sc.preview === 'string' && sc.preview.trim()) entry.preview = sc.preview.trim();
+        } catch (e) { /* no sidecar / bad JSON -> pure defaults */ }
+        maps.push(entry);
+      }
+    } catch (e) { /* folder missing -> empty list, not an error */ }
+    return json(res, 200, { maps });
+  }
+
   if (p === '/api/match/join' && req.method === 'POST') {
-    const body = await readBody(req);
-    if (!body.name) return json(res, 400, { error: 'missing name' });
     /* A REST join has no socket, so it cannot play. It is only useful for
        inspecting the queue; say so instead of pretending. */
     return json(res, 400, {

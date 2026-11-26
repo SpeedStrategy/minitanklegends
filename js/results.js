@@ -54,6 +54,19 @@
   const END_CAM = {
     fovDefault: 44,
     margin: 0.92,
+    /* THE AUTHORED SHOT IS LIFTED AND TIPPED DOWN.
+
+       The file's camera sits low and looks level, which puts the tanks against
+       each other and leaves the stage's floor as a thin band along the bottom.
+       Raising it by a fifth of its horizontal distance to the trio and then
+       tipping the SAME shot down by exactly the angle that lift subtends keeps
+       the tanks where the artist framed them while showing the ground they are
+       standing on -- more up, looking a bit down, no re-composition.
+
+       Applied to a copy of the authored position on every call (see
+       _aimStageCamera), never accumulated, so a window resize re-solves the
+       same shot instead of raising the camera a second time. */
+    lift: 0.20,
   };
 
   const Results = {
@@ -326,9 +339,9 @@
 
       /* THE HEADLINE IS ARTWORK, AND THE TEXT IS THE FALLBACK.
 
-         `assets/endmenu/victory.webp` and `defeat.webp` are the drawn banners —
-         a crown and chevrons over VICTORY, a skull and chevrons over DEFEAT — and
-         they are what the screen now leads with.
+         `assets/icons/VICTORY.webp` and `assets/icons/DEFEAT.webp` are the
+         drawn banners — bubble-letter VICTORY and DEFEAT — and they are what
+         the screen now leads with.
 
          The CSS word is still in the DOM underneath, and that is deliberate on
          three counts rather than one:
@@ -345,7 +358,7 @@
              there is deliberately no neutral banner to fall back on, because
              drawing one would be putting a crown or a skull on a battle that
              neither happened in. */
-      const ART = { win: 'victory', loss: 'defeat' };
+      const ART = { win: 'VICTORY', loss: 'DEFEAT' };
       /* `skipped` first, and it has to come first.
 
          A skipped battle arrives with outcome 'loss' — there is no 'skip'
@@ -369,7 +382,7 @@
       const bannerArt =
         '<div class="res-banner-art">' +
           '<img class="res-banner-img"' +
-              (artKey ? ' src="assets/endmenu/' + artKey + '.webp"' : '') +
+              (artKey ? ' src="assets/icons/' + artKey + '.webp"' : '') +
               ' alt="" decoding="async" draggable="false">' +
           '<div class="res-banner-text">' + esc(d.headline || '') + '</div>' +
         '</div>';
@@ -442,6 +455,7 @@
            z-index 2: in front of the scene, behind the boards and the centre
            column at z-index 3. It fogs the bottom of the picture the player is
            looking at, and the placeholders are still drawn over it. */
+        '<div class="res-floorfade"></div>' +
         '<div class="res-fog"></div>' +
 
         /* THE SCORE PLATES THAT FLOAT OVER THE TANKS.
@@ -524,7 +538,7 @@
                 fmtNum(s.teamPlace) + '<span class="res-stat-of"> / ' + fmtNum(s.teamSize) + '</span>') +
             '</div>' +
 
-            '<div class="res-rewards res-plate">' +
+            '<div class="res-rewards">' +
               '<div class="res-rewards-cap">REWARDS</div>' +
               '<div class="res-rewards-row">' + rewardRow + '</div>' +
             '</div>' +
@@ -1112,7 +1126,7 @@
        version of the same layout instead of to nothing at all.
     */
 
-    _stageUrl:  'assets/results-scene.glb',
+    _stageUrl:  'assets/scene.2.glb',
 
     /* THE COLOUR OF THE ROOM, IN ONE PLACE.
 
@@ -1407,6 +1421,20 @@
         try { st.updateWorldMatrix(true, true); } catch(e){}
         this._foundMark = this._readMarkers(st);
         this._toonify(st);
+        /* The concrete slab textures live on the second UV set (channel 1).
+           GLTFLoader already tags them, but a toon material rebuild can drop
+           the tag, so re-apply it when the geometry actually carries uv1. */
+        try {
+          st.traverse((o) => {
+            if(!o.isMesh || !o.material) return;
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for(const m of mats){
+              if(m && m.map && (m.map.channel == null) && o.geometry && o.geometry.attributes && o.geometry.attributes.uv1){
+                m.map.channel = 1;
+              }
+            }
+          });
+        } catch(e){}
         s.add(st);
       } else {
         this._addFallbackFloor();
@@ -1444,9 +1472,12 @@
           const mats = Array.isArray(o.material) ? o.material : [o.material];
           for(const m of mats){
             if(!m || !m.color) continue;
-            /* Below about 0.25 the floor stops reading as a lit surface at all
-               and becomes a hole, which is the same failure as a bright one. */
-            m.color.multiplyScalar(0.24);
+            /* A textured slab keeps its map; only its base colour is darkened so
+               the texture (concrete grain) still reads instead of vanishing.
+               An untextured mesh gets the full darkening, since there is no
+               grain to preserve. */
+            if(m.map){ m.color.multiplyScalar(0.55); }
+            else { m.color.multiplyScalar(0.24); }
           }
         });
       } catch(e){}
@@ -1493,16 +1524,15 @@
         if(!at) continue;
         let mat = null, mesh = null;
         try {
+          /* Chalk, not light: a matte white ring drawn on the floor, like a line
+             of chalk — no additive glow, no emissive, normal blending so it sits
+             ON the slab instead of burning through it. The geometry stays a
+             perfect circle; only the material reads as chalk. */
           mat = new THREE.MeshBasicMaterial({
-            color: 0xffffff,
+            color: 0xf2f2f2,
             transparent: true,
-            /* Low. Additive white on a surface is additive to WHATEVER IS ALREADY
-               THERE, so at 0.85 over a mid-grey floor the ring was brighter than
-               white and read as a hole cut in the floor rather than as light on
-               it. The floor is now darkened in _toneStage, which is what lets a
-               ring this faint still read cleanly. */
-            opacity: 0.5,
-            blending: THREE.AdditiveBlending,
+            opacity: 0.55,
+            blending: THREE.NormalBlending,
             depthWrite: false,
             side: THREE.DoubleSide,
             toneMapped: false,
@@ -1531,30 +1561,10 @@
          falloff, drawn additively: transparent inside the ring, brightest just
          outside it, gone by the outer edge. The crisp ring on top supplies the
          edge that the glow deliberately does not have. */
-      const HALO_R = OUTER + 1.2;
+      /* No halo: the chalk ring is matte and self-contained. A glowing halo
+         around it is exactly the "too bright / unbalanced" look being fixed. */
       let haloTex = null;
-      try {
-        const cv = document.createElement('canvas');
-        cv.width = cv.height = 128;
-        const g = cv.getContext('2d');
-        if(g){
-          const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
-          /* Clear across the middle — this is a glow AROUND the ring, not a pool
-             of light under the tank, which would flatten the shadow. */
-          grad.addColorStop(0.00, 'rgba(255,255,255,0)');
-          grad.addColorStop(0.55, 'rgba(255,255,255,0)');
-          grad.addColorStop(0.76, 'rgba(255,255,255,0.85)');
-          grad.addColorStop(0.88, 'rgba(255,255,255,0.28)');
-          grad.addColorStop(1.00, 'rgba(255,255,255,0)');
-          g.fillStyle = grad;
-          g.fillRect(0, 0, 128, 128);
-          haloTex = new THREE.CanvasTexture(cv);
-          haloTex.colorSpace = THREE.SRGBColorSpace;
-        }
-      } catch(e){ haloTex = null; }
-
-      const halo = haloTex ? new THREE.PlaneGeometry(HALO_R * 2, HALO_R * 2) : null;
-      if(halo) halo.rotateX(-Math.PI / 2);
+      const halo = null;
       this._padHalos = [];
       for(const p of this._pads){
         if(!p.mesh || !halo) { this._padHalos.push(null); continue; }
@@ -1968,12 +1978,15 @@
         let tank = null;
         try {
           tank = new Tank(def, {
-            preview:     true,
             id:          'res_slot_' + i,
             name:        row.name || 'Tank',
             team:        row.side === 'theirs' ? 'red' : 'blue',
             heading:     0,
             turretAngle: 0,
+            materials:   'webgl',
+            /* The results screen owns its own renderer and never attaches the
+               ink chain, so it needs the mesh silhouette explicitly. */
+            meshOutlines: true,
           });
         } catch(e){ console.warn('[Results] tank build failed:', e); }
 
@@ -2270,6 +2283,22 @@
       if(M.fromFile && M.cam){
         cam.position.copy(M.cam);
         if(M.camQuat) cam.quaternion.copy(M.camQuat);
+
+        /* Lifted, then tipped down by the angle the lift subtends, so the shot
+           keeps its subject and gains the floor -- see END_CAM.lift. The tip is
+           about the camera's own right axis, which is what leaves the authored
+           yaw and roll untouched; a lookAt at the trio would throw away the
+           pitch the artist dialled in as well. */
+        const trio = [M.one, M.two, M.three].filter(Boolean);
+        if(trio.length){
+          let cx = 0, cz = 0;
+          for(const v of trio){ cx += v.x; cz += v.z; }
+          cx /= trio.length; cz /= trio.length;
+          const flat = Math.max(1, Math.hypot(cx - cam.position.x, cz - cam.position.z));
+          const lift = flat * END_CAM.lift;
+          cam.position.y += lift;
+          cam.rotateX(-Math.atan2(lift, flat));
+        }
         return;
       }
 

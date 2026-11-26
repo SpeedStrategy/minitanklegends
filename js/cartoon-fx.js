@@ -25,6 +25,12 @@ const CartoonFX = (() => {
   let scene = null, built = false;
   let sparkMesh, sparkLine, fireMesh, fireLine, smokeMesh, smokeLine, debrisMesh, ringMesh;
   const sparks = [], fire = [], smoke = [], debris = [], rings = [];
+  /* SPARKS ARE RECYCLED, NOT ALLOCATED. One hit throws up to 48 of these and
+     a firefight lands several hits a second, so allocating a fresh object per
+     spark was handing the GC a burst of garbage on exactly the frames that
+     also build every instance matrix in this file. A popped record is rewritten
+     field by field below, so nothing here depends on a fresh object. */
+  const sparkPool = [];
   const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _s = new THREE.Vector3(), _p = new THREE.Vector3();
   const _z = new THREE.Vector3(0, 0, 1), _v = new THREE.Vector3(), _c = new THREE.Color(), _e = new THREE.Euler();
 
@@ -132,26 +138,43 @@ const CartoonFX = (() => {
     /* Cone half-angle, in radians. Wide on purpose: every burst throws sparks
        to visibly different bearings instead of down one bright pipe, so no
        two hits look alike. */
-    const spread = o.spread != null ? o.spread : 1.85;
+    /* Wide enough that no two bursts look alike. The old 1.85 rad cone was
+       already broad, but every spark in a burst was BORN on the same flat
+       circle at the same height, so the whole burst still read as one
+       billboard fan rather than as metal scattering in three dimensions. */
+    const spread = o.spread != null ? o.spread : 2.2;
     /* Birth offset along each spark's own heading, so the heads are not born
        inside the hull — that is what made them "invisible on the tank". */
     const out = o.offset != null ? o.offset : 0.6;
     const baseLife = o.life || 0.5;
     const baseW = o.width || 0.16;
-    const baseAngle = hasDir ? Math.atan2(bx, bz) : rnd(0, Math.PI * 2);
+    /* A per-burst bearing jitter as well as the per-spark cone: the cone alone
+       is symmetric about the throw direction, so a hit that lands on the same
+       spot from the same angle drew the same fan every time. */
+    const baseAngle = (hasDir ? Math.atan2(bx, bz) : rnd(0, Math.PI * 2)) + rnd(-0.45, 0.45);
     for(let i = 0; i < n; i++){
-      if(sparks.length >= MAX_SPARKS) sparks.shift();
+      if(sparks.length >= MAX_SPARKS){
+        const old = sparks.shift();
+        if(old && sparkPool.length < MAX_SPARKS) sparkPool.push(old);
+      }
       /* A cone around the throw direction, or all round when there is none,
          always kicked upward a little so they arc. */
       const a = baseAngle + rnd(-spread, spread);
       const v = speed * rnd(0.55, 1.35);
       const hx = Math.sin(a), hz = Math.cos(a);
-      sparks.push({
-        x: x + hx * out, y, z: z + hz * out,
-        vx: hx * v, vz: hz * v, vy: rnd(2.4, 9.5) + (hasDir ? 0 : 2.5),
-        life: baseLife * rnd(0.85, 1.3), age: 0,
-        w: baseW * rnd(0.8, 1.45),
-      });
+      const s = sparkPool.pop() || {};
+      /* Birth cloud, not a birth ring: a little scatter along the throw, a
+         little across it, and a real vertical spread, so the sparks leave the
+         hull as a 3D puff instead of a flat fan pinned to one height. */
+      const off = out * rnd(0.65, 1.25);
+      s.x = x + hx * off + rnd(-0.16, 0.16);
+      s.y = y + rnd(-0.22, 0.55);
+      s.z = z + hz * off + rnd(-0.16, 0.16);
+      s.vx = hx * v; s.vz = hz * v;
+      s.vy = rnd(1.8, 12) + (hasDir ? 0 : 2.5);
+      s.life = baseLife * rnd(0.85, 1.3); s.age = 0;
+      s.w = baseW * rnd(0.8, 1.45);
+      sparks.push(s);
     }
   }
 
@@ -218,7 +241,12 @@ const CartoonFX = (() => {
     for(let i = sparks.length - 1; i >= 0; i--){
       const s = sparks[i];
       s.age += dt;
-      if(s.age >= s.life){ sparks[i] = sparks[sparks.length - 1]; sparks.pop(); continue; }
+      if(s.age >= s.life){
+        const last = sparks.pop();
+        if(last !== s) sparks[i] = last;
+        if(sparkPool.length < MAX_SPARKS) sparkPool.push(s);
+        continue;
+      }
       s.vy -= GRAVITY * dt;
       s.x += s.vx * dt; s.y += s.vy * dt; s.z += s.vz * dt;
       const sp = Math.hypot(s.vx, s.vy, s.vz) || 1;
@@ -319,6 +347,34 @@ const CartoonFX = (() => {
     ringMesh.material.opacity = rings.length ? 0.5 * (1 - Math.min(1, rings[0].age / rings[0].life)) : 0;
   }
 
-  return { sparks: spawnSparks, explosion: spawnExplosion, update, clear };
+  /* EMPTY THE FIELD WITHOUT TEARING THE MESHES DOWN — called from a battle
+     reset (Game._cleanAllVfx).
+
+     This is deliberately NOT clear(): clear() disposes the geometries and
+     materials and sets built=false, which is right when the scene itself is
+     going away, but a match reset reuses the scene — and these objects are
+     warmed once per session (Game._prewarmEffects sets _effectsWarm and never
+     runs twice), so disposing them here would leave the next battle to build
+     eight InstancedMeshes and their shaders on its first explosion.
+
+     What must not survive a reset is the SIMULATION: sparks, fire, smoke,
+     debris and shock rings that were still in the air when the last battle
+     ended stayed in these arrays and kept their instance counts, so the frozen
+     burst was drawn in the middle of the next arena. Zeroing the arrays and
+     the counts retires them; the meshes stay warm for the next shot. */
+  function reset(){
+    sparks.length = 0; fire.length = 0; smoke.length = 0; debris.length = 0; rings.length = 0;
+    sparkPool.length = 0;
+    for(const m of [sparkMesh, sparkLine, fireMesh, fireLine, smokeMesh, smokeLine, debrisMesh, ringMesh]){
+      if(!m) continue;
+      if(m.isInstancedMesh){
+        m.count = 0;
+        if(m.instanceMatrix) m.instanceMatrix.needsUpdate = true;
+      }
+    }
+    if(ringMesh) ringMesh.material.opacity = 0;
+  }
+
+  return { sparks: spawnSparks, explosion: spawnExplosion, update, clear, reset };
 })();
 window.CartoonFX = CartoonFX;

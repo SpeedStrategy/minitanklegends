@@ -116,8 +116,12 @@ const Menu = {
        or 90% keeps it -- the migration must not fight the settings screen. */
     if(this.settings && !this.settings.camDefaultsV2){
       this.settings.camDefaultsV2 = true;
-      if(typeof this.settings.camPitchIdx !== 'number') this.settings.camPitchIdx = 0;
-      else if(this.settings.camPitchIdx === 4) this.settings.camPitchIdx = 0;   // old default 85°
+      /* The default is an INDEX into CONFIG.CAM_PITCH_OPTIONS, and that list
+         gained 20° and 30° at the front -- index 0 now means 20°, so the
+         fallback has to name the 40° default instead of the number zero. */
+      const pitchDef = (typeof CONFIG !== 'undefined' && typeof CONFIG.CAM_PITCH_DEFAULT_IDX === 'number') ? CONFIG.CAM_PITCH_DEFAULT_IDX : 0;
+      if(typeof this.settings.camPitchIdx !== 'number') this.settings.camPitchIdx = pitchDef;
+      else if(this.settings.camPitchIdx === 4) this.settings.camPitchIdx = pitchDef;   // old default 85°
       if(this.settings.xrayOpacity == null || this.settings.xrayOpacity === 0.92) this.settings.xrayOpacity = 0.22;
       if(!this.settings.zoomMode) this.settings.zoomMode = 'distance';
       try { saveSettings(this.settings); } catch(e){}
@@ -146,6 +150,7 @@ const Menu = {
     try { this._renderProfile(); } catch(e){}
     try { this._applyBackgrounds(); } catch(e){}
     try { this._wireEsc(); } catch(e){}
+    try { this._wireKeyboardScroll(); } catch(e){ console.error('Menu._wireKeyboardScroll failed:', e); }
     try { this._wireBackKey(); } catch(e){ console.error('Menu._wireBackKey failed:', e); }
     try { this._liftBackButtons(); } catch(e){ console.error('Menu._liftBackButtons failed:', e); }
     try { this._wireMobileBack(); } catch(e){}
@@ -770,14 +775,33 @@ const Menu = {
     }
     // Unmount MissionsBG particle animation when leaving missions menu
     if(id !== 'menu-missions' && window.MissionsBG) window.MissionsBG.unmount();
+    /* A SCREEN ID THAT DOES NOT EXIST MUST NOT BLANK THE UI.
+
+       _switch() hides EVERY .menu first and reveals the target afterwards. A
+       stale or misspelled id therefore did not just fail to open a screen: the
+       getElementById() returned null, classList threw, and the player was left
+       on an empty menu background with nothing on it and no way back except a
+       reload. Refuse before anything has been hidden. */
+    const _screen = document.getElementById(id);
+    if(!_screen){
+      console.warn('[menu] no such screen:', id);
+      return;
+    }
     const _switch = () => {
       document.querySelectorAll('.menu').forEach(m=> m.classList.add('hidden'));
+      /* The clan briefing is an overlay over the clan screen, not a screen of its
+         own, so it has to come down with it — otherwise navigating away leaves
+         it floating over the hangar. */
+      if(id !== 'menu-clans'){
+        const _ci = document.getElementById('clan-intro');
+        if(_ci) _ci.classList.add('hidden');
+      }
       if(this._collectionsKeyHandler){
         window.removeEventListener('keydown', this._collectionsKeyHandler);
         this._collectionsKeyHandler = null;
       }
-      document.getElementById(id).classList.remove('hidden');
-      if(!opts.skipReveal) document.getElementById(id).classList.add('cinematic-menu');
+      _screen.classList.remove('hidden');
+      if(!opts.skipReveal) _screen.classList.add('cinematic-menu');
       document.getElementById('hud').classList.add('hidden');
       document.getElementById('ui-layer').classList.remove('game-active');
     };
@@ -823,7 +847,32 @@ const Menu = {
       try { this._renderWinBoxes(); } catch(e){}
       Audio.playMusic('assets/menu.mp3');
       if(!this._customMenuActive()){
-        if(!(window.Garage && Garage.active)) this._startMainPreview();
+        /* `active` is not the same question as "is the preview already in this
+           menu". A WARM instance is active during boot, parked in the loading
+           screen: counting it here meant the main menu decided its preview was
+           already running and never claimed it, so the live hangar stayed
+           behind a hidden loading screen. It has to be started (which adopts
+           the warm instance) exactly once. */
+        const previewRunning = !!(window.Garage && Garage.active && !Garage.warmActive);
+        /* BUILT BEHIND THE MENU, NOT IN FRONT OF IT.
+
+           _startMainPreview() builds the hangar synchronously: a 4 MB GLB, a
+           renderer, textures, lights. Calling it here meant this function -- the
+           one that has just un-hidden the main menu -- did not return until all
+           of that was done, so the menu could not paint until the hangar had
+           been built. Leaving a match therefore sat on the old screen for the
+           whole build before flipping to a finished-looking menu.
+
+           Nothing on this screen is waiting on the preview, so it is scheduled
+           for after the first paint. The token makes a later call supersede
+           this one: navigating away and back twice can never leave two builds
+           racing each other. */
+        if(!previewRunning) this._scheduleMainPreview();
+      } else if(window.Garage && Garage.warmActive){
+        /* An edited main menu has no preview host to adopt into, so the warm
+           instance would sit in a hidden loading screen holding a WebGL
+           context forever. Let it go; it is a warm start, not a promise. */
+        try { Garage.stop(); } catch(e){}
       }
       if(this._customMenuActive()) this._renderCustomMainMenu();
       else this._restoreDefaultMainMenu();
@@ -831,6 +880,13 @@ const Menu = {
     }
     if(id === 'menu-clans'){
       this._renderClanLanding();
+      this._wireClanIntroHelp();
+      this._maybeShowClanIntro();
+    }
+    if(id === 'menu-settings'){
+      /* The panels are rendered once at boot, before this screen is ever shown;
+         decorating here means the first look is already the card grid. */
+      this._decorateSettings();
     }
     if(id === 'menu-store'){
       Audio.playMusic('assets/shop/shop.mp3');
@@ -1264,15 +1320,24 @@ const Menu = {
         this._statTile('Account created', created) +
         this._statTile('Time played', playStr) +
         this._statTile('Tanks owned', tanksOwned + ' / ' + totalTanks) +
-        this._statTile('Battles', (s.stats.battles || 0) + '', '🏆') +
-        this._statTile('Victories', (s.stats.wins || 0) + '', '⭐') +
+        this._statTile('Battles', (s.stats.battles || 0) + '', 'trophy') +
+        this._statTile('Victories', (s.stats.wins || 0) + '', 'star') +
         '<div class="stat-tile"><div class="stat-label">Gold</div><div class="stat-value"><img class="cur-img cur-lg" src="assets/currency/gold.webp" alt="gold"> ' + gold + '</div></div>' +
         '<div class="stat-tile"><div class="stat-label">Cash</div><div class="stat-value"><img class="cur-img cur-lg" src="assets/currency/cash.webp" alt="cash"> ' + cash + '</div></div>' +
         '<div class="stat-tile"><div class="stat-label">Coins</div><div class="stat-value"><img class="cur-img cur-lg" src="assets/currency/coin.webp" alt="coins"> ' + coins + '</div></div>';
     }
   },
-  _statTile(label, value, emoji){
-    return '<div class="stat-tile"><div class="stat-label">' + (emoji ? emoji + ' ' : '') + label + '</div><div class="stat-value">' + value + '</div></div>';
+  /* The icon argument used to be an emoji character. Emoji are a font, not an
+     icon: they change shape per OS, carry their own colour and ignore the tile's
+     tint. These are the same two glyphs drawn as inline SVG at currentColor. */
+  _statTile(label, value, icon){
+    const P = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+    const shapes = {
+      trophy: '<path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 5.5H4.5V8A3.5 3.5 0 0 0 8 11.5M17 5.5h2.5V8A3.5 3.5 0 0 1 16 11.5"/><path d="M12 14v3M9 20h6M10 17h4"/>',
+      star:   '<path d="m12 3.4 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8L3.5 9.6l5.9-.9z"/>',
+    };
+    const svg = (icon && shapes[icon]) ? '<svg class="stat-ico" viewBox="0 0 24 24" ' + P + '>' + shapes[icon] + '</svg>' : '';
+    return '<div class="stat-tile"><div class="stat-label">' + svg + label + '</div><div class="stat-value">' + value + '</div></div>';
   },
   showHUD(){
     if(this._shopTimer){ clearInterval(this._shopTimer); this._shopTimer = null; }
@@ -1458,7 +1523,7 @@ const Menu = {
     };
     document.getElementById('bigmap-close').onclick = ()=>{
       document.getElementById('bigmap').classList.add('hidden');
-      if(this.game && this.game.cameraMode === 'dynamic'){
+      if(this.game && this.game._needsPointerLock && this.game._needsPointerLock()){
         const c = this.game.renderer && this.game.renderer.domElement;
         if(c) c.requestPointerLock();
       }
@@ -1501,6 +1566,34 @@ const Menu = {
     document.querySelectorAll('.gm-card').forEach(card => {
       card.onclick = ()=> this._selectGamemode(card.dataset.gamemode);
     });
+    /* TRAINING IS NOT A MODE. Clicking its card opens the two choices instead of
+       selecting anything: the lesson (always the course) and free practice on
+       the same Testgrounds range with no objectives. Both close the menu first,
+       because startTutorial starts a battle and a panel left open would sit on
+       top of the tank — the same rule the settings Tutorial button follows. */
+    const trainCard = document.getElementById('gm-card-training');
+    if(trainCard){
+      trainCard.addEventListener('click', (e)=>{
+        if(e.target.closest('.gm-train-btn')) return;
+        if(Audio && Audio.click) Audio.click();
+        trainCard.classList.toggle('train-open');
+      });
+      const startTrain = (withTutorial) => {
+        if(!(window.Tutorial && Tutorial.startTraining)){ this.toast('Training is not available'); return; }
+        trainCard.classList.remove('train-open');
+        this.show('menu-main');
+        Tutorial.startTraining(withTutorial);
+      };
+      const tutBtn = document.getElementById('gm-train-tutorial');
+      if(tutBtn) tutBtn.onclick = (e)=>{ e.stopPropagation(); if(Audio && Audio.click) Audio.click(); startTrain(true); };
+      const testBtn = document.getElementById('gm-train-test');
+      if(testBtn) testBtn.onclick = (e)=>{ e.stopPropagation(); if(Audio && Audio.click) Audio.click(); startTrain(false); };
+      /* Leaving the screen drops the open panel, so coming back never shows the
+         two buttons floating over a card nobody clicked. */
+      document.addEventListener('click', (e)=>{
+        if(!trainCard.contains(e.target)) trainCard.classList.remove('train-open');
+      }, true);
+    }
     /* Only modes that actually have a card can be selected. This also stops a
        mode card being clicked while the map vote is open, which used to stack a
        second mode start on top of the one already loading. */
@@ -1707,10 +1800,12 @@ const Menu = {
     cam.lookAt(0, 0, 0);
     this._previewCamera = cam;
 
-    const renderer = new THREE.WebGLRenderer({antialias: true, alpha: false});
+    /* Same phone budget as the main-menu preview — see _isLowPowerPreview. */
+    const lowPower = this._isLowPowerPreview();
+    const renderer = new THREE.WebGLRenderer({antialias: !lowPower, alpha: false});
     renderer.setSize(W, H);
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-    renderer.shadowMap.enabled = true;
+    renderer.setPixelRatio(lowPower ? 1 : Math.min(devicePixelRatio, 2));
+    renderer.shadowMap.enabled = !lowPower;
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
     this._previewRenderer = renderer;
@@ -1748,7 +1843,8 @@ const Menu = {
     bodyMesh.castShadow = true;
     bodyMesh.receiveShadow = true;
     previewTank.add(bodyMesh);
-    try{ previewTank.add(Tank.createOutlineMesh(bodyMesh, undefined, true)); }catch(e){}
+    try{ previewTank.add(Tank.createOutlineMesh(bodyMesh, null, false)); }catch(e){}
+    try{ if(typeof Tank !== 'undefined') Tank.prototype._addCreaseLines.call(null, bodyMesh); }catch(e){}
     // Treads
     const treadMat = Toon.mat({color: 0x222226});
     [-1, 1].forEach(s => {
@@ -1768,7 +1864,8 @@ const Menu = {
     turretMesh.position.y = tDef.h/2;
     turretMesh.castShadow = true;
     turretGroup.add(turretMesh);
-    try{ turretGroup.add(Tank.createOutlineMesh(turretMesh, undefined, true)); }catch(e){}
+    try{ turretGroup.add(Tank.createOutlineMesh(turretMesh, null, false)); }catch(e){}
+    try{ if(typeof Tank !== 'undefined') Tank.prototype._addCreaseLines.call(null, turretMesh); }catch(e){}
 
     // Barrel
     const barrelMat = Toon.mat({color: 0x2a2a2e});
@@ -1825,6 +1922,43 @@ const Menu = {
   _mainPreviewLoopId: null,
   _mainPreviewTurretGroup: null,
 
+  /* Run _startMainPreview once the menu has actually painted. See the call in
+     _postMenuShow: the build is heavy and nothing here waits on it. */
+  _scheduleMainPreview(){
+    const token = (this._previewToken = (this._previewToken || 0) + 1);
+    const run = () => {
+      if(token !== this._previewToken) return;              /* superseded */
+      const main = document.getElementById('menu-main');
+      if(!main || main.classList.contains('hidden')) return; /* left again */
+      if(window.Garage && Garage.active && !Garage.warmActive) return;
+      try { this._startMainPreview(); } catch(e){ console.warn('Main preview:', e); }
+    };
+    /* Two frames: the first lets the class change from _postMenuShow lay out,
+       the second runs after that layout has been painted. The timeout is the
+       fallback for a hidden tab, where rAF does not run at all. */
+    setTimeout(() => {
+      if(token !== this._previewToken) return;
+      if(typeof requestAnimationFrame === 'function') requestAnimationFrame(() => requestAnimationFrame(run));
+      else run();
+    }, 0);
+  },
+
+  /* IS THIS A PHONE / TABLET?
+
+     Asked by both menu previews before they build a WebGL renderer. The menu
+     preview is on screen the whole time a player is in the garage, and it was
+     building a 2x-pixel-ratio, MSAA, shadow-casting scene at 60 fps — on a phone
+     that is several times the cost of an actual battle, spent on a decorative
+     turntable. `is-mobile` is set at boot by _detectPlatform, and the media
+     query catches a browser that lied about its platform. */
+  _isLowPowerPreview(){
+    try {
+      if(document.body && document.body.classList.contains('is-mobile')) return true;
+      if(window.matchMedia && window.matchMedia('(pointer: coarse)').matches) return true;
+      return /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '');
+    } catch(e){ return false; }
+  },
+
   _startMainPreview(){
     const host = document.getElementById('main-menu-preview-canvas');
     if(!host) return;
@@ -1849,13 +1983,32 @@ const Menu = {
        never be more than one preview renderer, no matter how the player
        navigates. */
     this._stopMainPreview();
-    // Default: the classic void scene with a drifting tank (legacy preview).
-    // Switch to the WoT-style garage by typing 'garage' in the Codes menu.
-    const wantGarage = localStorage.getItem('tankparty_garage_preview') === '1';
+    // v1.02: the WoT-style garage IS the main-menu preview. Typing 'garage' in
+    // the Codes menu now switches it OFF (stored as '0'), which is the only way
+    // to get the old void-tank preview back.
+    /* DEV BUILDS ONLY. The hangar is an early-access feature: production
+       (tanklg.pages.dev) keeps the classic preview, and the garage appears
+       only on the /dev deployment. Localhost and file:// count as dev so the
+       feature can be worked on offline. */
+    const _devBuild = /\/dev(\/|$)/.test(location.pathname)
+      || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)
+      || location.protocol === 'file:';
+    const wantGarage = _devBuild && localStorage.getItem('tankparty_garage_preview') !== '0';
     if(wantGarage && window.Garage){
       const def = TANKS && (TANKS[this.settings.selectedTank] || TANKS.coolbuddy);
+      const tankId = def ? this.settings.selectedTank : 'coolbuddy';
       try{
-        if(Garage.start(host, def ? this.settings.selectedTank : 'coolbuddy') !== false) return;
+        /* THE LOADING SCREEN'S GARAGE IS THIS ONE.
+
+           boot builds the hangar behind the progress bar (Garage.warmLoadingScreen),
+           and that instance is moved in here rather than thrown away and
+           rebuilt: same canvas, same textures, same camera, no second 4 MB
+           load and no flash of the still at the hand-over. adopt() answers
+           false when there is nothing to move -- no warm instance, or the
+           player is on a different tank now -- and the normal start takes
+           over from there. */
+        if(Garage.adopt && Garage.adopt(host, tankId)) return;
+        if(Garage.start(host, tankId) !== false) return;
       }catch(e){ console.warn('Garage start failed:', e); }
     }
     this._startMainPreviewLegacy(host);
@@ -1925,13 +2078,20 @@ const Menu = {
     cam.lookAt(0, 1.2, 0);
     this._mainPreviewCam = cam;
 
-    const renderer = new THREE.WebGLRenderer({antialias: true, alpha: true});
+    /* ONE PIXEL PER CSS PIXEL ON A PHONE. The preview is a tank on an empty
+       floor behind a menu: at DPR 2 on a 1080p phone that is 4x the fragments
+       for detail nobody can resolve through a blur of menu panels, and it was
+       the single biggest reason the garage stuttered. Desktop keeps its 2x and
+       MSAA exactly as before. */
+    const lowPower = this._isLowPowerPreview();
+    const renderer = new THREE.WebGLRenderer({antialias: !lowPower, alpha: true});
     renderer.setClearColor(0x000000, 0);
     renderer.setSize(W, H);
-    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    renderer.setPixelRatio(lowPower ? 1 : Math.min(devicePixelRatio, 2));
     host.innerHTML = '';
     host.appendChild(renderer.domElement);
     this._mainPreviewRenderer = renderer;
+    this._mainPreviewLowPower = lowPower;
 
     const hemi = new THREE.HemisphereLight(0xdfeaff, 0xbbbbbb, 0.8);
     scene.add(hemi);
@@ -1953,7 +2113,7 @@ const Menu = {
     let modelLoaded = false;
     let tankObj = null;
     try {
-      tankObj = new Tank(Object.assign({}, def, { playAnims: false }), { physicsWorld: null, preview: true });
+      tankObj = new Tank(Object.assign({}, def, { playAnims: false }), { physicsWorld: null, materials: 'webgl', meshOutlines: true });
     } catch(err){ console.warn('Preview tank build failed:', err); tankObj = null; }
     if(tankObj && tankObj.root){
       this._mainPreviewTankObj = tankObj;
@@ -1990,7 +2150,8 @@ const Menu = {
       bodyMesh.position.y = b.h/2;
       bodyMesh.castShadow = true;
       previewTank.add(bodyMesh);
-      try{ previewTank.add(Tank.createOutlineMesh(bodyMesh, undefined, true)); }catch(e){}
+      try{ previewTank.add(Tank.createOutlineMesh(bodyMesh, null, false)); }catch(e){}
+    try{ if(typeof Tank !== 'undefined') Tank.prototype._addCreaseLines.call(null, bodyMesh); }catch(e){}
     }
     
     scene.add(previewTank);
@@ -2001,6 +2162,10 @@ const Menu = {
     let t = 0;
     let heading = 0;
     const turnSpeed = 1.5;
+    /* Draw every other frame on a phone — see the renderer above. The UPDATE
+       still runs every frame, so the tank drives at the same speed it always
+       did; only the GPU work is halved. */
+    let skipDraw = false;
 
     const loop = () => {
       if(!this._mainPreviewTrails){ cancelAnimationFrame(this._mainPreviewLoopId); return; }
@@ -2074,6 +2239,10 @@ const Menu = {
         old.mesh.material.dispose();
       }
 
+      if(lowPower){
+        skipDraw = !skipDraw;
+        if(skipDraw) return;
+      }
       renderer.render(scene, cam);
     };
 
@@ -2092,7 +2261,13 @@ const Menu = {
   },
 
   _stopMainPreview(){
-    if(window.Garage) Garage.stop();
+    /* A warm instance is the loading screen's, not this menu's: it is started
+       during boot, before the menu exists, and _startMainPreview moves it in
+       instead of stopping it. Without this guard every boot would kill the
+       garage it had just built and then rebuild it two seconds later -- the
+       exact cost the warm start exists to remove. Once adopted, warmActive is
+       false again and every other call site stops it as before. */
+    if(window.Garage && !Garage.warmActive) Garage.stop();
     if(this._mainPreviewTankObj){ try { this._mainPreviewTankObj.dispose(); } catch(e){} this._mainPreviewTankObj = null; }
     if(this._mainPreviewResizeHandler){
       window.removeEventListener('resize', this._mainPreviewResizeHandler);
@@ -2134,9 +2309,12 @@ const Menu = {
   },
 
   toggleMainPreviewMode(){
-    const on = localStorage.getItem('tankparty_garage_preview') === '1';
-    localStorage.setItem('tankparty_garage_preview', on ? '0' : '1');
-    this.toast(on ? 'Main menu preview: classic void tank' : 'Main menu preview: garage');
+    /* The garage ships ON, so the stored flag is a veto rather than a request:
+       only '0' turns it off, and anything else (including nothing at all) shows
+       the hangar. */
+    const off = localStorage.getItem('tankparty_garage_preview') === '0';
+    localStorage.setItem('tankparty_garage_preview', off ? '1' : '0');
+    this.toast(off ? 'Main menu preview: garage' : 'Main menu preview: classic void tank');
     if(window.Garage){ try{ Garage.stop(); }catch(e){} }
     this._stopMainPreview();
     this._startMainPreview();
@@ -2257,6 +2435,80 @@ const Menu = {
       // No menu open — toggle ESC/pause menu during gameplay
       if(self.game && self.game.running){
         self.toggleEsc();
+      }
+    });
+  },
+  /* KEYBOARD SCROLL — every scrollable panel in the game can be scrolled with
+     the arrow keys / PageUp / PageDown / Home / End instead of grabbing the
+     scrollbar thumb with the mouse. Only acts while a menu or the pause menu is
+     open, so gameplay keeps its own bindings. The target is the scrollable
+     element under the cursor (or the focused element's scrollable ancestor, or
+     the first scrollable container in the open menu). */
+  _wireKeyboardScroll(){
+    const self = this;
+    let lastMouse = { x: Math.round(window.innerWidth / 2), y: Math.round(window.innerHeight / 2) };
+    window.addEventListener('mousemove', function(e){ lastMouse.x = e.clientX; lastMouse.y = e.clientY; }, { passive: true });
+
+    function isScrollable(el){
+      if(!el || el === document || el === document.body || el === document.documentElement) return false;
+      let st;
+      try { st = getComputedStyle(el); } catch(e){ return false; }
+      const oy = st.overflowY, ox = st.overflowX;
+      const canY = (oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 2;
+      const canX = (ox === 'auto' || ox === 'scroll') && el.scrollWidth > el.clientWidth + 2;
+      return canY || canX;
+    }
+    function findScrollable(){
+      let el = document.activeElement;
+      while(el && el !== document.body && el !== document.documentElement){
+        if(isScrollable(el)) return el;
+        el = el.parentElement;
+      }
+      try {
+        let under = document.elementFromPoint(lastMouse.x, lastMouse.y);
+        while(under && under !== document.body && under !== document.documentElement){
+          if(isScrollable(under)) return under;
+          under = under.parentElement;
+        }
+      } catch(e){}
+      const menu = document.querySelector('.menu:not(.hidden)');
+      if(menu){
+        const all = menu.querySelectorAll('*');
+        for(let i = 0; i < all.length; i++){ if(isScrollable(all[i])) return all[i]; }
+      }
+      const esc = document.getElementById('esc-menu');
+      if(esc && !esc.classList.contains('hidden')){
+        const all2 = esc.querySelectorAll('*');
+        for(let i = 0; i < all2.length; i++){ if(isScrollable(all2[i])) return all2[i]; }
+      }
+      return null;
+    }
+
+    window.addEventListener('keydown', function(e){
+      if(e.defaultPrevented) return;
+      if(document.activeElement && /input|textarea/i.test(document.activeElement.tagName)) return;
+      const menuOpen = !!document.querySelector('.menu:not(.hidden)');
+      const escOpen = !!(document.getElementById('esc-menu') && !document.getElementById('esc-menu').classList.contains('hidden'));
+      if(!menuOpen && !escOpen) return;
+      const key = e.key;
+      const scrollKeys = ['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','PageUp','PageDown','Home','End'];
+      if(scrollKeys.indexOf(key) === -1) return;
+      const target = findScrollable();
+      if(!target) return;
+      const step = 80;
+      let dx = 0, dy = 0;
+      if(key === 'ArrowUp') dy = -step;
+      else if(key === 'ArrowDown') dy = step;
+      else if(key === 'ArrowLeft') dx = -step;
+      else if(key === 'ArrowRight') dx = step;
+      else if(key === 'PageUp') dy = -(target.clientHeight * 0.85);
+      else if(key === 'PageDown') dy = (target.clientHeight * 0.85);
+      else if(key === 'Home'){ target.scrollTop = 0; target.scrollLeft = 0; e.preventDefault(); return; }
+      else if(key === 'End'){ target.scrollTop = target.scrollHeight; target.scrollLeft = target.scrollWidth; e.preventDefault(); return; }
+      if(dx || dy){
+        target.scrollTop += dy;
+        target.scrollLeft += dx;
+        e.preventDefault();
       }
     });
   },
@@ -2538,7 +2790,7 @@ const Menu = {
   _resumeGame(){
     this._closeEsc();
     // Re-lock pointer when resuming gameplay
-    if(this.game && this.game.cameraMode === 'dynamic'){
+    if(this.game && this.game._needsPointerLock && this.game._needsPointerLock()){
       const c = this.game.renderer && this.game.renderer.domElement;
       if(c) c.requestPointerLock();
     }
@@ -2552,7 +2804,7 @@ const Menu = {
     if(isMobile){
       const info = document.createElement('div');
       info.className = 'bind-row touch-controls-hint';
-      info.innerHTML = '<div class="bl"><b>Touch controls</b><br><span class="hint">Left joystick: drive &amp; turn the hull — like W / A / S / D on PC<br>Right joystick: aim the turret &amp; fire<br>The camera is locked behind your tank hull</span></div>';
+      info.innerHTML = '<div class="bl"><b>Touch controls</b><br><span class="hint">Left joystick: drive &amp; turn the hull — like W / A / S / D on PC<br>Right joystick: aim the turret &amp; fire<br>The camera follows your turret&rsquo;s aim</span></div>';
       wrap.appendChild(info);
       return;
     }
@@ -3067,6 +3319,131 @@ const Menu = {
     g.fillText('50 m', x50 + 4, 14);
   },
 
+  /* ============================================================================
+     SETTINGS CHROME — the tab icons and the compact card grid.
+     ---------------------------------------------------------------------------
+     The panels below this point are unchanged: every control keeps its id, its
+     handler and its label text, because they were all written against those ids
+     long before this file had a look. What changes is the SHELL around them:
+
+       * each tab in the rail gets an inline SVG icon (asset-free, recolours with
+         the tab's own colour) instead of a line of dashed ASCII text;
+       * every panel's children are re-grouped into `.set-card` tiles, one card
+         per labelled control, so the screen reads as a grid of settings instead
+         of one very long horizontal form.
+
+     The grouping is done HERE rather than by rewriting seven render functions,
+     and it is re-applied by a MutationObserver whenever one of those functions
+     replaces its panel's innerHTML (the camera and graphics panels redraw
+     themselves on every pick). Moving nodes into cards keeps their handlers
+     attached — nothing is cloned.
+     ========================================================================= */
+
+  _settingsIconSVG(key){
+    const P = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';
+    const shapes = {
+      controls: '<rect x="2.5" y="6.5" width="19" height="11" rx="3"/><path d="M6.5 10.2h.01M10 10.2h.01M13.5 10.2h.01M17 10.2h.01M8 14h8"/>',
+      aim:      '<circle cx="12" cy="12" r="7.6"/><path d="M12 2.2v4M12 17.8v4M2.2 12h4M17.8 12h4"/><circle cx="12" cy="12" r="1.4"/>',
+      view:     '<path d="M2.2 12S6 5.6 12 5.6 21.8 12 21.8 12 18 18.4 12 18.4 2.2 12 2.2 12z"/><circle cx="12" cy="12" r="3"/>',
+      xray:     '<path d="m12 3 9 4.8-9 4.8-9-4.8z"/><path d="m3 12.6 9 4.8 9-4.8M3 16.8l9 4.8 9-4.8"/>',
+      camera:   '<path d="M3.6 8h3.2l1.6-2.3h7.2L17.2 8h3.2a1.6 1.6 0 0 1 1.6 1.6v7.8a1.6 1.6 0 0 1-1.6 1.6H3.6A1.6 1.6 0 0 1 2 17.4V9.6A1.6 1.6 0 0 1 3.6 8z"/><circle cx="12" cy="13.3" r="3.4"/>',
+      graphics: '<path d="M4 7h9M18 7h2M4 12h3.5M12.5 12H20M4 17h9M18 17h2"/><circle cx="15.5" cy="7" r="2.2"/><circle cx="10" cy="12" r="2.2"/><circle cx="15.5" cy="17" r="2.2"/>',
+      other:    '<rect x="3.4" y="3.4" width="7.2" height="7.2" rx="1.7"/><rect x="13.4" y="3.4" width="7.2" height="7.2" rx="1.7"/><rect x="3.4" y="13.4" width="7.2" height="7.2" rx="1.7"/><rect x="13.4" y="13.4" width="7.2" height="7.2" rx="1.7"/>',
+    };
+    const body = shapes[key] || shapes.other;
+    return '<svg viewBox="0 0 24 24" ' + P + ' aria-hidden="true">' + body + '</svg>';
+  },
+
+  _decorateSettingsTabs(){
+    const tabs = document.querySelectorAll('#menu-settings .settings-tab');
+    tabs.forEach((tab, i) => {
+      if(tab.dataset.iconDone === '1') return;
+      tab.dataset.iconDone = '1';
+      const key = tab.dataset.tab || 'other';
+      /* The authored labels are "-- Controls --" etc.; the dashes were the old
+         decoration and there is a real icon now. */
+      const label = (tab.textContent || '').replace(/^--\s*/, '').replace(/\s*--$/, '').trim() || key;
+      tab.innerHTML =
+        '<span class="settings-tab-idx">' + String(i + 1).padStart(2, '0') + '</span>' +
+        '<span class="settings-tab-ico">' + this._settingsIconSVG(key) + '</span>' +
+        '<span class="settings-tab-label">' + label + '</span>';
+    });
+    if(!this._settingsObserver && window.MutationObserver){
+      const host = document.querySelector('#menu-settings .settings-content');
+      if(host){
+        this._settingsObserver = new MutationObserver(() => this._decorateSettingsCards());
+        this._settingsObserver.observe(host, { childList: true, subtree: true });
+      }
+    }
+  },
+
+  /* Re-group one panel's children into cards. Idempotent: a panel whose children
+     are all cards is already done. */
+  _decorateSettingsCards(){
+    const panels = document.querySelectorAll('#menu-settings .tab-content');
+    if(!panels.length) return;
+    const obs = this._settingsObserver;
+    const host = document.querySelector('#menu-settings .settings-content');
+    if(obs) obs.disconnect();
+    panels.forEach(panel => {
+      /* THE ROWS ARE ONE LEVEL DOWN IN MOST PANELS.
+
+         Every render function writes into a named wrapper (#aim-settings,
+         #view-settings, …), so the panel's only child is that wrapper. Walk the
+         single-child chain and cardify ITS children — the wrapper has to stay in
+         the DOM, because the next render replaces its innerHTML and would have
+         nothing to write into otherwise. The wrapper becomes the grid. */
+      let host = panel;
+      while(host.children.length === 1 &&
+            host.children[0].tagName === 'DIV' &&
+            !host.children[0].classList.contains('seg') &&
+            !host.children[0].classList.contains('set-card')){
+        host = host.children[0];
+      }
+      host.classList.add('set-grid');
+      const kids = Array.prototype.slice.call(host.children);
+      if(!kids.length) return;
+      if(kids.every(k => k.classList.contains('set-card'))) return;
+      /* What CONTINUES a card rather than starting a new one: the control under
+         its own label, the segmented picker under its label, a hint under a
+         picker, and the action rows. Everything else begins a card. */
+      const isCont = (el) => {
+        const c = el.classList;
+        if(el.tagName === 'INPUT' || el.tagName === 'BUTTON') return true;
+        return c.contains('seg') || c.contains('hint') || c.contains('aim-styles-panel') ||
+               c.contains('settings-action-row') || c.contains('offline-progress') ||
+               c.contains('set-cont');
+      };
+      const cards = [];
+      let cur = null;
+      kids.forEach(el => {
+        /* A container that renders itself empty (the mobile-only camera block on
+           desktop) would otherwise leave a blank card in the grid. */
+        if(el.tagName === 'DIV' && !el.children.length && !(el.textContent || '').trim() && !el.classList.contains('seg')) return;
+        if(!cur || !isCont(el)){
+          cur = document.createElement('div');
+          cur.className = 'set-card';
+          /* A bare block (the keybind list, the mobile camera block, the whole
+             offline panel) is a full-width card, not a tile. */
+          if(el.tagName === 'DIV' && !el.classList.contains('seg')) cur.classList.add('set-card-wide');
+          if(el.tagName === 'LABEL' && el.querySelector('input[type=checkbox]')) cur.classList.add('set-card-toggle');
+          if(el.classList.contains('hint')) cur.classList.add('set-card-wide');
+          cards.push(cur);
+        }
+        cur.appendChild(el);
+      });
+      const frag = document.createDocumentFragment();
+      cards.forEach(c => frag.appendChild(c));
+      host.appendChild(frag);
+    });
+    if(obs && host) obs.observe(host, { childList: true, subtree: true });
+  },
+
+  _decorateSettings(){
+    try { this._decorateSettingsTabs(); } catch(e){ console.warn('[settings] tabs:', e); }
+    try { this._decorateSettingsCards(); } catch(e){ console.warn('[settings] cards:', e); }
+  },
+
   /* Tab switching for settings */
   _wireSettingsTabs(){
     document.querySelectorAll('.settings-tab').forEach(tab => {
@@ -3076,6 +3453,9 @@ const Menu = {
         document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
         const content = document.getElementById('tab-' + tab.dataset.tab);
         if(content) content.classList.add('active');
+        /* The newly shown panel may never have been decorated (or was rebuilt
+           while hidden); a fresh pass also replays the card entrance animation. */
+        try { this._decorateSettingsCards(); } catch(e){}
         /* THE OTHER PANEL IS REBUILT ON ENTRY.
 
            It was drawn once at page load, which was fine while everything on it
@@ -3085,6 +3465,10 @@ const Menu = {
            announcing whichever tank was selected when the page booted. */
         if(tab.dataset.tab === 'other'){
           try { this._renderOtherSettings(); } catch(e){ console.warn('[settings] other panel:', e); }
+        } else if(this._offlineUnsub){
+          /* Leaving the tab closes the offline row's subscription too. */
+          try { this._offlineUnsub(); } catch(e){}
+          this._offlineUnsub = null;
         }
       };
     });
@@ -3157,7 +3541,7 @@ const Menu = {
     const pitchIdx = (typeof this.settings.camPitchIdx === 'number') ? this.settings.camPitchIdx : 0;
     /* No hardcoded degree list: the options ARE config.js CAM_PITCH_OPTIONS,
        so adding an angle there adds a button here. */
-    const pitchOpts = (typeof CONFIG !== 'undefined' && CONFIG.CAM_PITCH_OPTIONS) || [40, 45, 50, 60, 80, 85];
+    const pitchOpts = (typeof CONFIG !== 'undefined' && CONFIG.CAM_PITCH_OPTIONS) || [20, 30, 40, 45, 50, 60, 80, 85];
     const pitchNames = pitchOpts.map(v => v + '°');
     const zoomAngle = (this.settings.zoomMode === 'angle');
     /* The dev-stage camera work added Rotation (Fixed / Follow hull) and a
@@ -3166,29 +3550,69 @@ const Menu = {
     const stage = (typeof this.settings.cameraStage === 'number') ? this.settings.cameraStage : 2;
     const stageNames = ['Closest', 'Close', 'Default', 'Far', 'Farther', 'Widest'];
     const follow = !!this.settings.camFollowHull;
+    const followT = !!this.settings.camFollowTurret;
+    const mb = this.settings.motionBlur || 'off';
+    const mbLine = this.settings.motionBlurLine || 'thin';
     wrap.innerHTML =
       '<label>Camera Angle</label>' +
-      '<div class="seg" style="display:grid; grid-template-columns:repeat(' + pitchNames.length + ',1fr); gap:4px;">' +
+      '<div class="seg" style="display:grid; grid-template-columns:repeat(' + Math.min(4, pitchNames.length) + ',1fr); gap:4px;">' +
         pitchNames.map((n, i) => '<div class="seg-opt' + (pitchIdx===i?' active':'') + '" data-campitch="' + i + '">' + n + '</div>').join('') +
       '</div>' +
-      '<div class="hint">How steeply the view looks down. 40° is the low, field-ahead view; 85° is almost straight down. The distance to the tank stays the same; only the angle changes.</div>' +
+      '<div class="hint">How steeply the view looks down. 20° and 30° are the flat, field-ahead views (40° is the default); 85° is almost straight down. The distance to the tank stays the same; only the angle changes.</div>' +
       '<label style="margin-top:16px">Wheel Zoom Changes</label>' +
       '<div class="seg" style="display:grid; grid-template-columns:repeat(2,1fr); gap:4px;">' +
         '<div class="seg-opt' + (zoomAngle?'':' active') + '" data-zoommode="distance">Distance</div>' +
         '<div class="seg-opt' + (zoomAngle?' active':'') + '" data-zoommode="angle">Angle</div>' +
       '</div>' +
-      '<div class="hint">Distance pulls the camera back over the six zoom steps. Angle parks it at one distance and scrolls through the camera angles above instead.</div>' +
+      '<div class="hint">Distance pulls the camera back over the six zoom steps, and the further stops also rise, so zooming out looks down on more of the field instead of only shrinking the tank. Angle parks it at one distance and scrolls through the camera angles above instead.</div>' +
       '<label style="margin-top:16px">Camera Rotation</label>' +
-      '<div class="seg" style="display:grid; grid-template-columns:repeat(2,1fr); gap:4px;">' +
-        '<div class="seg-opt' + (follow?'':' active') + '" data-camfollow="0">Fixed</div>' +
+      '<div class="seg" style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px;">' +
+        '<div class="seg-opt' + ((!follow && !followT)?' active':'') + '" data-camfollow="0">Fixed</div>' +
         '<div class="seg-opt' + (follow?' active':'') + '" data-camfollow="1">Follow hull</div>' +
+        '<div class="seg-opt' + (followT?' active':'') + '" data-camfollow="2">Follow turret</div>' +
       '</div>' +
-      '<div class="hint">Follow hull turns the view with your tank, so its front always points up the screen.</div>' +
+      '<div class="hint">Fixed keeps one view of the field. Follow hull turns the view with your tank, so its front always points up the screen. Follow turret turns it with your aim instead, keeping the barrel pointed up the screen — better for leading shots while driving sideways.</div>' +
       '<label style="margin-top:16px">Camera Zoom</label>' +
       '<div class="seg" style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px;">' +
         stageNames.map((n, i) => '<div class="seg-opt' + (stage===i?' active':'') + '" data-camstage="' + i + '">' + n + '</div>').join('') +
       '</div>' +
-      '<div class="hint">The scroll wheel (or a two-finger pinch) changes this during a match.</div>';
+      '<div class="hint">The scroll wheel (or a two-finger pinch) changes this during a match.</div>' +
+      /* MOTION BLUR. Lives in Camera because it is a property of the VIEW, not
+         of the graphics preset: the ink chain and shadow quality change what
+         the scene looks like, this changes how it feels to move. It is three
+         strengths rather than a slider because the effect is already a
+         judgement call — "Light / Medium / Strong" is answerable at a glance,
+         "0.62" is not. */
+      '<label style="margin-top:16px">Motion Blur</label>' +
+      '<div class="seg" style="display:grid; grid-template-columns:repeat(4,1fr); gap:4px;">' +
+        [['off','Off'],['light','Light'],['medium','Medium'],['strong','Strong']].map(function(o){
+          return '<div class="seg-opt' + (mb === o[0] ? ' active' : '') + '" data-mb="' + o[0] + '">' + o[1] + '</div>';
+        }).join('') +
+      '</div>' +
+      '<div class="hint">The picture smears behind a fast camera swing or a hard drive, and is perfectly sharp while the view is still. Off by default.</div>' +
+      '<label style="margin-top:16px">Trail Style</label>' +
+      '<div class="seg" style="display:grid; grid-template-columns:repeat(3,1fr); gap:4px;">' +
+        [['thin','Short'],['bold','Long'],['dense','Smooth']].map(function(o){
+          return '<div class="seg-opt' + (mbLine === o[0] ? ' active' : '') + '" data-mbline="' + o[0] + '">' + o[1] + '</div>';
+        }).join('') +
+      '</div>' +
+      '<div class="hint">How far that smear reaches: a tight short trail, a longer one, or many fine copies blended into a smooth one. Pairs with any strength above.</div>';
+    wrap.querySelectorAll('[data-mb]').forEach(el=>{
+      el.onclick = ()=>{
+        this.settings.motionBlur = el.dataset.mb;
+        saveSettings(this.settings);
+        if(this.game) this.game.applySettings(this.settings);
+        this._renderCameraSettings();
+      };
+    });
+    wrap.querySelectorAll('[data-mbline]').forEach(el=>{
+      el.onclick = ()=>{
+        this.settings.motionBlurLine = el.dataset.mbline;
+        saveSettings(this.settings);
+        if(this.game) this.game.applySettings(this.settings);
+        this._renderCameraSettings();
+      };
+    });
     wrap.querySelectorAll('[data-campitch]').forEach(el=>{
       el.onclick = ()=>{
         this.settings.camPitchIdx = +el.dataset.campitch;
@@ -3207,7 +3631,9 @@ const Menu = {
     });
     wrap.querySelectorAll('[data-camfollow]').forEach(el=>{
       el.onclick = ()=>{
-        this.settings.camFollowHull = el.dataset.camfollow === '1';
+        const pick = el.dataset.camfollow;
+        this.settings.camFollowHull = pick === '1';
+        this.settings.camFollowTurret = pick === '2';
         saveSettings(this.settings);
         if(this.game) this.game.applySettings(this.settings);
         this._renderCameraSettings();
@@ -3231,14 +3657,15 @@ const Menu = {
     wrap.innerHTML = `
       <label>Graphics Quality</label>
       <div class="seg">
+        <div class="seg-opt${q==='ultralow'?' active':''}" data-gfx="ultralow">Ultra Low</div>
+        <div class="seg-opt${q==='low'?' active':''}" data-gfx="low">Low</div>
         <div class="seg-opt${q==='default'?' active':''}" data-gfx="default">Default</div>
-        <div class="seg-opt${q==='fancy'?' active':''}" data-gfx="fancy">Fancy</div>
         <div class="seg-opt${q==='ultra'?' active':''}" data-gfx="ultra">Ultra</div>
       </div>
-      <div class="hint">Fancy enables ground shadows &amp; longer view distance.<br>
-        <b>Ultra</b> turns on the full particle set, the shader fireball, the biggest muzzle flash and
-        dense bullet trails, at the sharpest resolution. Ultra is very recommended to run with
-        <b>WebGPU</b> (Settings &rarr; Other), which handles it best.</div>`;
+      <div class="hint">Ultra Low: lowest resolution, no shadows.<br>
+        Low: no shadows.<br>
+        Default: adaptive medium quality with shadows.<br>
+        <b>Ultra</b>: volumetric sun light + atmosphere, full particles. Recommended with <b>WebGPU</b>.</div>`;
     wrap.querySelectorAll('[data-gfx]').forEach(el=>{
       el.onclick = ()=>{
         const pick = el.dataset.gfx;
@@ -3246,12 +3673,19 @@ const Menu = {
         el.classList.add('active');
         this.settings.graphicsQuality = pick;
         saveSettings(this.settings);
-        if(this.game) this.game.applySettings(this.settings);
+        /* Switching the quality tier must actually take effect — unlock the
+           one-shot graphics lock so applySettings() can re-run, instead of
+           silently saving a setting that never applies (which would lie to
+           the player). Low/Default/Ultra Low apply live, with no reload. */
+        if(this.game){ this.game._graphicsLocked = false; this.game.applySettings(this.settings); }
         if(pick === 'ultra'){
           const gpu = !!(navigator && navigator.gpu) && !(window._game && window._game._webgpuProbeDone && !window._game._webgpuAvailable);
-          const msg = 'ULTRA graphics is very recommended — your device runs it very well with ' +
-            (gpu ? 'WebGPU.' : 'WebGL 2 (this device reports no WebGPU support, so Ultra will still work).') +
-            '\n\nUltra needs the game to reload before it takes effect. Reload now?';
+          /* Ultra's volumetric sun light + atmosphere and higher shadow map
+             only take full effect after a reload. Be honest about that and
+             warn before reloading — never reload silently. */
+          const msg = 'ULTRA graphics is recommended — your device runs it ' +
+            (gpu ? 'very well with WebGPU.' : 'with WebGL 2 (no WebGPU support detected, Ultra still works).') +
+            '\n\nUltra needs the game to reload before it takes full effect.\n\nReload now? (Choosing \"Cancel\" keeps your current session; the setting is saved and applies on the next launch.)';
           if(confirm(msg)) location.reload();
         }
       };
@@ -3296,6 +3730,10 @@ const Menu = {
   _renderOtherSettings(){
     const wrap = document.getElementById('other-settings');
     if(!wrap) return;
+    /* The offline row subscribes to OfflinePack for live progress. Re-rendering
+       the panel builds a new row, so the old subscription has to go or every
+       settings click would stack one more listener on the same module. */
+    if(this._offlineUnsub){ try { this._offlineUnsub(); } catch(e){} this._offlineUnsub = null; }
     const camSen = Math.round(this.settings.cameraSensitivity != null ? this.settings.cameraSensitivity : 100);
     const sh = Math.round(this.settings.screenShake != null ? this.settings.screenShake : 100);
     const mf = this.settings.muzzleFx !== false;
@@ -3321,6 +3759,16 @@ const Menu = {
     const selDef = (typeof TANKS !== 'undefined') ? (TANKS[this.settings.selectedTank] || TANKS.coolbuddy) : null;
     const selName = selDef ? selDef.name : 'your selected tank';
     wrap.innerHTML = `
+      <label>Offline play</label>
+      <div class="settings-action-row">
+        <div class="hint" id="offline-pack-hint" style="margin:0">Checking what is already stored…</div>
+        <div class="settings-btn settings-btn-primary" id="btn-offline-pack" role="button" tabindex="0">Download offline pack</div>
+      </div>
+      <div class="offline-progress hidden" id="offline-pack-progress">
+        <div class="offline-bar"><i id="offline-pack-fill"></i></div>
+        <div class="offline-progress-text"><span id="offline-pack-pct">0%</span><span id="offline-pack-count"></span></div>
+      </div>
+      <div class="offline-link hidden" id="btn-offline-clear">Delete the offline files</div>
       <label>Tutorial</label>
       <div class="settings-action-row">
         <div class="hint" style="margin:0">Replays the Testgrounds lesson — look, drive, fire, targets, dummies and the live bot — with <b>${selName}</b>.
@@ -3363,7 +3811,15 @@ const Menu = {
       <div class="hint">Auto uses WebGL 2 — it measured faster than WebGPU on this game's shaders.
         WebGPU is here if you want to try it: pick it, reload, and the game starts on the WebGPU renderer.
         If the device cannot start it, the game falls back to WebGL 2 by itself. ${gpuOk?'':'<br>' + gpuWhy}
-        Running now: <b>${curBackend}</b>. A new choice is used the next time the game loads.</div>`;
+        Running now: <b>${curBackend}</b>. A new choice is used the next time the game loads.</div>
+      <label style="margin-top:18px">Live render test</label>
+      <div class="settings-action-row">
+        <div class="hint" style="margin:0">Opens a window with two engines — WebGL 2 and WebGPU — drawing the same tanks side by side while they keep spawning. Watch them race, then click the dimmed background to close.</div>
+        <div class="settings-btn settings-btn-primary" id="btn-settings-live-test" role="button" tabindex="0">Make a live test</div>
+      </div>`;
+    /* OFFLINE PACK. The button is wired before the rest of the panel because
+       its meaning depends on the state the module reports, not on a setting. */
+    try { this._wireOfflinePack(); } catch(e){ console.warn('[settings] offline pack:', e); }
     /* START THE LESSON FROM HERE. It always plays the COURSE (true), not free
        practice: a button labelled Tutorial that quietly dropped you into an
        empty range after you had finished it once would be lying. The settings
@@ -3377,6 +3833,15 @@ const Menu = {
         Tutorial.startTraining(true);
       } else {
         this.toast('Tutorial is not available');
+      }
+    };
+    const liveBtn = document.getElementById('btn-settings-live-test');
+    if(liveBtn) liveBtn.onclick = ()=>{
+      Audio.click();
+      if(window.RenderLiveTest && RenderLiveTest.open){
+        RenderLiveTest.open();
+      } else {
+        this.toast('Live test is not available');
       }
     };
     document.getElementById('camsen-op').oninput = e=>{
@@ -3436,6 +3901,167 @@ const Menu = {
         this._renderOtherSettings();
       };
     });
+  },
+
+  /* ---------- offline pack (Settings -> Other) ---------- */
+  /* The row's whole meaning depends on what js/offline-pack.js reports, so it
+     is rendered from the module's state and re-rendered on every update
+     instead of being written once into innerHTML. */
+  _wireOfflinePack(){
+    const hint = document.getElementById('offline-pack-hint');
+    const btn  = document.getElementById('btn-offline-pack');
+    const clr  = document.getElementById('btn-offline-clear');
+    if(!hint || !btn) return;
+    if(typeof OfflinePack === 'undefined'){
+      hint.textContent = 'Offline downloads are not available in this build.';
+      btn.style.display = 'none';
+      return;
+    }
+    const PF = OfflinePack;
+    const render = (s)=>{
+      /* The panel is rebuilt constantly; a row that has left the document is
+         done listening. This is the one place that notices. */
+      if(!document.body.contains(hint)){
+        if(this._offlineUnsub){ try { this._offlineUnsub(); } catch(e){} this._offlineUnsub = null; }
+        return;
+      }
+      this._renderOfflinePackBlock(s);
+    };
+    this._offlineUnsub = PF.onUpdate(render);
+    btn.onclick = ()=>{
+      Audio.click();
+      const s = PF.state();
+      if(s.status === 'downloading'){ PF.cancel(); this.toast('Offline download cancelled'); return; }
+      /* Already complete = "Update files": re-fetch everything, because the
+         point of pressing it again is to get the new build. */
+      const force = s.status === 'ready';
+      PF.start({ force: force }).then((r)=>{
+        if(!r) return;
+        /* A stopped run that left the old pack intact says so, instead of
+           announcing a fresh "ready" over files it did not touch. */
+        if(r.notice && r.status === 'ready'){ this.toast(r.notice); return; }
+        if(r.status === 'ready'){
+          this.toast('Offline pack ready — ' + r.total + ' files, ' + PF.fmtBytes(r.bytes) + '. The game works without internet now.');
+        } else if(r.status === 'partial'){
+          this.toast(r.error || 'Offline pack incomplete — press Download again to finish');
+        } else if(r.status === 'error'){
+          this.toast('Offline download failed: ' + r.error);
+        }
+      }).catch((e)=>{
+        /* The module reports its own failures in its state; this only catches a
+           throw it did not expect (a blocked Cache API, a missing manifest).
+           Without it the promise rejects and the game's unhandled-rejection
+           overlay fires over a download the player can simply press again. */
+        console.warn('[offline-pack] start threw:', e);
+        this.toast('Offline download failed: ' + ((e && e.message) || 'unknown error'));
+      });
+    };
+    if(clr) clr.onclick = ()=>{
+      Audio.click();
+      PF.clear().then(()=> this.toast('Offline files deleted'));
+    };
+    PF.refresh();
+  },
+
+  _renderOfflinePackBlock(s){
+    const hint = document.getElementById('offline-pack-hint');
+    const btn  = document.getElementById('btn-offline-pack');
+    const clr  = document.getElementById('btn-offline-clear');
+    const prog = document.getElementById('offline-pack-progress');
+    const fill = document.getElementById('offline-pack-fill');
+    const pct  = document.getElementById('offline-pack-pct');
+    const cnt  = document.getElementById('offline-pack-count');
+    if(!hint || !btn) return;
+    const PF = window.OfflinePack;
+    const fb = PF ? PF.fmtBytes : (n)=> Math.round((n || 0) / 1048576) + ' MB';
+    const saveData = !!(navigator.connection && navigator.connection.saveData);
+    const notice = s.notice
+      ? '<div style="margin:0 0 6px;color:#ffd479">' + s.notice + '</div>'
+      : '';
+    const showProgress = (on)=>{ if(prog) prog.classList.toggle('hidden', !on); };
+    const showClear = (on)=>{
+      if(!clr) return;
+      clr.classList.toggle('hidden', !on);
+      clr.textContent = 'Delete the offline files' + (s.bytes ? ' (' + fb(s.bytes) + ')' : '');
+    };
+    const persistNote = ()=>{
+      if(s.persisted === true){
+        return '<br><b>Storage protected</b> — the browser will not clear these files to free up space.';
+      }
+      if(s.persisted === false){
+        return '<br><b>Storage is not protected.</b> If the phone runs low on space, or the game sits unused for a long time in a battery-saving / data-saver mode, the browser may clear these files. Freeing space, or installing the game to the home screen and downloading again, usually gets protection granted.';
+      }
+      return '';
+    };
+
+    if(s.status === 'unsupported'){
+      hint.innerHTML = 'Offline play needs a secure (https) page that allows cache storage. This browser or page cannot keep the game files.';
+      btn.style.display = 'none';
+      showProgress(false); showClear(false);
+      return;
+    }
+    btn.style.display = '';
+
+    if(s.status === 'downloading'){
+      hint.innerHTML = 'Downloading the game files… keep this tab open. Files already saved are skipped, so closing it is safe — press Download again later to continue.';
+      btn.textContent = 'Cancel';
+      showProgress(true); showClear(false);
+      const p = s.total ? Math.min(100, Math.round(s.done / s.total * 100)) : 0;
+      if(fill) fill.style.width = p + '%';
+      if(pct) pct.textContent = p + '%';
+      if(cnt) cnt.textContent = s.done + ' / ' + (s.total || '?') + ' files · ' + fb(s.bytes) + (s.totalBytes ? ' of ' + fb(s.totalBytes) : '');
+      return;
+    }
+
+    showProgress(false);
+
+    if(s.status === 'ready'){
+      hint.innerHTML = notice + '<b>Ready.</b> ' + s.total + ' files, ' + fb(s.bytes) + ' stored' +
+        (PF && s.savedAt ? ' on ' + PF.fmtDate(s.savedAt) : '') +
+        '. The garage, training and battles against bots work without internet; multiplayer still needs a connection.' +
+        persistNote();
+      btn.textContent = 'Update files';
+      showClear(true);
+      return;
+    }
+
+    if(s.status === 'partial'){
+      hint.innerHTML = notice + '<b>Incomplete.</b> ' + (s.error ? s.error + '. ' : '') +
+        (s.filesCached || s.done) + ' of ' + (s.total || '?') + ' files are saved. Press Download to finish — files already saved are skipped.' + persistNote();
+      btn.textContent = 'Finish download';
+      showClear(true);
+      return;
+    }
+
+    /* EVICTED — the browser deleted files that a complete pack used to hold.
+       This is the state that used to be invisible: the meta said "ready", the
+       cache was short a few boot files, and the game came up black with no
+       explanation. Saying so plainly, and pointing at the fix, is the whole
+       point of verifying. */
+    if(s.status === 'evicted'){
+      hint.innerHTML = '<b>The offline files are gone.</b> The browser cleared them to free up space' +
+        (s.coreMissing ? ' — ' + s.coreMissing + ' game files are missing' : '') +
+        '. Reconnect to the internet and press Download again. Installing the game to the home screen, ' +
+        'and keeping a little free space on the device, makes the browser far less likely to do this.';
+      btn.textContent = 'Download again';
+      showClear(!!s.filesCached);
+      return;
+    }
+
+    if(s.status === 'error'){
+      hint.innerHTML = 'Download failed: ' + (s.error || 'unknown error') + '. Check the connection and try again.';
+      btn.textContent = 'Try again';
+      showClear(!!s.filesCached);
+      return;
+    }
+
+    /* idle — nothing downloaded yet. */
+    const size = s.totalBytes ? ' (about ' + fb(s.totalBytes) + ')' : '';
+    const files = s.total ? s.total + ' game files' : 'every game file';
+    hint.innerHTML = 'Downloads ' + files + size + ' once, so the garage, training and battles against bots keep working with no internet.' +
+      (saveData ? ' <b>Data Saver is on</b> — turn it off for this site first, or the browser may pause a download this large.' : '');
+    btn.textContent = 'Download offline pack';
+    showClear(false);
   },
 
   /* ---------- collections ---------- */
@@ -3736,6 +4362,31 @@ const Menu = {
           this._startMainPreview();
         }else{
           this.toast('Freecam unavailable');
+        }
+      } else if(code.toLowerCase() === 'prototype1'){
+        /* THE HIDDEN PARK WAS NOT REDEEMABLE HERE, AND COULD NOT BE TYPED HERE
+           EITHER.
+
+           `prototype1` is the Prototype Park (js/prototype-park.js), and its
+           only trigger is a keystroke buffer on the window that deliberately
+           IGNORES any key pressed while the target is an input, so that a chat
+           box cannot fire it. Inside this screen the focus is in
+           #codes-input, which is an input, so typing the code there fed
+           nothing to the buffer -- and this handler, which is the other way a
+           code can be entered, did not know the word and answered "Invalid
+           code". The code was real and working, and could not be redeemed from
+           the one screen that exists to redeem codes.
+
+           From the menu there is no world to build in yet, which
+           PrototypePark.enter() already handles: it starts the match and
+           builds the park once the arena exists. The park posts its own banner
+           toast, so this does not add a second one. */
+        input.value = '';
+        if(window.PrototypePark && PrototypePark.enter){
+          try { PrototypePark.enter(); }
+          catch(e){ console.error(e); this.toast('Prototype Park failed: ' + e.message); }
+        } else {
+          this.toast('Prototype Park is not loaded.');
         }
       } else if(code === '/code'){
         // Handle clan code command
@@ -4899,7 +5550,7 @@ const Menu = {
     if(!clan){
       box.innerHTML =
         '<div class="clan-empty">' +
-          '<div class="clan-empty-ico">' + (signedIn ? '🛡' : '🔒') + '</div>' +
+          '<div class="clan-empty-ico">' + this._clanIconSVG(signedIn ? 'shield' : 'lock') + '</div>' +
           '<h3>' + (signedIn ? 'No clan yet' : 'Clans need an account') + '</h3>' +
           '<p>' + (signedIn
             ? 'You are playing solo. Join a clan to share weekly XP, use clan chat and wear a tag next to your name.'
@@ -4919,7 +5570,7 @@ const Menu = {
 
     box.innerHTML =
       '<div class="clan-hero">' +
-        '<div class="clan-badge">' + (clan.isHidden ? '🔒' : '🛡') + '</div>' +
+        '<div class="clan-badge">' + this._clanIconSVG(clan.isHidden ? 'lock' : 'shield') + '</div>' +
         '<div class="clan-hero-id">' +
           '<h3>' + esc(clan.name) + '</h3>' +
           '<span class="clan-hero-meta">' + (clan.isHidden ? 'HIDDEN' : 'PUBLIC') +
@@ -4933,6 +5584,90 @@ const Menu = {
         chip('WEEK WINS', weekWins) +
       '</div>' +
       '<div class="clan-foot-meta">Founded ' + created + ' by ' + esc(clan.owner || 'unknown') + '</div>';
+  },
+
+  /* Inline SVG for the clan screens. Emoji were used here first: they render as
+     a different picture on every OS, carry their own colour, and cannot take the
+     accent tint of the panel they sit in. These are drawn on a 24 grid in
+     currentColor, so the badge, the empty state and the briefing all match. */
+  _clanIconSVG(kind){
+    const P = 'fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+    if(kind === 'lock'){
+      return '<svg viewBox="0 0 24 24" ' + P + '><rect x="4" y="10" width="16" height="11" rx="2.4"/><path d="M8 10V7.2A4 4 0 0 1 16 7.2V10"/><path d="M12 14.5v2.5"/></svg>';
+    }
+    if(kind === 'chat'){
+      return '<svg viewBox="0 0 24 24" ' + P + '><path d="M21 12a8 8 0 0 1-8 8H8l-4 3v-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg>';
+    }
+    if(kind === 'crate'){
+      return '<svg viewBox="0 0 24 24" ' + P + '><path d="M3 8.2 12 3.5l9 4.7v9.6L12 22.5 3 17.8z"/><path d="M3 8.2 12 13l9-4.8M12 13v9.5"/></svg>';
+    }
+    if(kind === 'bolt'){
+      return '<svg viewBox="0 0 24 24" ' + P + '><path d="M13 2 4.5 13.5H11l-1 8.5L19.5 10H13z"/></svg>';
+    }
+    return '<svg viewBox="0 0 24 24" ' + P + '><path d="M12 2.6 4.5 5.4v6.1c0 4.6 3.1 8.4 7.5 9.9 4.4-1.5 7.5-5.3 7.5-9.9V5.4z"/><path d="m9.2 12 2.1 2.1 3.9-4"/></svg>';
+  },
+
+  /* ---------- the clan briefing ---------- */
+
+  /* Shown once per browser, the first time the clan screen opens (and any time
+     "How clans work" is pressed). The flag is written when it opens, not when it
+     closes: a player who reads half of it and quits should not be shown it again
+     every single time, and the button is right there if they want it back. */
+  _maybeShowClanIntro(force){
+    const el = document.getElementById('clan-intro');
+    if(!el) return;
+    if(!force){
+      let seen = false;
+      try { seen = localStorage.getItem('mtl_clan_intro_v1') === '1'; } catch(e){}
+      if(seen) return;
+    }
+    this._wireClanIntro();
+    el.classList.remove('hidden');
+    /* Replay the entrance: the overlay is reused, so the classes that drive the
+       animation have to be taken off and re-added, and the reflow in between is
+       what makes the browser consider it a new animation. */
+    el.classList.remove('ci-in');
+    void el.offsetWidth;
+    el.classList.add('ci-in');
+    const go = document.getElementById('clan-intro-go');
+    if(go) setTimeout(() => { try { go.focus(); } catch(e){} }, 60);
+    try { localStorage.setItem('mtl_clan_intro_v1', '1'); } catch(e){}
+  },
+
+  _wireClanIntro(){
+    const el = document.getElementById('clan-intro');
+    if(!el || el._wired) return;
+    el._wired = true;
+    const close = () => el.classList.add('hidden');
+    const go = document.getElementById('clan-intro-go');
+    if(go) go.onclick = close;
+    /* The two shortcuts do what the buttons on the clan screen do — the intro is
+       a signpost, so its exits lead to the real thing rather than closing onto a
+       screen the player then has to navigate again. */
+    const create = document.getElementById('clan-intro-create');
+    if(create) create.onclick = () => {
+      close();
+      const b = document.getElementById('btn-create-clan-menu');
+      if(b) b.click();
+    };
+    const search = document.getElementById('clan-intro-search');
+    if(search) search.onclick = () => {
+      close();
+      const b = document.getElementById('btn-search-clans-menu');
+      if(b) b.click();
+    };
+    /* Click the dimmed backdrop to dismiss, but not a click inside the card. */
+    el.addEventListener('click', (e) => { if(e.target === el) close(); });
+    document.addEventListener('keydown', (e) => {
+      if(e.key === 'Escape' && !el.classList.contains('hidden')) close();
+    });
+  },
+
+  _wireClanIntroHelp(){
+    const b = document.getElementById('clan-intro-help');
+    if(!b || b._wired) return;
+    b._wired = true;
+    b.onclick = () => this._maybeShowClanIntro(true);
   },
 
   _loadClanData(){
@@ -7213,9 +7948,10 @@ const Menu = {
     if(m === 'stealFlag'){
       /* The third UNLIMITED-RESPAWN team mode rides the same arm-start-fail
          three-step: arm the network role, start through the guarded helper,
-         land at the menu on a throw. The starter pins kaukaz either way (see
-         the map note in startStealFlag), so there is nothing else this branch
-         needs to hand it. */
+         land at the menu on a throw. The VOTED MAP has to go with it —
+         _startStealFlagSafely does that itself — because this mode plays the
+         map the vote chose (kaukaz, town, spacestation or prototype) and each of
+         them carries its own flags and boundary. */
       netArm();
       this._startStealFlagSafely();
       return;
@@ -7316,9 +8052,8 @@ const Menu = {
       if(this.game && this._votedMap) this.game.setVotedMap(this._votedMap);
       if(this.game) this.game.startGladiator();
     } catch(err){
-      console.error('Start Gladiator failed:', err);
       try { if(this.game) this.game.leaveToMenu(); } catch(e2){ console.error('menu fallback:', e2); }
-      this.toast('Could not start the match — back to menu');
+      this._startFailed(err, 'the match');
     }
   },
 
@@ -7404,6 +8139,25 @@ const Menu = {
     };
   },
 
+  /* ONE PLACE FOR "THE BATTLE COULD NOT START".
+
+     Every mode starter has the same catch: log, drop the player at the menu,
+     and flash a toast. On a phone that reads as "I pressed PLAY and it put me
+     back in the garage" — the toast is already fading, the reason is a console
+     line nobody can see, and the button that would fix it is not offered.
+
+     The player now gets CrashGuard's small overlay instead: the reason in one
+     short line, RELOAD next to CLOSE. The menu is already restored behind it,
+     so closing leaves them exactly where the old code did — just able to act. */
+  _startFailed(err, label){
+    const why = (err && (err.message || err.name)) ? String(err.message || err.name) : 'unknown error';
+    console.error('[start] ' + label + ' failed:', err);
+    try {
+      if(window.CrashGuard) CrashGuard.show('The battle could not start (' + why + '). Reload to try again.');
+      else this.toast('Could not start ' + label + ' — back to menu');
+    } catch(e) {}
+  },
+
   _startCaptureCircleSafely(){
     try {
       if(this.game && this._votedMap) this.game.setVotedMap(this._votedMap);
@@ -7431,9 +8185,8 @@ const Menu = {
          to a different arena would hide the failure rather than surface it. */
       try { if(this.game && this.game._reportWorld) this.game._reportWorld('start-threw'); }
       catch(e2){ /* the report must never mask the original failure */ }
-      console.error('Start Capture Circle failed:', err);
       try { if(this.game) this.game.leaveToMenu(); } catch(e2){}
-      this.toast('Could not start capture circle — back to menu');
+      this._startFailed(err, 'capture circle');
     }
   },
 
@@ -7445,9 +8198,8 @@ const Menu = {
         this.game.startBaseDefend();
       }
     } catch(err){
-      console.error('Start Base Defend failed:', err);
       try { if(this.game) this.game.leaveToMenu(); } catch(e2){}
-      this.toast('Could not start base defend — back to menu');
+      this._startFailed(err, 'base defend');
     }
   },
 
@@ -7464,9 +8216,8 @@ const Menu = {
     } catch(err){
       try { if(this.game && this.game._reportWorld) this.game._reportWorld('start-threw'); }
       catch(e2){}
-      console.error('Start Steal the Flag failed:', err);
       try { if(this.game) this.game.leaveToMenu(); } catch(e2){}
-      this.toast('Could not start steal the flag — back to menu');
+      this._startFailed(err, 'steal the flag');
     }
   },
 

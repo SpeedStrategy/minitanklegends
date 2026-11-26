@@ -15,13 +15,19 @@
    ============================================================ */
 const FogOfWar = (() => {
   const RAYS = 180;
-  const BAND = 0.16;              /* half-fog ring, as a share of the view radius */
+  const BAND = 0.16;              /* kept for the ray table; no band is drawn */
   const WALL_PEEK = 2.5;          /* a wall's own face stays visible */
   const SIZE_OK = 768, SIZE_PHONE = 512;
-  const FOG_RGB = '1,2,4', FOG_ALPHA = 0.72, HALF_ALPHA = 0.38;   /* you can see the map through it */
-  const OUTLINE = '#4b4f55', OUTLINE_W = 1.5;   /* world units */
+  const FOG_RGB = '3,5,10', FOG_ALPHA = 0.76;   /* you can see the map through it */
+  /* HOW SUDDEN THE EDGE IS, IN WORLD UNITS. This is the whole visible
+     transition: outside it the fog is solid, inside it the ground is clear.
+     It used to be a 16%-of-radius half-fog ring with a grey line on each side,
+     which is what read as two or three stacked cartoon layers. */
+  const EDGE_FEATHER = 2.2;
+  const NOISE_TILE = 64;          /* world units covered by one fog texture tile */
 
   let _mesh = null, _ctx = null, _tex = null, _span = 0, _size = 0;
+  let _noise = null, _fogPat = null;
   let _timer = 0, _active = false, _dirty = true;
   let _paintX = 0, _paintZ = 0, _paintY = 0;
   let _ray = null;
@@ -150,6 +156,62 @@ const FogOfWar = (() => {
     return false;
   }
 
+  /* A tileable, soft value-noise field for the fog itself, so the covered
+     ground reads as cloud rather than a flat fill. Built once at 128x128 and
+     stretched over NOISE_TILE world units.
+
+     Sampled in WORLD space (the pattern is anchored to the map, not the screen)
+     so the texture does not swim under the camera. */
+  function fogTexture(){
+    if(_noise) return _noise;
+    const S = 128;
+    const c = document.createElement('canvas');
+    c.width = c.height = S;
+    const g = c.getContext('2d');
+    const img = g.createImageData(S, S);
+    const hash = (x, y, n) => {
+      let h = (x * 374761393 + y * 668265263 + n * 1442695041) | 0;
+      h = (h ^ (h >> 13)) * 1274126177;
+      h ^= h >> 16;
+      return ((h >>> 0) % 4096) / 4096;
+    };
+    const smooth = t => t * t * (3 - 2 * t);
+    const vn = (u, v, n) => {
+      const x = u * n, y = v * n;
+      const xi = Math.floor(x), yi = Math.floor(y);
+      const xf = x - xi, yf = y - yi;
+      const x0 = ((xi % n) + n) % n, y0 = ((yi % n) + n) % n;
+      const x1 = (x0 + 1) % n, y1 = (y0 + 1) % n;
+      const a = hash(x0, y0, n), b = hash(x1, y0, n);
+      const cc = hash(x0, y1, n), d = hash(x1, y1, n);
+      const su = smooth(xf), sv = smooth(yf);
+      const top = a + (b - a) * su, bot = cc + (d - cc) * su;
+      return top + (bot - top) * sv;
+    };
+    for(let y = 0; y < S; y++){
+      for(let x = 0; x < S; x++){
+        const u = x / S, v = y / S;
+        const n = vn(u, v, 8) * 0.55 + vn(u, v, 16) * 0.30 + vn(u, v, 32) * 0.15;
+        const dens = 0.90 + (n - 0.5) * 0.20;   /* 0.80 .. 1.00 of FOG_ALPHA */
+        const t = Math.round((n - 0.5) * 7);
+        const i = (y * S + x) * 4;
+        img.data[i]     = Math.max(0, Math.min(255, 3 + t));
+        img.data[i + 1] = Math.max(0, Math.min(255, 5 + t));
+        img.data[i + 2] = Math.max(0, Math.min(255, 10 + t));
+        img.data[i + 3] = Math.max(0, Math.min(255, Math.round(FOG_ALPHA * dens * 255)));
+      }
+    }
+    g.putImageData(img, 0, 0);
+    _noise = c;
+    return _noise;
+  }
+
+  function fogPattern(g){
+    if(_fogPat) return _fogPat;
+    _fogPat = g.createPattern(fogTexture(), 'repeat');
+    return _fogPat;
+  }
+
   function ensureMesh(game){
     const half = (game.world && game.world.half) || 500;
     const span = (half + 150) * 2;
@@ -202,33 +264,34 @@ const FogOfWar = (() => {
         g.closePath();
       }
     };
-    const cut = (key) => {
-      trace(key);
-      g.globalCompositeOperation = 'destination-out';
-      g.fillStyle = '#000';
-      g.fill('nonzero');
-      g.globalCompositeOperation = 'source-over';
-    };
-    /* TOON: solid fog, a ring of half fog (still fog: nothing in it is seen), then
-       clear, with a dark gray line on both edges. Each outline is stroked and its
-       inside then cut away, so only the outer rim of the team's whole view has a
-       line and none runs through a teammate's clear area. */
+    /* ONE FOG FIELD, TEXTURED, WITH A SHORT EDGE.
+
+       The old look was solid fog, a 16%-of-radius half-fog ring and a grey line
+       on both rims — three hard steps, so the boundary read as stacked layers.
+
+       Now there is one continuous fog texture over the whole map and the view
+       polygon is cut out of it with a blur of EDGE_FEATHER world units: outside
+       that, fog is fully opaque; inside it, the ground is clean. No ring, no
+       rim line, and the transition is short enough to see exactly where the
+       sight line ends. */
     g.globalCompositeOperation = 'source-over';
     g.clearRect(0, 0, _size, _size);
-    g.fillStyle = 'rgba(' + FOG_RGB + ',' + FOG_ALPHA + ')';
+    const pat = fogPattern(g);
+    const tilePx = NOISE_TILE * s;
+    if(pat && pat.setTransform){
+      const ox = toX(0) % tilePx, oy = toY(0) % tilePx, k = tilePx / 128;
+      try { pat.setTransform(new DOMMatrix([k, 0, 0, k, ox, oy])); } catch(e){}
+    }
+    g.fillStyle = pat || ('rgba(' + FOG_RGB + ',' + FOG_ALPHA + ')');
     g.fillRect(0, 0, _size, _size);
-    g.lineJoin = 'round';
-    g.lineWidth = OUTLINE_W * 2 * s;
-    g.strokeStyle = OUTLINE;
-    trace('shownB');
-    g.stroke();
-    cut('shownB');
-    trace('shownB');
-    g.fillStyle = 'rgba(' + FOG_RGB + ',' + HALF_ALPHA + ')';
-    g.fill('nonzero');
+
+    g.globalCompositeOperation = 'destination-out';
+    g.filter = 'blur(' + Math.max(1.5, EDGE_FEATHER * s).toFixed(2) + 'px)';
+    g.fillStyle = '#000';
     trace('shownR');
-    g.stroke();
-    cut('shownR');
+    g.fill('nonzero');
+    g.filter = 'none';
+    g.globalCompositeOperation = 'source-over';
     /* The border pixels are what clamp-to-edge stretches across the rest of the map. */
     g.lineWidth = 4;
     g.strokeStyle = 'rgba(' + FOG_RGB + ',' + FOG_ALPHA + ')';
@@ -253,6 +316,7 @@ const FogOfWar = (() => {
       if(_tex) _tex.dispose();
     }
     _mesh = null; _ctx = null; _tex = null; _span = 0; _views = []; _dirty = true; _ray = null;
+    _fogPat = null;
   }
 
   function update(game, dt){

@@ -117,29 +117,38 @@
       }
     },
 
-    /* 3 -- FINE. Twelve blocks like the bar that shipped, minus the per-block
-       white specular streak. That streak was the single detail that made the
-       bar look photographed; nothing else about it needed to change. */
+    /* 3 -- FINE. Wide tiles, two flat shades.
+
+       It used to be twelve blocks: a 242-unit track cut into tiles 15 wide and
+       18 tall, which is a SQUARE. Twelve squares in a row read as a row of
+       boxes that happens to be coloured, not as one meter.
+
+       It is now eight tiles, ~27 wide by 18 tall, so each piece is a rectangle
+       about a third wider than it is tall and the row reads as a bar that is
+       segmented. The fill is two shades of the tank's own colour -- 1.12 above
+       the midline, 0.87 below -- instead of three bands. The step is small on
+       purpose: a bigger one turned the bar into a gradient, and a smaller one
+       left the bar flat. At this step the colour is obviously one colour, and
+       the bar still has a lit top edge and a shadowed underside. */
     3: function(g, o, kX, kY, kW, kH){
-      const n = 12, gap = 4;
+      const n = 8, gap = 4;
       const tileW = (kW - gap * (n - 1)) / n, step = tileW + gap;
+      const hi = shade(o.hpCol, 1.12), lo = shade(o.hpCol, 0.87);
       for(let i = 0; i < n; i++){
         const x = kX + i * step;
         const wG = tileW * cover(o.ghost, i, kW, tileW, step);
         const wF = tileW * cover(o.fill, i, kW, tileW, step);
         g.save();
-        g.beginPath(); rr(g, x, kY, tileW, kH, 4); g.clip();
-        g.fillStyle = TRACK_HI; g.fillRect(x, kY, tileW, kH);
-        g.fillStyle = TRACK_LO; g.fillRect(x, kY + kH * 0.62, tileW, kH * 0.38);
+        g.beginPath(); rr(g, x, kY, tileW, kH, 3); g.clip();
+        g.fillStyle = TRACK_HI; g.fillRect(x, kY, tileW, kH * 0.5);
+        g.fillStyle = TRACK_LO; g.fillRect(x, kY + kH * 0.5, tileW, kH * 0.5);
         if(wG > 0.5){
-          g.fillStyle = GHOST_LO; g.fillRect(x, kY, wG, kH);
-          g.fillStyle = GHOST_HI; g.fillRect(x, kY, wG, kH * 0.40);
-          g.fillStyle = GHOST_LO; g.fillRect(x, kY + kH * 0.84, wG, kH * 0.16);
+          g.fillStyle = GHOST_HI; g.fillRect(x, kY, wG, kH * 0.5);
+          g.fillStyle = GHOST_LO; g.fillRect(x, kY + kH * 0.5, wG, kH * 0.5);
         }
         if(wF > 0.5){
-          g.fillStyle = o.hpCol;             g.fillRect(x, kY, wF, kH);
-          g.fillStyle = shade(o.hpCol, 1.5); g.fillRect(x, kY, wF, kH * 0.40);
-          g.fillStyle = shade(o.hpCol, 0.7); g.fillRect(x, kY + kH * 0.84, wF, kH * 0.16);
+          g.fillStyle = hi; g.fillRect(x, kY, wF, kH * 0.5);
+          g.fillStyle = lo; g.fillRect(x, kY + kH * 0.5, wF, kH * 0.5);
         }
         g.restore();
       }
@@ -240,7 +249,7 @@
 
     /* Sticker outline, stroked INSET so nothing grows past the plate edge. */
     g.strokeStyle = o.outline;
-    g.lineWidth = 4;
+    g.lineWidth = 1;
     g.beginPath();
     rr(g, pX + 2, pY + 2, pW - 4, pH - 4, Math.max(0, pR - 2));
     g.stroke();

@@ -257,6 +257,295 @@ function startGlitchJitter(tex){
   }, 90);
 }
 
+/* ---- THE EFFECT STYLES ------------------------------------------------
+
+   Radar, Blueprint, Hazard ... Halftone, Crosshatch and Fresnel started life as
+   screen overlays and a scene-wide shader patch. They are STYLES, i.e. exactly
+   what every camo above is: ONE texture poured over the tank model. Nothing
+   here ever touches the camera, the menus or the rest of the scene -- wearing
+   Halftone means the tank is printed in dots, not that the match is.
+
+   None of them needs an image file: each painter below draws its texture on a
+   256px canvas at load and the result is a data URL that goes through the very
+   same path a .webp camo does -- getTexture, box-projected UVs, the ghost
+   try-on, the one-tank-at-a-time equip rule, and the identical .style-art card
+   (camo splat + ink line + brush chip) in the Style grid.
+
+   `free: true` keeps them out of the store: ownsStyle() reports them owned. */
+
+function bakeFx(size, draw){
+  try{
+    var c = document.createElement('canvas');
+    c.width = size; c.height = size;
+    draw(c.getContext('2d'), size);
+    return c.toDataURL('image/png');
+  }catch(e){ return ''; }
+}
+
+function seededRand(seed){
+  return function(){ seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+}
+
+/* A dot drawn at all nine wrapped positions tiles with no visible seam once
+   the texture repeats across the model. */
+function wrapDot(g, S, x, y, r){
+  for(var ox = -1; ox <= 1; ox++) for(var oy = -1; oy <= 1; oy++){
+    g.beginPath(); g.arc(x + ox * S, y + oy * S, r, 0, 6.2832); g.fill();
+  }
+}
+
+var FX_DEFS = {
+  fx_radar: {
+    id: 'fx_radar', name: 'Radar', repeat: 1.8, swatch: '#39ff14',
+    desc: 'Phosphor radar rings and a sweep, printed on dark steel.',
+    paint: function(g, S){
+      var c = S / 2, r;
+      g.fillStyle = '#07130a'; g.fillRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(57,255,20,0.30)'; g.lineWidth = 1;
+      for(r = S / 8; r < c; r += S / 8){ g.beginPath(); g.arc(c, c, r, 0, 6.2832); g.stroke(); }
+      g.strokeStyle = 'rgba(57,255,20,0.55)';
+      g.beginPath(); g.moveTo(0, c); g.lineTo(S, c); g.moveTo(c, 0); g.lineTo(c, S); g.stroke();
+      var gr = g.createRadialGradient(c, c, 0, c, c, c);
+      gr.addColorStop(0, 'rgba(57,255,20,0.50)');
+      gr.addColorStop(1, 'rgba(57,255,20,0)');
+      g.fillStyle = gr;
+      g.beginPath(); g.moveTo(c, c); g.arc(c, c, c, -1.2, 0.2); g.closePath(); g.fill();
+      g.fillStyle = '#c8ffc0';
+      wrapDot(g, S, S * 0.62, S * 0.34, 3);
+      wrapDot(g, S, S * 0.30, S * 0.72, 2);
+      wrapDot(g, S, S * 0.78, S * 0.68, 2.5);
+    }
+  },
+  fx_blueprint: {
+    id: 'fx_blueprint', name: 'Blueprint', repeat: 2.4, swatch: '#16233a',
+    desc: 'Draughting grid and measure marks over navy paper.',
+    paint: function(g, S){
+      var i, step = S / 16;
+      g.fillStyle = '#16233a'; g.fillRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(120,180,255,0.18)'; g.lineWidth = 1;
+      for(i = 0; i <= S; i += step){ g.beginPath(); g.moveTo(i, 0); g.lineTo(i, S); g.moveTo(0, i); g.lineTo(S, i); g.stroke(); }
+      g.strokeStyle = 'rgba(120,180,255,0.42)';
+      for(i = 0; i <= S; i += S / 4){ g.beginPath(); g.moveTo(i, 0); g.lineTo(i, S); g.moveTo(0, i); g.lineTo(S, i); g.stroke(); }
+      g.strokeStyle = 'rgba(200,225,255,0.65)'; g.lineWidth = 1.5;
+      g.strokeRect(S * 0.18, S * 0.28, S * 0.46, S * 0.32);
+      g.beginPath(); g.moveTo(S * 0.18, S * 0.74); g.lineTo(S * 0.72, S * 0.74); g.stroke();
+      g.fillStyle = 'rgba(200,225,255,0.55)';
+      for(i = 0; i < 8; i++) g.fillRect(S * 0.18 + i * 8, S * 0.78, 3, 9);
+    }
+  },
+  fx_hazard: {
+    id: 'fx_hazard', name: 'Hazard', repeat: 2.2, swatch: '#f59e0b',
+    desc: 'Diagonal amber warning tape, worn at the edges.',
+    paint: function(g, S){
+      var k, y;
+      g.fillStyle = '#121212'; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#f59e0b';
+      for(k = -S; k < S * 2; k += 32){
+        g.beginPath();
+        g.moveTo(k, 0); g.lineTo(k + 16, 0); g.lineTo(k + 16 - S, S); g.lineTo(k - S, S);
+        g.closePath(); g.fill();
+      }
+      g.fillStyle = 'rgba(0,0,0,0.28)';
+      for(y = 0; y < S; y += 8) g.fillRect(0, y, S, 1);
+    }
+  },
+  fx_scanlines: {
+    id: 'fx_scanlines', name: 'Scanlines', repeat: 3.0, swatch: '#0b0c0e',
+    desc: 'CRT lines with a soft phosphor band.',
+    paint: function(g, S){
+      var y;
+      g.fillStyle = '#0b0c0e'; g.fillRect(0, 0, S, S);
+      g.fillStyle = 'rgba(255,255,255,0.10)';
+      for(y = 0; y < S; y += 4) g.fillRect(0, y, S, 2);
+      var lg = g.createLinearGradient(0, S * 0.3, 0, S * 0.7);
+      lg.addColorStop(0, 'rgba(160,255,220,0)');
+      lg.addColorStop(0.5, 'rgba(160,255,220,0.20)');
+      lg.addColorStop(1, 'rgba(160,255,220,0)');
+      g.fillStyle = lg; g.fillRect(0, 0, S, S);
+    }
+  },
+  fx_glitch: {
+    id: 'fx_glitch', name: 'Signal Glitch', repeat: 1.6, swatch: '#ff2f8e',
+    desc: 'Torn neon signal bands over dark steel.',
+    paint: function(g, S){
+      var r = seededRand(23), i, j;
+      var cols = ['rgba(255,47,142,0.60)', 'rgba(0,255,255,0.55)', 'rgba(255,255,255,0.65)', 'rgba(57,255,20,0.50)'];
+      g.fillStyle = '#0d1016'; g.fillRect(0, 0, S, S);
+      for(i = 0; i < 30; i++){
+        var y = Math.floor(r() * S), h = 2 + Math.floor(r() * 10), dx = Math.round((r() - 0.5) * 48);
+        g.fillStyle = cols[i % cols.length];
+        g.fillRect(dx, y, S, h);
+        g.fillRect(dx - S, y, S, h);
+        g.fillRect(dx + S, y, S, h);
+      }
+      for(j = 0; j < 7; j++){
+        var x = r() * S, w = 5 + r() * 14, yy = r() * S, hh = 24 + r() * 80;
+        g.fillStyle = 'rgba(5,6,8,0.75)';
+        g.fillRect(x, yy, w, hh);
+        g.fillRect(x - S, yy, w, hh);
+      }
+    }
+  },
+  fx_embers: {
+    id: 'fx_embers', name: 'Embers', repeat: 2.4, swatch: '#ff8a1f',
+    desc: 'Charcoal with drifting orange sparks.',
+    paint: function(g, S){
+      var i, r = seededRand(41);
+      g.fillStyle = '#120c08'; g.fillRect(0, 0, S, S);
+      var gl = g.createRadialGradient(S * 0.5, S * 1.05, 0, S * 0.5, S * 1.05, S * 0.95);
+      gl.addColorStop(0, 'rgba(255,138,31,0.55)');
+      gl.addColorStop(1, 'rgba(255,138,31,0)');
+      g.fillStyle = gl; g.fillRect(0, 0, S, S);
+      for(i = 0; i < 70; i++){
+        g.fillStyle = r() > 0.55 ? '#ffd48a' : '#ff8a1f';
+        wrapDot(g, S, r() * S, r() * S, 0.8 + r() * 2.2);
+      }
+    }
+  },
+  fx_chamfer: {
+    id: 'fx_chamfer', name: 'Chamfer', repeat: 2.0, swatch: '#ffd24a',
+    desc: 'Angled armour plates with glowing chamfer corners.',
+    paint: function(g, S){
+      var px, py;
+      g.fillStyle = '#1c2128'; g.fillRect(0, 0, S, S);
+      for(px = 0; px < 2; px++) for(py = 0; py < 2; py++){
+        var x = px * S / 2 + 4, y = py * S / 2 + 4, w = S / 2 - 8, h = S / 2 - 8;
+        g.fillStyle = ((px + py) % 2) ? '#2b323c' : '#252b34';
+        g.fillRect(x, y, w, h);
+        g.strokeStyle = '#0e1116'; g.lineWidth = 4; g.strokeRect(x, y, w, h);
+      }
+      g.strokeStyle = '#ffd24a'; g.lineWidth = 4;
+      [[S * 0.5, 0], [S, S * 0.5], [S * 0.5, S], [0, S * 0.5]].forEach(function(p){
+        g.beginPath(); g.moveTo(p[0], p[1]); g.lineTo(p[0] + 22, p[1] + 22); g.stroke();
+      });
+    }
+  },
+  fx_telemetry: {
+    id: 'fx_telemetry', name: 'Telemetry', repeat: 2.0, swatch: '#9fe7c8',
+    desc: 'Instrument readouts printed in green ink.',
+    paint: function(g, S){
+      var i, b;
+      g.fillStyle = '#06110c'; g.fillRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(57,255,20,0.10)'; g.lineWidth = 1;
+      for(i = 0; i < S; i += 16){ g.beginPath(); g.moveTo(i, 0); g.lineTo(i, S); g.moveTo(0, i); g.lineTo(S, i); g.stroke(); }
+      g.fillStyle = 'rgba(159,231,200,0.60)';
+      g.font = 'bold 9px monospace';
+      ['LAT 52.229 N', 'LON 021.011 E', 'PKT 1420 / OK', 'SYS NOMINAL', 'GRID C-07/03', 'UPLINK STABLE'].forEach(function(t, k){
+        g.fillText(t, 10, 22 + k * 14);
+      });
+      g.fillStyle = 'rgba(159,231,200,0.45)';
+      for(b = 0; b < 12; b++) g.fillRect(10 + b * 9, S - 18 - (6 + (b * 7) % 22), 5, 6 + (b * 7) % 22);
+      g.strokeStyle = 'rgba(159,231,200,0.70)'; g.lineWidth = 2;
+      g.strokeRect(6, 6, S - 12, S - 12);
+    }
+  },
+  fx_hexgrid: {
+    id: 'fx_hexgrid', name: 'Hexgrid', repeat: 3.0, swatch: '#7fe0ff',
+    desc: 'Cyan hex armour plates on near-black.',
+    paint: function(g, S){
+      var R = 26, w2 = Math.sqrt(3) * R, h2 = R * 1.5, row, col, k;
+      g.fillStyle = '#0b1216'; g.fillRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(127,224,255,0.55)'; g.lineWidth = 2;
+      for(row = -1; row < S / h2 + 2; row++) for(col = -1; col < S / w2 + 2; col++){
+        var cx = col * w2 + (row % 2 ? w2 / 2 : 0), cy = row * h2;
+        g.beginPath();
+        for(k = 0; k < 6; k++){
+          var a = Math.PI / 3 * k + Math.PI / 6;
+          var x = cx + R * Math.cos(a), y = cy + R * Math.sin(a);
+          if(k === 0) g.moveTo(x, y); else g.lineTo(x, y);
+        }
+        g.closePath(); g.stroke();
+      }
+    }
+  },
+  fx_speedlines: {
+    id: 'fx_speedlines', name: 'Speedlines', repeat: 1.6, swatch: '#ffffff',
+    desc: 'Racing streaks over night black.',
+    paint: function(g, S){
+      var i, r = seededRand(83), c = S / 2;
+      g.fillStyle = '#0a0d12'; g.fillRect(0, 0, S, S);
+      g.save(); g.translate(c, c);
+      for(i = 0; i < 80; i++){
+        var a = r() * 6.2832, r0 = 18 + r() * 26, r1 = S * 0.72;
+        g.strokeStyle = 'rgba(255,255,255,' + (0.10 + r() * 0.45).toFixed(2) + ')';
+        g.lineWidth = 0.8 + r() * 1.6;
+        g.beginPath();
+        g.moveTo(Math.cos(a) * r0, Math.sin(a) * r0);
+        g.lineTo(Math.cos(a) * r1, Math.sin(a) * r1);
+        g.stroke();
+      }
+      g.restore();
+    }
+  },
+  fx_halftone: {
+    id: 'fx_halftone', name: 'Halftone', repeat: 4.0, swatch: '#e8e3d6',
+    desc: 'Ben-Day dots over warm paper, Spider-Verse style.',
+    paint: function(g, S){
+      var step = S / 8, x, y, row;
+      g.fillStyle = '#e8e3d6'; g.fillRect(0, 0, S, S);
+      g.fillStyle = '#15181c';
+      row = 0;
+      for(y = step / 2; y < S; y += step, row++){
+        var off = (row % 2) ? step / 2 : 0;
+        for(x = step / 2; x < S + step; x += step){
+          g.beginPath(); g.arc((x + off) % S, y, step * 0.28, 0, 6.2832); g.fill();
+        }
+      }
+    }
+  },
+  fx_crosshatch: {
+    id: 'fx_crosshatch', name: 'Crosshatch', repeat: 4.0, swatch: '#e2e6e9',
+    desc: 'Pencil hatching scratched over pale paper.',
+    paint: function(g, S){
+      var i;
+      g.fillStyle = '#e2e6e9'; g.fillRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(42,48,56,0.55)'; g.lineWidth = 1.5;
+      for(i = -S; i < S * 2; i += 8){ g.beginPath(); g.moveTo(i, 0); g.lineTo(i + S, S); g.stroke(); }
+      g.strokeStyle = 'rgba(42,48,56,0.35)';
+      for(i = -S; i < S * 2; i += 16){ g.beginPath(); g.moveTo(i + S, 0); g.lineTo(i, S); g.stroke(); }
+    }
+  },
+  fx_fresnel: {
+    id: 'fx_fresnel', name: 'Fresnel', repeat: 1.6, swatch: '#9fd0ff',
+    desc: 'Cold brushed steel with a bright blue rim.',
+    paint: function(g, S){
+      var i, r = seededRand(59);
+      g.fillStyle = '#26303c'; g.fillRect(0, 0, S, S);
+      var rg = g.createRadialGradient(S / 2, S / 2, S * 0.06, S / 2, S / 2, S * 0.72);
+      rg.addColorStop(0, 'rgba(30,38,48,1)');
+      rg.addColorStop(0.5, 'rgba(52,76,98,1)');
+      rg.addColorStop(0.85, 'rgba(159,208,255,0.95)');
+      rg.addColorStop(1, 'rgba(234,246,255,1)');
+      g.fillStyle = rg; g.fillRect(0, 0, S, S);
+      g.strokeStyle = 'rgba(234,246,255,0.30)'; g.lineWidth = 1;
+      for(i = 0; i < 46; i++){
+        var y = r() * S;
+        g.beginPath(); g.moveTo(0, y); g.lineTo(S, y + (r() - 0.5) * 6); g.stroke();
+      }
+    }
+  },
+};
+
+/* Shelf order, kept as the order the old cosmetics tab showed them in. */
+var FX_LIST = [
+  'fx_radar', 'fx_blueprint', 'fx_hazard', 'fx_scanlines', 'fx_glitch', 'fx_embers',
+  'fx_chamfer', 'fx_telemetry', 'fx_hexgrid', 'fx_speedlines',
+  'fx_halftone', 'fx_crosshatch', 'fx_fresnel'
+].filter(function(id){ return !!FX_DEFS[id]; });
+
+/* Baked once at load: thirteen 256px canvases is a few milliseconds, and every
+   card needs its texture for the art anyway. From here on they are ordinary
+   entries in STYLE_DEFS. */
+FX_LIST.forEach(function(id){
+  var d = FX_DEFS[id];
+  d.free = true;
+  d.price = 0;
+  d.currency = 'gold';
+  d.texture = bakeFx(256, d.paint);
+  delete d.paint;
+  STYLE_DEFS[id] = d;
+});
+
 /* ---- save / load ------------------------------------------------------ */
 
 function readData(){
@@ -268,6 +557,11 @@ function writeData(d){
 }
 
 function ownsStyle(id){
+  /* The effect styles below are drawn in code and are free unlocks: they are
+     owned from the first load, so their cards offer Equip + View exactly like
+     a bought camo and never show a price. */
+  var fdef = STYLE_DEFS[id];
+  if(fdef && fdef.free) return true;
   var d = readData();
   if(Array.isArray(d.owned) && d.owned.indexOf(id) !== -1) return true;
   /* The settings mirror counts too — same as the sprays, where a purchase
@@ -463,6 +757,15 @@ function applyToModel(grp, styleId){
         mat.userData = { isStyle: true, styleId: styleId };
         m.material = mat;
         m.userData._styleApplied = styleId;
+        /* GROM-ONLY: keep the camo/style pattern restricted to the two warm
+           tan/cream armor colors even after a style is equipped. */
+        try {
+          var _isGrom = !!(grp && grp.userData && grp.userData.isGrom);
+          if(!_isGrom && grp && grp.traverse){ grp.traverse(function(_x){ if(_x && _x.userData && _x.userData.isGrom) _isGrom = true; }); }
+          if(_isGrom && typeof Tank !== 'undefined' && Tank.prototype && Tank.prototype._applyGromCamoMask){
+            Tank.prototype._applyGromCamoMask.call(null, m);
+          }
+        } catch(e){}
         painted++;
       }catch(e){
         console.warn('TankStyles paint mesh failed:', e);
@@ -587,6 +890,7 @@ function applyToPreview(grp, tankId){
 return {
   DEFS: STYLE_DEFS,
   LIST: STYLE_LIST,
+  FX_LIST: FX_LIST,
   ownsStyle: ownsStyle,
   addOwnedStyle: addOwnedStyle,
   equippedForTank: equippedForTank,

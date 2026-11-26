@@ -6,11 +6,6 @@ function _angDiff(a, b){
   return d;
 }
 
-/* ---- momentum lean tuning (see Tank._updateLean) ---- */
-const LEAN_PITCH = 0.122;   /* 7.0 degrees — nose up / nose down          */
-const LEAN_ROLL  = 0.087;   /* 5.0 degrees — the hull rolling in a corner  */
-const LEAN_STIFF = 110;     /* stands in for gravity pulling the hull level */
-const LEAN_DAMP  = 10;      /* lets it overshoot once, then settle          */
 
 /* ---- gun recoil ----
    HOW FAR THE BARREL SLIDES BACK, IN WORLD UNITS. It used to be a fixed 0.4 in
@@ -77,6 +72,27 @@ function getAvatarIcon(){
 }
 window.getAvatarIcon = getAvatarIcon;
 
+/* THE SAME PICTURE THE MENUS DRAW, for a player who owns a trophy but never
+   clicked Equip. getEquippedTrophy is the menus' own rule (equipped, else the
+   first owned), so the plate and the profile card cannot show two different
+   faces. Same cache and the same load-then-refresh contract as getAvatarIcon:
+   the image arrives after the first paint, so the plate is repainted when it
+   lands rather than staying empty until something else redraws it. */
+function getFallbackAvatarIcon(){
+  if(typeof getEquippedTrophy !== 'function') return null;
+  let t = null;
+  try{ t = getEquippedTrophy(); }catch(e){ return null; }
+  if(!t || !t.icon) return null;
+  if(_avatarIconCache[t.id]) return _avatarIconCache[t.id];
+  const img = new Image();
+  img.src = t.icon;
+  img.onload = () => { try{ refreshAvatarIcons(); }catch(e){} };
+  img.onerror = () => {};
+  _avatarIconCache[t.id] = img;
+  return img;
+}
+window.getFallbackAvatarIcon = getFallbackAvatarIcon;
+
 function refreshAvatarIcons(){
   const g = window.__game || window.Game;
   try{
@@ -126,9 +142,6 @@ class Tank {
     /* Only the LOCAL player's tank wears the tree. It used to apply to every
        tank of the same type, so upgrading Cool Buddy upgraded every bot Cool
        Buddy too. The tree is saved on this machine and belongs to this player. */
-    /* A preview tank (menu, garage, results, research, editor) is drawn by its
-       own WebGL renderer, never the game's: it must not get WebGPU materials. */
-    this._preview = !!opts.preview;
     const upStats = (window.Progression && def && def.id && opts.isLocal) ? window.Progression.tankStats(def.id) : null;
     if (window.Progression && opts.isLocal) def = window.Progression.defWithUpgrades(def);
     this.upStats = upStats && upStats.anyBought ? upStats : null;
@@ -139,6 +152,26 @@ class Tank {
     this.isBot   = !!opts.isBot;
     this.color   = opts.color != null ? opts.color : def.color;
     this.ownerPeer = opts.ownerPeer || null;
+    /* WHICH MATERIAL DIALECT THIS TANK IS BUILT IN.
+
+       `window.__isWebGPU` describes the GAME's renderer, not the screen a tank
+       is being built for, and the menus own WebGL renderers of their own (the
+       tank menu's viewer, the garage, the main-menu preview). A tank built for
+       one of those while the battle runs WebGPU got node-material outlines, and
+       a WebGLRenderer cannot draw a NodeMaterial at all: the whole viewer came
+       up as an empty black room — which is exactly the "turn WebGPU on and the
+       tank models vanish" report.
+
+       So the dialect is a property of the TANK. Battle tanks inherit the game's
+       backend; a menu passes { materials: 'webgl' } and gets GLSL outlines that
+       its own renderer can actually compile. */
+    this._materials = (opts.materials === 'webgl' || opts.materials === 'webgpu')
+      ? opts.materials
+      : null;
+    /* Screens with no ink post-process (tank picker, results, research, editor)
+       cannot get a silhouette from the depth pass, so they ask for the mesh
+       outline by name. */
+    this._opts = opts;
 
     this.x = opts.x || 0;
     this.z = opts.z || 0;
@@ -153,6 +186,11 @@ class Tank {
 
     this.maxHp = def.hp; this.hp = this.maxHp;
     this.mass  = def.mass || 30;
+    /* Tanki hull class, resolved once from CONFIG.TANKI_PHYSICS by _hullDrive().
+       `undefined` means "not resolved yet", null means "this tank has no class"
+       (dummy, display tank, layer switched off) — the drive loop treats null as
+       the old handling without branching on it per value. */
+    this._hull = undefined;
     this.viewRange = def.viewRange || 70;
     this.alive = true; this.respawnAt = 0;
     this.damageDealt = 0; this.kills = 0;
@@ -164,6 +202,10 @@ class Tank {
     this._damagedBy = null;
     this.reloadLeft = 0;
     this.mag = def.magSize || 1;
+    /* AUTORELOADER TIMERS. `shellLoadLeft` is the time until the NEXT single
+       shell is seated; `magReloadLeft` is the old whole-clip timer, kept at 0
+       so anything still reading it sees "no clip reload running". */
+    this.shellLoadLeft = 0;
     this.magReloadLeft = 0;
     this._burstRemaining = 0;
     this._burstTimer = 0;
@@ -176,12 +218,6 @@ class Tank {
     this.gearCdLeft = 0;
     this._shotgunTilt = 0;
     this._shotgunTiltDecay = 4;
-    /* ---- momentum lean state (see _updateLean) ---- */
-    this._leanP = 0; this._leanR = 0;          // current lean, radians
-    this._leanPV = 0; this._leanRV = 0;        // lean speed (the spring's velocity)
-    this._leanVX = 0; this._leanVZ = 0;        // previous world velocity
-    this._leanPX = 0; this._leanPZ = 0;        // previous position
-    this._leanToken = 0;                      // last frame the lean was stepped on
 
     // Super ability state
     this.superCdLeft = 0;   /* filled below once the total is known: the bar starts empty */
@@ -208,6 +244,10 @@ class Tank {
 
     this.camoState = null;
     this.camoFactor = 1;
+    /* Smoke-bomb hiding, owned by the game (see Game._tickSmoke): separate from
+       camoFactor because it is about who is LOOKING, not about what the tank is
+       touching, and it must survive cover fading in and out underneath it. */
+    this._smokeHidden = false;
     /* Cover state. coverOverlap is 0..1 and authoritative -- the host computes it
        and ships it, so a client never runs its own overlap test and never
        disagrees with the bots that are shooting at it. coverRevealed is the
@@ -350,6 +390,32 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._tmpAngvel = {x:0, y:0, z:0};
     this._lastFriction = -1;
 
+    /* TANKI DRIVE — ZERO-GC SCRATCH. Everything the suspension and the recoil
+       touch per frame lives here, created ONCE. The per-frame paths below only
+       ever write into these objects, so a battle with fourteen bots allocates
+       nothing for driving at all.
+
+       Body reads (translation()/linvel()/rotation()) are Rapier API calls and
+       return their own objects — that cost predates this layer and is shared:
+       the suspension reads each of them ONCE per tick and reuses the values
+       across all four corners.
+
+       `_slideT` is the eased drift-zone amount (0..1) so the lateral grip and
+       the yaw boost never step when the tank crosses the speed threshold. */
+    this._tks = {
+      ray:      (typeof RAPIER !== 'undefined') ? new RAPIER.Ray({x:0,y:0,z:0},{x:0,y:-1,z:0}) : null,
+      corners:  [],   // hull-space contact points, 5 per track, filled on first tick
+      n:        0,    // how many of them (suspensionRays * 2)
+      cornersFor: 0,  // colHalfW/L stamp the corners were built from
+      r:        {x:0,y:0,z:0},   // rotated corner offset, world, from the body origin
+      com:      {x:0,y:0,z:0},   // world centre of mass (uniform cuboid = collider centre)
+      pt:       {x:0,y:0,z:0},   // world corner point (also the ray origin)
+      imp:      {x:0,y:0,z:0},   // reusable impulse vector
+      grounded: [],
+      slideT:   0,             // eased 0..1 depth inside the speed-40 drift zone
+      lastGrounded: true,
+    };
+
     // Model-driven gun recoil (populated by _attachNamedModel when the model
     // authors its own gun node around the muzzle, e.g. TL_ark's "Cylinder").
     this._recoilNode = null;
@@ -423,7 +489,10 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
            material and needs the final materials to be in place. */
         .then(()=> window.TankPaints ? TankPaints.apply(this) : null)
         .catch(()=>null)
-        .then(()=>{ if(opts && opts.physicsWorld) this._mergeStaticParts(); });
+        .then(()=>{
+          if(opts && opts.physicsWorld) this._mergeStaticParts();
+          else this._addEdgeInkAll();   /* preview tanks are not merged */
+        });
     } else if(opts && opts.physicsWorld && this._modelReady && this._modelReady.then){
       this._modelReady.catch(()=>null).then(()=> this._mergeStaticParts());
     }
@@ -453,7 +522,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
           if(!o.isMesh || o.isSkinnedMesh || o.isInstancedMesh || !o.visible) return;
           if(!o.material || Array.isArray(o.material)) return;
           const ud = o.userData || {};
-          if(ud.isOverlay || ud.isSpray || ud.noBatch || ud.merged) return;
+          if(ud.isOverlay || ud.isSpray || ud.noBatch || ud.merged || ud.isOutline) return;
           const g = o.geometry;
           if(!g || !g.attributes.position || !g.attributes.normal || g.morphAttributes && Object.keys(g.morphAttributes).length) return;
           /* Static relative to R: nothing between it and R moves by itself. */
@@ -496,6 +565,11 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
           for(const m of list) m.visible = false;
         });
       }
+      /* LAST, after every paint merge, so the silhouettes are built from the
+         final part tree. Idempotent: a second call finds nothing left to do. */
+      this._mergeOutlines();
+      /* Thin edge ink goes on the merged meshes — the only ones still visible. */
+      this._addEdgeInkAll();
     } catch(e){ console.warn('tank part merge failed:', e); }
   }
 
@@ -503,16 +577,37 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(!this._physWorld || typeof RAPIER === 'undefined') return;
     try {
       var initY = this._allowFall ? (this._startY != null ? this._startY : 50) : 6.0;
+      /* TANKI DRIVE collider shaping (CONFIG.TANKI_PHYSICS): a smooth, almost
+         friction-free box so the hull glides over terrain seams and ramp lips
+         without snagging — the drive loop and the suspension rays do the real
+         work. The classic (no-fall) tanks keep their old numbers, they are a
+         different handling model. */
+      const _tk = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+      /* Roll stability comes from the hull's real centre of mass
+         (centerOfMassYOffset, applied in _applyHullMass) — a low COM is mass
+         distribution, not extra damping. */
       var desc = RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(this.x, initY, this.z)
         .setCcdEnabled(true)
-        .setLinearDamping(this._allowFall ? 0.3 : 0.8)
-        .setAngularDamping(this._allowFall ? 2.0 : 2.0);
+        .setLinearDamping(this._allowFall ? (_tk ? _tk.linearDamping : 0.3) : 0.8)
+        .setAngularDamping(this._allowFall ? (_tk ? _tk.driveAngularDamping : 2.0) : 2.0);
       this._physBody = this._physWorld.createRigidBody(desc);
+      /* THE FILE'S GRAVITY. It drives at 10 m/s², this world steps at 12 u/s²:
+         the body is scaled to gravity/worldGravity (0.8333), so tanks fall at
+         the file's figure while shells, crates and debris keep the world's. */
+      if(this._allowFall && _tk && typeof this._physBody.setGravityScale === 'function'){
+        /* The file's gravity, in units/s²: |-10 m/s²| / 0.6 = 16.67 u/s². The
+           scale is taken against whatever this world steps at, so the tanks
+           always fall at the file's 10 m/s² whatever the world is set to. */
+        const _gUnits = Math.abs(_tk.gravity || 10) / (_tk.metresPerUnit || 0.6);
+        const _wy = (this._physWorld && this._physWorld.gravity) ? Math.abs(this._physWorld.gravity.y || 12) : 12;
+        const _gs = _wy > 0 ? (_gUnits / _wy) : 0.8333;
+        this._physBody.setGravityScale(_gs, true);
+      }
       var col = RAPIER.ColliderDesc.cuboid(this.colHalfW, this.colHalfH, this.colHalfL)
         .setDensity(this.mass / (this.colHalfW * 2 * this.colHalfH * 2 * this.colHalfL * 2))
-        .setRestitution(0.15)
-        .setFriction(0.7)
+        .setRestitution(this._allowFall && _tk ? _tk.colliderRestitution : 0.15)
+        .setFriction(this._allowFall && _tk ? _tk.colliderFriction : 0.7)
         /* TANKS ARE THEIR OWN COLLISION CLASS.
 
            Membership bit 0x0002, interacting with everything. Static world
@@ -527,7 +622,58 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         this._physCollider.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
       }
       this._physCollider.userData = {type:'tank', tank:this};
+      /* CENTRE OF MASS, FROM THE HULL FILE.
+
+         Every Tanki hull carries its mass BELOW the box centre
+         (centerOfMassYOffset: -0.16 m Wasp, -0.22 Viking, -0.28 Mammoth). That
+         is the whole reason a Mammoth shrugs off a blast that rolls a Wasp: the
+         same torque has a shorter lever to the mass. Until now the only trace of
+         it in this game was an angular-damping multiplier (hull.tilt), which is
+         a damping trick, not mass distribution — the body still behaved like a
+         uniform box.
+
+         Rapier takes it as additional mass properties, which REPLACES the
+         collider's uniform box mass: the collider keeps its shape, its contacts
+         and its filtering, the rigid body gets the hull's mass, its inertia and
+         the file's offset centre of mass. `_suspensionTick` reads the same
+         offset, so spring torques are still measured from the real pivot. */
+      this._applyHullMass();
     } catch(e){ console.warn('Tank phys body FAILED:', e); this._physBody = null; }
+  }
+
+  /* THE HULL FILE'S CENTRE OF MASS, APPLIED TO THE RAPIER BODY.
+
+     Called from _createPhysBody AND from the hitbox refit, because the refit
+     rebuilds the collider from scratch: left alone it would put a uniform box's
+     mass back next to the offset mass already on the body, doubling the weight
+     and undoing the low centre of mass the hull class asked for.
+
+     `centerOfMassYOffset` is the file's own key (metres, negative = below the
+     box centre), converted by _hullDrive into this world's units. The collider
+     is made massless and the body carries the mass, its box inertia and that
+     offset — which is exactly what a hull with ballast low in the frame is. */
+  _applyHullMass(){
+    if(!this._physBody || !this._physCollider) return;
+    this._comYOff = 0;
+    if(!this._allowFall) return;                 /* classic tanks: untouched     */
+    const tp = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    if(tp && tp.comOffset === false) return;
+    const hl = this._hullDrive();
+    const comY = hl ? (hl.comY || 0) : 0;
+    if(!(Math.abs(comY) > 0.001)) return;
+    if(typeof this._physBody.setAdditionalMassProperties !== 'function') return;
+    const m = Math.max(1, this.mass);
+    const hx = this.colHalfW, hy = this.colHalfH, hz = this.colHalfL;
+    try {
+      /* Box inertia about each axis, from the collider's own extents. */
+      const ix = m * (4*hy*hy + 4*hz*hz) / 12;
+      const iy = m * (4*hx*hx + 4*hz*hz) / 12;
+      const iz = m * (4*hx*hx + 4*hy*hy) / 12;
+      this._physCollider.setDensity(0);
+      this._physBody.setAdditionalMassProperties(
+        m, {x:0, y:comY, z:0}, {x:ix, y:iy, z:iz}, {x:0, y:0, z:0, w:1}, true);
+      this._comYOff = comY;
+    } catch(e){ this._comYOff = 0; }
   }
 
   _applyEditorOverrides(){
@@ -679,6 +825,9 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       try{ this._animMixer.stopAllAction(); }catch(e){}
       this._animMixer = null;
     }
+    this._animActions = [];
+    this._animRest = [];
+    this._animEndAt = 0;
     if(this._edOv && this._edOv.model && this._edOv.model.anim === false) return;
     if(this.def && this.def.playAnims === false) return;
     const clips = (grp && grp.userData && grp.userData.anims) || null;
@@ -701,18 +850,68 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     try{
       const mixer = new THREE.AnimationMixer(this.root);
       this._animNodes = new Set();
+      const restSeen = new Set();
       for(const clip of wanted){
         for(const tr of (clip.tracks || [])){
           const node = this.root.getObjectByName(String(tr.name).split('.')[0]);
-          if(node) this._animNodes.add(node);
+          if(!node) continue;
+          this._animNodes.add(node);
+          /* Remember the bind pose once per node: the clip is played for one
+             shot and then these values are put back, so a recoil can never
+             become the tank's resting pose. */
+          if(!restSeen.has(node)){
+            restSeen.add(node);
+            this._animRest.push({ node: node, pos: node.position.clone(), quat: node.quaternion.clone(), scale: node.scale.clone() });
+          }
         }
         const action = mixer.clipAction(clip);
-        action.setLoop(THREE.LoopRepeat, Infinity);
-        action.clampWhenFinished = true;
-        action.play();
+        /* Built, not played. onFired() starts one shot. */
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = false;
+        action.enabled = false;
+        this._animActions.push(action);
       }
       this._animMixer = mixer;
-    }catch(e){ console.warn('tank anim:', e); this._animMixer = null; }
+    }catch(e){ console.warn('tank anim:', e); this._animMixer = null; this._animActions = []; this._animRest = []; }
+  }
+
+  /* Put every node a clip touches back exactly where it was authored. */
+  _restoreAnimPose(){
+    if(this._animMixer){ try{ this._animMixer.stopAllAction(); }catch(e){} }
+    if(this._animRest){
+      for(const r of this._animRest){
+        if(!r || !r.node) continue;
+        r.node.position.copy(r.pos);
+        r.node.quaternion.copy(r.quat);
+        r.node.scale.copy(r.scale);
+        r.node.updateMatrixWorld(true);
+      }
+    }
+    if(this._animActions){ for(const a of this._animActions) a.enabled = false; }
+  }
+
+  /* One shot of the firing clip, started by onFired(). */
+  _playFireAnim(){
+    if(!this._animMixer || !this._animActions || !this._animActions.length) return;
+    this._restoreAnimPose();
+    let dur = 0;
+    for(const a of this._animActions){
+      a.enabled = true;
+      a.reset();
+      a.setLoop(THREE.LoopOnce, 1);
+      a.clampWhenFinished = false;
+      a.play();
+      const clip = a.getClip ? a.getClip() : null;
+      if(clip && clip.duration > dur) dur = clip.duration;
+    }
+    this._animEndAt = performance.now() + Math.max(50, dur * 1000);
+  }
+
+  _tickFireAnim(){
+    if(!this._animEndAt) return;
+    if(performance.now() < this._animEndAt) return;
+    this._animEndAt = 0;
+    this._restoreAnimPose();
   }
 
   _tankMat(color){
@@ -804,6 +1003,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._syncTransform();
     this._applyEditorOverrides();
     this._applyGunRibbons();
+    this._mergeOutlines();
   }
 
   /* THE SIX AUTHORED AXES, as unit vectors. A def names two of them — the one
@@ -821,6 +1021,36 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       };
     }
     return Tank.__axes;
+  }
+
+  /* EMISSION, IN ONE PLACE, BECAUSE THERE ARE TWO TANK MATERIAL PATHS.
+
+     A model reaches the scene through either `_loadModel`'s altitude split
+     (applyMatColor) or `_attachNamedModel`'s named/declared rig (tint). Both
+     build a fresh MeshToonMaterial from the GLTF material, and both used to
+     copy only `map` and `normalMap` -- so an authored emissiveMap was dropped
+     twice over. Predator and TL_predator_fix are the visible case: their glow
+     is a texture, and without it the whole hull sat under a flat white
+     emissive colour at the authored strength instead of glowing only where the
+     texture says it should.
+
+     Returns an options object to merge into Toon.mat(), or null when the model
+     has no authored emission. A non-black emissiveMap with a black factor is a
+     valid glTF combination (the texture supplies the colour), so the factor is
+     lifted to white rather than multiplying the map by zero. */
+  static emissionOptions(mat, keepPaint){
+    if(!mat || !keepPaint) return null;
+    const ec = (mat.emissive && mat.emissive.isColor) ? mat.emissive.clone() : null;
+    const ei = (typeof mat.emissiveIntensity === 'number' && isFinite(mat.emissiveIntensity))
+      ? mat.emissiveIntensity : null;
+    if(mat.emissiveMap){
+      const out = ec || new THREE.Color(0xffffff);
+      if(out.r + out.g + out.b < 1e-5) out.setRGB(1, 1, 1);
+      return { emissiveMap: mat.emissiveMap, emissive: out, emissiveIntensity: ei != null ? ei : 1 };
+    }
+    if(!ec || ec.r + ec.g + ec.b < 0.001) return null;
+    if(ei == null || ei <= 0) return null;
+    return { emissive: ec, emissiveIntensity: ei };
   }
 
   /* The no-correction quaternion, shared. Not a field because the orientation
@@ -852,6 +1082,23 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
      method, not the constructor — had no way to ask how big the running gear
      should be drawn and every path to it dead-ended on a ReferenceError. */
   static GLOBAL_SCALE = 2.0;
+
+  /* true: WebGL tanks get their black silhouette from the InkOutline depth pass
+     instead of a merged back-face mesh. See _wantsOutline. */
+  static INK_OUTLINES = true;
+
+  /* The ground view-range ring. Off: the range itself is unchanged, only the
+     ring is gone. */
+  static SHOW_VIEW_RANGE = false;
+
+  /* Thin black crease ink on every hard edge of the model. Separate from the
+     silhouette: this is the line work INSIDE the tank. Plain LineSegments, so
+     it is one pixel and cannot turn into the fat-line planes the old
+     LineSegments2 pass produced. */
+  /* Retired: the plain 1px LineSegments pass could not hold a weight and read
+     as broken hairline ink at range. INNER_CREASE_LINES draws the same edges
+     as real screen-space lines instead. */
+  static EDGE_INK = false;
 
   /* ONE FOOTPRINT, USED BY PHYSICS AND BY EVERYTHING THAT HITS YOU.
 
@@ -950,6 +1197,10 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     const g = new THREE.Group();
     const treadMat = Toon.mat({color:T.color});
     const rimMat   = Toon.mat({color:T.rim});
+    /* TANKI DRIVE: kept for the visual texture scroll in _updateTracks — this
+       material is per-tank (Toon.mat builds a fresh one), so scrolling it can
+       never bleed into another tank's treads. */
+    this._treadMat = treadMat;
 
     const bandH = T.height * SCALE;
     const bandW = T.width  * SCALE;
@@ -1066,13 +1317,33 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(!W || !W.length || !this.tracks || !this.tracks.spin) return;
     const T = this.tracks;
     const r = Math.max(0.05, (T.wheelR + T.sprocketR + T.idlerR) / 3);
-    const d = (Math.abs(this.vx) + Math.abs(this.vz)) * dt;
-    if(d <= 0) return;
-    this._trackSpin = (this._trackSpin || 0) + (d / r);
-    /* Right-hand wheels turn the other way. */
+    /* TANKI DRIVE — the running gear is PURELY VISUAL and costs zero physics.
+       Each side spins with its own track speed: the hull's forward speed
+       (signed, so reverse finally rolls the wheels backwards) plus the
+       yaw-rate swing — the right track runs faster in a left turn, and the
+       two sides counter-rotate while the hull pivots in place. `_yawVel` is
+       the yaw the drive loop already commanded: no extra Rapier reads. */
+    const tp = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    const yawScale = tp ? tp.trackYawSpinScale : 1;
+    const fwd = this.speed || 0;
+    const yaw = this._yawVel || 0;
+    const halfSpan = Math.max(0.4, T.offset != null ? Math.abs(T.offset) : (this.colHalfW || 1));
     const sign = this._trackSpinSign || (this._trackSpinSign = 1);
     for(let i = 0; i < W.length; i++){
-      W[i].rotation.x = (i % 2 ? -sign : sign) * this._trackSpin;
+      const w = W[i];
+      const side = w.position.x >= 0 ? 1 : -1;
+      const spin = sign * ((fwd - side * yaw * halfSpan * yawScale) / r) * dt;
+      /* Same shipped hub look: alternating wheels read their rim the other way. */
+      w.rotation.x += (i % 2 ? -spin : spin);
+    }
+    /* TANKI DRIVE — track texture scroll, purely visual, zero physics. The
+       procedural tread slab usually has no map (colours only), in which case
+       this is a no-op; give the tread a texture and the cleats crawl at the
+       exact speed the tank is moving. */
+    const tm = this._treadMat;
+    if(tm && tm.map){
+      tm.map.offset.y -= (fwd * dt) * (tp ? tp.trackUVScroll : 0.35)
+        / Math.max(0.2, T.treadScale || 1);
     }
   }
 
@@ -1472,13 +1743,13 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
      back faces of the inflated hull are drawn, so what survives is the rim that
      pokes out past the real surface. One material, one program, N meshes.
      ============================================================================ */
-  /* `glsl`: the caller is drawn by a WebGL renderer even though the game may
-     be on WebGPU. Every menu, garage and results preview owns its own
-     THREE.WebGLRenderer, and a node material handed to one of those throws in
-     three's resolveIncludes on every frame (the WebGPU-mode menu preview did
-     exactly that: 45 errors per match start and a dead preview). So there are
-     two pools, one per backend, and previews always take the GLSL one. */
-  static _outlineMaterial(thickness, glsl){
+  /** True when this tank's materials should be node (WebGPU) materials. */
+  _nodeMaterials(){
+    if(this._materials) return this._materials === 'webgpu';
+    return !!(typeof window !== 'undefined' && window.__isWebGPU && window.WebGPU && window.TSL);
+  }
+
+  static _outlineMaterial(thickness, node){
     /* ONE material for the entire game.
 
        Keying the pool on the authored thickness was always wrong: the width is
@@ -1487,9 +1758,14 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
        a material built for one tank's authored width is immediately overwritten
        with a width chosen for another. */
     const pool = Tank._outlinePool || (Tank._outlinePool = new Map());
-    const key = glsl ? 'glsl' : 'shared';
+    /* ONE POOL PER DIALECT. The outline material used to be a single global,
+       which is how a node material built for the battle ended up on the hull of
+       a tank drawn by the tank menu's WebGL renderer. Keyed, the two never
+       meet. */
+    const key = node ? 'shared:node' : 'shared:glsl';
     const hit = pool.get(key);
     if(hit) return hit;
+    const useNode = !!node && typeof window !== 'undefined' && window.WebGPU && window.TSL;
 
     /* Seeded with the real world width. The value here only matters for the
        frames before the first _applyOutlineScale call. */
@@ -1581,7 +1857,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
        undefined vertexShader and throws inside resolveIncludes on EVERY FRAME.
        The HUD keeps drawing, the 3D view is frozen — the game looks crashed.
        So the material is only node-based when the ACTIVE RENDERER is WebGPU. */
-    if(!glsl && (typeof window !== 'undefined') && window.__isWebGPU && window.WebGPU && window.TSL){
+    if(useNode){
       try {
         const T = window.TSL, W = window.WebGPU;
         const uT = T.uniform(t);
@@ -1630,16 +1906,22 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     return mat;
   }
 
-  /* `glsl` forces the WebGL outline; see _outlineMaterial. */
-  static createOutlineMesh(mesh, thickness, glsl){
+  /* `node` says which renderer will draw this outline. Callers that own a WebGL
+     renderer must pass false; see Tank#_nodeMaterials. */
+  static createOutlineMesh(mesh, thickness, node){
     const t = thickness != null ? thickness : 0.04;
     if(!mesh.geometry) return null;
     /* The source mesh may have no normals; the hull needs them. Computed onto
        the SHARED geometry rather than a clone, so both draw the same thing. */
     if(!mesh.geometry.attributes.normal) mesh.geometry.computeVertexNormals();
 
-    /* Pooled, not allocated: see Tank._outlineMaterial. */
-    const mat = Tank._outlineMaterial(t, glsl);
+    /* Pooled, not allocated: see Tank._outlineMaterial. Left undefined it means
+       "whatever the game's own renderer is", which is right for every battle
+       caller; a menu that owns a WebGL renderer passes false. */
+    const wantNode = (node === undefined)
+      ? !!(typeof window !== 'undefined' && window.__isWebGPU && window.WebGPU && window.TSL)
+      : !!node;
+    const mat = Tank._outlineMaterial(t, wantNode);
 
     /* SHARED geometry — this is the whole point. */
     const outline = new THREE.Mesh(mesh.geometry, mat);
@@ -1765,6 +2047,11 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         /* Cel paint only: outlines are their own silhouette shader, decals and
            gauges are unlit, and neither takes part in scene lighting. */
         if(!mat || !mat.isMeshToonMaterial || !mat.color) continue;
+        /* A textured hull is wearing the author's paint job: `color` is a
+           FILTER on that texture, so trimming it darkens every texel and was
+           a second reason the models read black. Dim geometry-coloured parts
+           only; the atlas keeps the colour it was exported with. */
+        if(mat.map) continue;
         const ud = mat.userData || (mat.userData = {});
         if(ud.paintLightTrim) continue;   // shared by hull and turret: once
         mat.color.multiplyScalar(Tank.PAINT_LIGHT_TRIM);
@@ -1776,16 +2063,258 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
   _wantsOutline(){
     if(this._edOv && this._edOv.model && this._edOv.model.outline === false) return false;
     if(this.def && this.def.outline === false) return false;
+    /* THE INK SHADER OWNS TANK SILHOUETTES NOW.
+
+       The old pass built an inflated, back-face-only copy of every hull and
+       turret mesh and merged the copies into one shell. On the models with
+       nested non-uniform scales that shell is what showed up as flat black
+       planes stuck to the tank, and it also doubled every silhouette the ink
+       chain already draws from depth.
+
+       On a WebGL renderer the battle, the garage and the tank-menu viewer all
+       composite through InkOutline, so the mesh shell is redundant and is not
+       built. WebGPU has no ink chain (attach() returns null there), so those
+       builds keep the mesh silhouette as the fallback. Setting
+       Tank.INK_OUTLINES = false at runtime restores the old shells everywhere. */
+    if(this._opts && this._opts.meshOutlines) return true;   /* previews: no ink chain */
+    if(Tank.INK_OUTLINES && !this._nodeMaterials() &&
+       window.InkOutline && typeof window.InkOutline.attach === 'function') return false;
     return true;
   }
 
-  _addOutline(mesh, group, thickness){
+  _isGromTank(){
+    try {
+      const id = String((this.def && this.def.id) || '').toLowerCase();
+      const model = String((this.def && this.def.model) || '').toLowerCase();
+      return id === 'grom' || id.includes('grom') || model.includes('grom');
+    } catch(e){ return false; }
+  }
+
+  _applyGromCamoMask(root){
+    if(!root || typeof THREE === 'undefined') return;
+    root.traverse(o => {
+      if(!o || !o.isMesh || !o.material) return;
+      const mats = Array.isArray(o.material) ? o.material : [o.material];
+      mats.forEach(m => {
+        if(!m || m.userData && m.userData._gromCamoMask) return;
+        if(!m.userData) m.userData = {};
+        m.userData._gromCamoMask = true;
+        const prev = m.onBeforeCompile;
+        m.onBeforeCompile = (shader) => {
+          if(typeof prev === 'function') try { prev(shader); } catch(e){}
+          // vertex: declare + capture local position
+          shader.vertexShader = shader.vertexShader.replace(
+            'void main() {',
+            'varying vec3 vLocalPos;\nvoid main() {'
+          );
+          shader.vertexShader = shader.vertexShader.replace(
+            '#include <begin_vertex>',
+            '#include <begin_vertex>\n vLocalPos = position;'
+          );
+          // fragment: declare uniform + varying
+          shader.fragmentShader = shader.fragmentShader.replace(
+            'void main() {',
+            'uniform vec3 styledColor;\nvarying vec3 vLocalPos;\nvoid main() {'
+          );
+          shader.uniforms.styledColor = { value: new THREE.Color(0.5, 0.4, 0.3) };
+          // mask after map_fragment
+          shader.fragmentShader = shader.fragmentShader.replace(
+            '#include <map_fragment>',
+            '#include <map_fragment>\n' +
+            'float distTan = distance(diffuseColor.rgb, vec3(0.54, 0.34, 0.15));\n' +
+            'float distCream = distance(diffuseColor.rgb, vec3(0.55, 0.48, 0.35));\n' +
+            'float distTanSRGB = distance(diffuseColor.rgb, vec3(0.76, 0.62, 0.42));\n' +
+            'float distCreamSRGB = distance(diffuseColor.rgb, vec3(0.77, 0.72, 0.63));\n' +
+            'float minDist = min(min(distTan, distCream), min(distTanSRGB, distCreamSRGB));\n' +
+            'float armorMask = 1.0 - smoothstep(0.08, 0.16, minDist);\n' +
+            'diffuseColor.rgb = mix(diffuseColor.rgb, styledColor, armorMask);'
+          );
+        };
+        // force recompile
+        m.needsUpdate = true;
+      });
+    });
+  }
+
+  /* INNER CREASE LINES.
+
+     Solid black LineSegments2 ink on every sharp armour edge (12 degrees),
+     narrower than the thick silhouette so the two never read as one line.
+     This is the ONLY thin-edge pass: the plain 1px LineSegments version that
+     briefly replaced it is switched off, because it could not keep a constant
+     weight and disappeared at range.
+
+     These are built AFTER the static-part merge (see _addEdgeInkAll), not on
+     the authored meshes: in battle the authored meshes are hidden by the
+     merge, and a line parented to a hidden mesh is hidden with it. */
+  static get INNER_CREASE_LINES(){ return true; }
+
+  _addCreaseLines(mesh){
+    if(!Tank.INNER_CREASE_LINES) return;
+    if(!mesh || !mesh.isMesh || !mesh.geometry || mesh.visible === false) return;
+    if(typeof THREE === 'undefined' || typeof THREE.LineSegments2 !== 'function') return;
+    /* LineSegments2 EXTENDS Mesh. Without this guard the pass adds a line to
+       the line it just made, recursively: every generation scales again and
+       the edge quads cover the hull as flat black plates. That recursion was
+       the real cause of the old "black planes" failure. */
+    if(mesh.isLine || mesh.isLineSegments2 || mesh.isLine2 || mesh.isPoints) return;
+    if(mesh.type === 'LineSegments2' || mesh.type === 'Line2' || mesh.type === 'LineSegments') return;
+    /* The gun is a moving hinge with its own slim barrel: edge ink on it reads
+       as a cage around the barrel, so it is deliberately left clean. */
+    if(mesh.name && String(mesh.name).toLowerCase().includes('gun')) return;
+    const ud0 = mesh.userData || {};
+    if(ud0.isOutline || ud0.isSpray || ud0.isOverlay || ud0.isCreaseInk) return;
+    /* Keyed by the geometry object, not a boolean: merged meshes inherit their
+       source userData, and a copied flag would wrongly mark them as done. */
+    if(mesh.userData && mesh.userData._creaseGeo === mesh.geometry) return;
+    let geo;
+    if(!Tank._creaseCache) Tank._creaseCache = new WeakMap();
+    geo = Tank._creaseCache.get(mesh.geometry);
+    if(!geo){
+      try {
+        const edges = new THREE.EdgesGeometry(mesh.geometry, 12);
+        geo = new THREE.LineSegmentsGeometry().fromEdgesGeometry(edges);
+        try { edges.dispose(); } catch(e){}
+      } catch(e){ return; }
+      /* One line geometry per source geometry, shared by every tank of that
+         model. The dispose pass must not free it under the others. */
+      try { geo.userData = { sharedWithCache: true }; } catch(e){}
+      Tank._creaseCache.set(mesh.geometry, geo);
+    }
+    if(!Tank._creaseMat){
+      Tank._creaseMat = new THREE.LineMaterial({
+        color: 0x000000, linewidth: 1.8, worldUnits: false,
+        transparent: false, opacity: 1.0, depthWrite: false, depthTest: true
+      });
+      Tank._creaseMat.userData = { sharedWithCache: true };
+      Tank._refreshCreaseResolution();
+      if(!Tank._creaseResizeBound){
+        Tank._creaseResizeBound = true;
+        window.addEventListener('resize', () => Tank._refreshCreaseResolution());
+      }
+    }
+    const lines = new THREE.LineSegments2(geo, Tank._creaseMat);
+    /* Lift the card-space line quads a hair off the armour face so a crease
+       never fights the plate it sits on. */
+    lines.scale.setScalar(1.0015);
+    lines.frustumCulled = true;
+    lines.castShadow = false;
+    lines.receiveShadow = false;
+    lines.userData = { isCreaseInk: true };
+    lines.renderOrder = (mesh.renderOrder || 0) + 1;
+    if(!mesh.userData) mesh.userData = {};
+    mesh.userData._creaseGeo = mesh.geometry;
+    mesh.add(lines);
+  }
+
+  /* LineMaterial works in pixels against the RENDER TARGET, so the resolution
+     has to follow the drawing buffer (DPR included), not the CSS window, or
+     the 1.8px line turns into a different weight on every display. */
+  static _refreshCreaseResolution(){
+    const mat = Tank._creaseMat;
+    if(!mat) return;
+    try {
+      const r = (window.game && window.game.renderer) || null;
+      if(r && r.getDrawingBufferSize){
+        const v = new THREE.Vector2();
+        r.getDrawingBufferSize(v);
+        mat.resolution.copy(v);
+        return;
+      }
+    } catch(e){}
+    mat.resolution.set(window.innerWidth || 1, window.innerHeight || 1);
+  }
+
+  /* THIN EDGE INK, DRAWN AS REAL LINE GEOMETRY.
+
+     Every hard edge of every visible mesh gets a `LineSegments` built from
+     `EdgesGeometry`. Plain GL lines are one pixel wide at any distance, which
+     is exactly the thin interior line work the tank was missing, and they
+     cannot reproduce the failure of the old fat-line pass (three of its quads
+     landed flat over the hull as solid black planes).
+
+     It is added AFTER the static-part merge: the merged meshes are the ones
+     left visible, and a line parented to a hidden source mesh would be hidden
+     with it. Preview tanks (no merge) get it on their own meshes through
+     _addEdgeInkAll. Idempotent via the _edgeInk flag. */
+  _addEdgeInk(mesh){
+    if(!Tank.EDGE_INK || !mesh || !mesh.isMesh || !mesh.geometry || !mesh.visible) return;
+    const ud = mesh.userData || {};
+    if(ud._edgeInk || ud.isSpray || ud.isOverlay || ud.isOutline) return;
+    try {
+      /* 33 degrees: above the 30-degree facet step of the 12-sided barrels, so a
+         cylinder does not come out striped, and below the angles of real armour
+         plates. */
+      const edges = new THREE.EdgesGeometry(mesh.geometry, 33);
+      if(!edges.attributes.position || !edges.attributes.position.count){ edges.dispose(); return; }
+      if(!Tank._edgeMat){
+        /* A DEPTH-BIASED LINE, NOT A SCALED ONE.
+
+           The first version parented the lines at scale 1.001 to lift them off
+           the face. That is a world-space offset, so how much depth it buys
+           depends on the camera distance, and at range it was less than one
+           depth unit: the line and the plate traded wins as the tank bobbed,
+           which is the flicker seen during the countdown.
+
+           This shader pulls the line toward the camera in CLIP SPACE instead,
+           by a constant fraction of w. That is the same amount of depth at
+           every distance, so the line always wins against the face it belongs
+           to and never shows through anything nearer than the tank. */
+        Tank._edgeMat = new THREE.ShaderMaterial({
+          uniforms: { color: { value: new THREE.Color(0x000000) } },
+          vertexShader:
+            'void main(){\n' +
+            '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);\n' +
+            '  gl_Position.z -= 0.0008 * gl_Position.w;\n' +
+            '}',
+          fragmentShader:
+            'uniform vec3 color;\n' +
+            'void main(){ gl_FragColor = vec4(color, 1.0); }',
+          /* depthWrite off: the ink silhouette is derived from the depth texture,
+             and a line writing its own depth would get outlined in turn. */
+          depthWrite: false,
+          depthTest: true,
+          transparent: false,
+          toneMapped: false
+        });
+        /* Shared by every tank in the match, like the outline material: the
+           per-tank dispose must not take it with it. */
+        Tank._edgeMat.userData = { sharedWithCache: true };
+      }
+      const lines = new THREE.LineSegments(edges, Tank._edgeMat);
+      lines.userData = { isEdgeInk: true };
+      lines.castShadow = false;
+      lines.receiveShadow = false;
+      lines.frustumCulled = false;
+      lines.renderOrder = (mesh.renderOrder || 0) + 1;
+      mesh.add(lines);
+      if(!mesh.userData) mesh.userData = {};
+      mesh.userData._edgeInk = true;
+    } catch(e){}
+  }
+
+  _addEdgeInkAll(){
+    if(!this.root) return;
+    try {
+      /* Snapshot first: _addCreaseLines parents a Mesh into the tree, and
+         three's traverse() iterates the live children array. */
+      const meshes = [];
+      this.root.traverse(o => { if(o.isMesh && o.visible !== false) meshes.push(o); });
+      meshes.forEach(o => {
+        if(Tank.EDGE_INK) this._addEdgeInk(o);
+        this._addCreaseLines(o);
+      });
+    } catch(e){}
+  }
+
+  _addOutline(mesh, group, thickness, nodeArg){
+    // Edge ink is built once, after the part merge (_addEdgeInkAll).
     // Parent the outline INTO the mesh itself (identity local transform) so it
     // inherits the mesh's own rotation — turret-pivot meshes rotate with the
     // turretAngle, and the outline must follow instead of staying fixed as a
     // group sibling.
     if(!this._wantsOutline()) return;
-    const outline = Tank.createOutlineMesh(mesh, thickness, this._preview);
+    const outline = Tank.createOutlineMesh(mesh, thickness, nodeArg === undefined ? this._nodeMaterials() : !!nodeArg);
     /* Remembered on the tank so the per-frame width update walks a flat array
        instead of traversing the whole model every frame. */
     if(outline) (this._outlineList || (this._outlineList = [])).push(outline);
@@ -2026,6 +2555,133 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     return removed;
   }
 
+  /* ---------------------------------------------------------------
+     ONE SILHOUETTE PER MOVING FRAME.
+
+     An authored tank carries ONE outline per part -- body, turret, barrel,
+     twelve wheels, two tread bands, idlers, sprockets, skirt. Measured on a
+     23-tank battle that is 203 outline meshes, i.e. 203 of the frame's draw
+     calls spent drawing the same black back-face shell, one part at a time.
+
+     They can be one mesh. An outline is a back-face shell standing on its
+     source surface; its geometry is never animated and never textured, and
+     every one of them shares the same material (see Tank._outlineMaterial).
+     So bake each hull's own transform into its vertices and concatenate them:
+     same triangles, same pixels, one draw call instead of fifteen.
+
+     THE ONE THING THAT CANNOT BE MERGED is a hull whose parent moves on its
+     own. The hull sits on its part, so it has to inherit that part's motion:
+     the turret swings, the gun recoils, the tracks' animation nodes play. A
+     single mesh for the whole tank would hand the turret's hull the hull's
+     pose and the barrel would slide out of its own outline. So the merge is
+     per FRAME -- the deepest ancestor that can move independently -- which in
+     practice gives a tank two or three silhouette meshes instead of fifteen,
+     and keeps every one of them welded to the part it belongs to.
+
+     Baked hulls are flagged isOutlineBaked, which is what tells
+     _applyOutlineScale not to touch their transform: the zoom-driven width is
+     a shader uniform and applies to them unchanged, but rescaling the MESH
+     would scale it about the frame's origin and slide it off the tank.
+     --------------------------------------------------------------- */
+  _mergeOutlines(){
+    if(!this.root || typeof THREE === 'undefined') return 0;
+    const root = this.root;
+
+    /* The frames that can move without their children being static: hull,
+       turret, turret pivot, recoiling gun and any node the mixer animates. */
+    const frames = new Set();
+    const addFrame = (n) => { if(n && n.isObject3D) frames.add(n); };
+    addFrame(this.bodyGroup);
+    addFrame(this.turretGroup);
+    addFrame(this._modelTurretPivot);
+    addFrame(this._recoilNode);
+    if(this._animNodes) this._animNodes.forEach(addFrame);
+
+    root.updateMatrixWorld(true);
+
+    const buckets = new Map();
+    root.traverse(o => {
+      if(!o.isMesh || !o.userData || !o.userData.isOutline) return;
+      if(o.userData.isOutlineSilhouette) return;      // already merged
+      if(o.visible === false) return;
+      /* An outline whose SOURCE is hidden (the gear policy hides a model's own
+         wheels when the tracks are replaced) must stay attached to it, or
+         lifting it into a visible frame would bring back the outline of a part
+         that is not drawn. */
+      let hiddenAbove = false;
+      for(let a = o.parent; a && a !== root; a = a.parent){ if(a.visible === false){ hiddenAbove = true; break; } }
+      if(hiddenAbove) return;
+      const g = o.geometry;
+      if(!g || !g.attributes || !g.attributes.position || !g.attributes.normal) return;
+      if(!o.material || Array.isArray(o.material)) return;
+      let frame = null;
+      for(let p = o.parent; p && p !== root; p = p.parent){
+        if(frames.has(p)){ frame = p; break; }
+      }
+      /* No known frame above it: leave it alone rather than guess. */
+      if(!frame) return;
+      let b = buckets.get(frame);
+      if(!b){ b = []; buckets.set(frame, b); }
+      b.push(o);
+    });
+
+    let removed = 0;
+    buckets.forEach((list, frame) => {
+      if(list.length < 2) return;
+      frame.updateWorldMatrix(true, false);
+      const inv = new THREE.Matrix4().copy(frame.matrixWorld).invert();
+      const parts = [];
+      let count = 0;
+      for(const m of list){
+        let g = m.geometry.clone();
+        g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld));
+        if(g.index){ const flat = g.toNonIndexed(); g.dispose(); g = flat; }
+        parts.push(g);
+        count += g.attributes.position.count;
+      }
+      if(!count){ parts.forEach(g => g.dispose()); return; }
+      const pos = new Float32Array(count * 3);
+      const nrm = new Float32Array(count * 3);
+      /* Read through getX/getY/getZ rather than copying .array: a GLB
+         attribute can be interleaved, where .array is the whole packed
+         buffer and a straight copy would splice unrelated floats in. */
+      let at = 0;
+      for(const g of parts){
+        const P = g.attributes.position, N = g.attributes.normal;
+        for(let i = 0; i < P.count; i++, at++){
+          pos[at * 3]     = P.getX(i); pos[at * 3 + 1] = P.getY(i); pos[at * 3 + 2] = P.getZ(i);
+          nrm[at * 3]     = N.getX(i); nrm[at * 3 + 1] = N.getY(i); nrm[at * 3 + 2] = N.getZ(i);
+        }
+      }
+      parts.forEach(g => g.dispose());
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+      geom.setAttribute('normal', new THREE.BufferAttribute(nrm, 3));
+      geom.computeBoundingSphere();
+
+      const mesh = new THREE.Mesh(geom, list[0].material);
+      mesh.userData = { isOutline: true, isOutlineBaked: true, isOutlineSilhouette: true };
+      mesh.renderOrder = -1;
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
+      frame.add(mesh);
+      /* The originals share their geometry with the model, so they are
+         unparented, never disposed -- disposing one would empty a buffer the
+         hull on screen is still drawing from. */
+      for(const m of list){ if(m.parent) m.parent.remove(m); }
+      removed += list.length - 1;
+    });
+
+    if(removed){
+      this._outlineList = [];
+      root.traverse(o => {
+        if(o.isMesh && o.userData && o.userData.isOutlineSilhouette) this._outlineList.push(o);
+      });
+    }
+    return removed;
+  }
+
   /* ============================================================================
      LOAD THE MODEL AND RIG IT.
 
@@ -2034,8 +2690,15 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
      ============================================================================ */
   _loadModel(){
     if(!this.def.model){ this._modelReady = Promise.resolve(); return; } // cube model unless explicitly requested
-    this._modelReady = Models.load(this.def.model).then(grp=>{
-      if(!grp) return;
+    this._modelReady = Models.load(this.def.model)
+      /* ONE RETRY. A failed parse used to leave the placeholder cube standing
+         for the whole match. Models.load already drops its cache entry on a
+         failure, so a second call is a fresh fetch and parse — cheap compared
+         with playing a whole match as a box. */
+      .catch(()=>null)
+      .then(grp => grp || Models.load(this.def.model).catch(()=>null))
+      .then(grp=>{
+      if(!grp){ console.warn('[tank] model unavailable, placeholder kept:', this.def.model); return; }
       this._clearGroup(this.bodyGroup);
       this._clearGroup(this.turretGroup);
       /* Immediately after the sweep, because that sweep removes them. */
@@ -2365,15 +3028,24 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       const applyMatColor = (m, col) => {
         const mats = Array.isArray(m.material) ? m.material : [m.material];
         const converted = mats.map(mat => {
-          if(mat.isMeshToonMaterial) return mat;
+          /* Cast the far side of the hull into the shadow map: see the long
+             note in _attachNamedModel's tint(). It is what stops the tanks
+             from self-shadowing in parallel acne stripes. */
+          if(mat.isMeshToonMaterial){ mat.shadowSide = THREE.BackSide; return mat; }
           const opts = {
             /* As painted, or as the tank's colour. */
             color: keepPaint ? (mat.color ? mat.color.clone() : new THREE.Color(0xffffff))
                              : new THREE.Color(col),
+            shadowSide: THREE.BackSide,
           };
           if(mat.map){
             opts.map = mat.map;
-            opts.alphaTest = mat.alphaTest || 0.5;
+            /* Honour the authored cutout. Forcing 0.5 on every textured part
+               punched transparent holes through any atlas whose unused texels
+               sit at alpha 0 — which reads as black/missing patches on the
+               hull. A material that really is a cutout already carries its
+               authored threshold. */
+            opts.alphaTest = mat.alphaTest || 0;
             // `mat.transparent || true` is ALWAYS true, so every textured tank
             // part was forced into the transparent queue (sorted, no reliable
             // depth) and could drop out of view, leaving only the outline —
@@ -2390,10 +3062,8 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
             }
           }
           if(mat.normalMap) opts.normalMap = mat.normalMap;
-          if(mat.emissive && keepPaint && mat.emissiveIntensity != null){
-            opts.emissive = mat.emissive.clone();
-            opts.emissiveIntensity = mat.emissiveIntensity;
-          }
+          const em = Tank.emissionOptions(mat, keepPaint);
+          if(em) Object.assign(opts, em);
           return Toon.mat(opts);
         });
         m.material = Array.isArray(m.material) ? converted : converted[0];
@@ -2439,13 +3109,20 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       this._dimModelPaint(bodyParts);
       this._dimModelPaint(turretParts);
 
+      // GROM-ONLY: restrict the camo/style pattern to the two warm tan/cream
+      // armor colors via an onBeforeCompile mask. All other tanks untouched.
+      if(this._isGromTank()){
+        if(this.root) { this.root.userData = this.root.userData || {}; this.root.userData.isGrom = true; }
+        this._applyGromCamoMask(bodyParts);
+        this._applyGromCamoMask(turretParts);
+      }
+
       // Same triangles, same materials, same pixels — just far fewer draw calls.
       if(this._canBatchModel(grp)){
         const prot = Tank._protectedSet([firingG, ejectG]);
         this._batchPartGroup(bodyParts, prot);
         this._batchPartGroup(turretParts, prot);
       }
-
       this._bodyOrient.add(bodyParts);
       this._turretOrient.add(turretParts);
       const t = this.def.turret;
@@ -2730,9 +3407,20 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         }
       }
 
+      /* THE CASING PORT MOVED WITH THE BAKE ABOVE. Every child of turretGroup
+         was shifted by -ring a moment ago -- including the casing port -- so
+         the bind-pose offset captured before it is now off by the ring. Left
+         stale, casingPos() reported a point a turret-length away from the real
+         port (measured on the dummies: under the hull, at ground level), and a
+         case born inside the tank's own collider gets shoved out along
+         whatever axis the solver happens to pick -- which is what reads as
+         "the shells always fly off on one axis". Re-read it after the bake. */
+      if(this._shellNode) this._casingOffset = this._shellNode.position.clone();
+
       this._syncTransform();
       this._applyEditorOverrides();
       this._setupAnims(grp);
+      this._mergeOutlines();
     });
   }
 
@@ -2822,17 +3510,39 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       const mats = Array.isArray(o.material) ? o.material : [o.material];
       const colored = mats.map(m => {
         let c;
+        /* The named/declared rig has its own material path, and it needs the
+           same emission rule as applyMatColor. See Tank.emissionOptions. */
+        const em = Tank.emissionOptions(m, this.def.keepModelPaint !== false);
         if(!m.map){
           /* The model's own colour, not a team or tank tint. */
-          c = Toon.mat({color: (m.color && this.def.keepModelPaint !== false) ? m.color.clone() : new THREE.Color(col)});
+          const opts = {color: (m.color && this.def.keepModelPaint !== false) ? m.color.clone() : new THREE.Color(col)};
+          if(em) Object.assign(opts, em);
+          c = Toon.mat(opts);
         } else {
           c = m.clone();
-          c.alphaTest = Math.max(c.alphaTest || 0, 0.5);
+          /* Keep the authored alpha threshold — see applyMatColor. */
+          c.alphaTest = c.alphaTest || 0;
           if(!c.isMeshToonMaterial){
-            const tc = Toon.mat({color: c.color, map: c.map, alphaTest: c.alphaTest, transparent: c.transparent, opacity: c.opacity});
-            c = tc;
+            const opts = {color: c.color, map: c.map, alphaTest: c.alphaTest, transparent: c.transparent, opacity: c.opacity};
+            if(em) Object.assign(opts, em);
+            c = Toon.mat(opts);
           }
         }
+        /* THE SHADOW MAP MUST SEE THE BACK OF THE HULL, NOT THE FRONT.
+
+           The sun's map is 512 over a ~150-unit focus box (0.29 world units
+           per texel) and the armoured faces are nearly edge-on to the light,
+           so their stored depth and their shaded depth disagree by less than
+           one texel across most of the plate. Front-face shadow casting turns
+           that disagreement into the parallel acne stripes the tanks were
+           showing — fine dark bands that look painted on.
+
+           Casting the back faces instead stores the far side of a closed
+           hull, which is always behind the lit surface, so the hull can no
+           longer shadow itself at all. The tank's shadow on the ground is
+           unchanged apart from the thickness of the hull. */
+        const cc = Array.isArray(c) ? c : [c];
+        for(const q of cc){ if(q) q.shadowSide = THREE.BackSide; }
         return addRim(c);
       });
       o.material = Array.isArray(o.material) ? colored : colored[0];
@@ -2864,6 +3574,20 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._dimModelPaint(bodyParts);
     this._dimModelPaint(turretParts);
 
+    // GROM-ONLY: restrict the camo/style pattern to the two warm tan/cream
+    // armor colors via an onBeforeCompile mask. All other tanks untouched.
+    if(this._isGromTank()){
+      if(this.root) { this.root.userData = this.root.userData || {}; this.root.userData.isGrom = true; }
+      this._applyGromCamoMask(bodyParts);
+      this._applyGromCamoMask(turretParts);
+    }
+
+    /* SHELL DOOR. Some models author a hatch ("shelldoor", "shell opening") that
+       covers the casing port. It is a hinge like the gun, so it is found and
+       cached BEFORE batching: a merged door cannot rotate, and then the opening
+       animation would silently do nothing. Null on models with no door. */
+    this._setupShellDoor(turretG, shellG);
+
     // Same triangles, same materials, same pixels — just far fewer draw calls.
     //
     // THE GUN MUST BE IN THE PROTECTED SET. Batching merges a group's meshes into
@@ -2872,11 +3596,10 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     // either, so the merge would have to drop it — and a dropped gun node leaves
     // the barrel and the muzzle frozen at the bind pose while the turret turns.
     if(this._canBatchModel(grp)){
-      const prot = Tank._protectedSet([shellG, firingPre, hullG, turretG, gunPre]);
+      const prot = Tank._protectedSet([shellG, firingPre, hullG, turretG, gunPre, this._doorNode]);
       this._batchPartGroup(bodyParts, prot);
       this._batchPartGroup(turretParts, prot);
     }
-
     this._bodyOrient.add(bodyParts);
     this._turretOrient.add(turretParts);
 
@@ -2900,7 +3623,23 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
        mesh is not lifted; only the XZ centre of rotation moves. */
     const ring = Tank.turretRing(turretG, turretParts, gunPre || null);
     const turretPivotLocal = this._turretHome.clone();
-    if(ring){ turretPivotLocal.x = ring.x; turretPivotLocal.z = ring.z; }
+    if(ring){
+      turretPivotLocal.x = ring.x; turretPivotLocal.z = ring.z;
+    }else{
+      /* No measurable ring (a turret whose bottom slice is one plate, or a
+         gun baked into the mesh). Rotating about the node origin — usually the
+         hull's own centre — swings the turret across the hull like a wiper.
+         The turret's own footprint centre is the honest fallback: same mount
+         position, a sensible axis. */
+      try{
+        const tb = Tank.boxOf(turretG, true);
+        if(tb && !tb.isEmpty()){
+          const ctr = tb.getCenter(new THREE.Vector3());
+          turretParts.worldToLocal(ctr);
+          turretPivotLocal.x = ctr.x; turretPivotLocal.z = ctr.z;
+        }
+      }catch(e){}
+    }
     this._turretRing = ring || null;
     const turretPivot = new THREE.Group();
     turretPivot.position.copy(turretPivotLocal);
@@ -3106,6 +3845,59 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
           const ps = gunG.parent.getWorldScale(new THREE.Vector3());
           const pw = (Math.abs(ps.x) + Math.abs(ps.y) + Math.abs(ps.z)) / 3;
           this._recoilKick = -(RECOIL_WORLD / (pw || 1));
+          if(this.def && this.def.recoilMult != null) this._recoilKick *= this.def.recoilMult;
+        }
+
+        /* GROM: the launcher is authored too tall. Squash the gun node on Y only,
+           anchored at its TOP edge so the top of the launcher stays exactly where
+           the author put it and the barrel drops toward the deck. Height only —
+           the width and length are untouched. */
+        if(gunG && (this.def.model === 'grom' || this.def.id === 'grom')){
+          try {
+            gunG.updateWorldMatrix(true, true);
+            const invG = new THREE.Matrix4().copy(gunG.matrixWorld).invert();
+            const gb = new THREE.Box3();
+            const gv = new THREE.Vector3();
+            gunG.traverse(o => {
+              if(!o.isMesh || !o.geometry) return;
+              if(!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+              const b = o.geometry.boundingBox;
+              for(let i = 0; i < 8; i++){
+                gv.set(i & 1 ? b.max.x : b.min.x, i & 2 ? b.max.y : b.min.y, i & 4 ? b.max.z : b.min.z);
+                gv.applyMatrix4(o.matrixWorld).applyMatrix4(invG);
+                gb.expandByPoint(gv);
+              }
+            });
+            if(!gb.isEmpty()){
+              /* COMPRESS THE GEOMETRY, NOT THE NODE.
+
+                 y' = f*y + (1-f)*top, with top the launcher's TOP edge, so the
+                 top stays put and the barrel drops. It is baked into the
+                 vertices rather than written as node.scale.y because a
+                 non-uniform scale above a node that ROTATES (aim pitch, recoil)
+                 shears the part instead of turning it — the same "rotate and it
+                 goes bulbous" bug the scale bake exists to remove. */
+              const f = 0.6, top = gb.max.y;
+              const A = new THREE.Matrix4().set(
+                1, 0, 0, 0,
+                0, f, 0, (1 - f) * top,
+                0, 0, 1, 0,
+                0, 0, 0, 1);
+              const R = new THREE.Matrix4(), T = new THREE.Matrix4();
+              gunG.traverse(o => {
+                if(!o.isMesh || !o.geometry || !o.geometry.attributes || !o.geometry.attributes.position) return;
+                R.multiplyMatrices(invG, o.matrixWorld);
+                T.copy(R).invert().multiply(A).multiply(R);
+                o.geometry.applyMatrix4(T);
+                o.geometry.computeBoundingBox();
+                o.geometry.computeBoundingSphere();
+              });
+              /* The muzzle marker is not a mesh: move it with the same squash so
+                 the shell and aim line still leave from the compressed barrel. */
+              if(this.barrelEnd) this.barrelEnd.position.y = f * this.barrelEnd.position.y + (1 - f) * top;
+              this._pitchRigCache = undefined;
+            }
+          } catch(e){}
         }
       }
     }
@@ -3113,12 +3905,18 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._syncTransform();
     this._applyEditorOverrides();
     this._setupAnims(grp);
+    this._mergeOutlines();
   }
 
-  /* Called by Game.spawnShot() the instant a shell leaves the barrel: the
-     gun node snaps straight to full recoil, then _updateRecoil eases it back
-     so the barrel slides into battery instead of teleporting. */
+  /* Called by Game.spawnShot() the instant a shell leaves the barrel: the gun
+     node snaps straight to full recoil, then _updateRecoil eases it back so
+     the barrel slides into battery instead of teleporting. TANKI DRIVE adds
+     the PHYSICAL recoil here too: a real impulse opposite the aim, above the
+     centre of mass, so the hull kicks and rocked-on-its-springs (and a
+     flipped tank can right itself with a shot). */
   onFired(){
+    this._playFireAnim();
+    this._applyRecoilImpulse();
     if(!this._recoilNode || !this._recoilHome) return;
     this._recoilT = 0;
     this._recoilNode.position.copy(this._recoilHome)
@@ -3168,18 +3966,96 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(Math.abs(want - this._gunElev) < 0.01) this._gunElev = want;
     this._gunNode.rotation.z = this._gunHomeRotZ + this._gunElev * Math.PI / 180;
   }
+  /* Find the model's shell door / hatch and remember its bind pose.
+
+     "shelldoor" (Grom) and "shell opening" (Burst) are authored hatches over
+     the casing port. They are hinges: the door has to rotate clear before a
+     spent case can leave. A model with neither name simply gets no door and
+     keeps ejecting the case the instant it fires. */
+  _setupShellDoor(root, shellNode){
+    this._doorNode = null;
+    this._doorHome = null;
+    this._doorAxis = null;
+    this._doorOpen = 0;
+    this._doorOpening = false;
+    this._doorCloseAt = 0;
+    this._ejectPending = null;
+    if(!root) return;
+    let door = null;
+    root.traverse(o => {
+      if(door || !o.name) return;
+      const n = String(o.name).toLowerCase().replace(/[\s_.:/\[\]]/g, '');
+      if(n.indexOf('door') >= 0 || n.indexOf('opening') >= 0){
+        if(o !== shellNode) door = o;
+      }
+    });
+    if(!door) return;
+    this._doorNode = door;
+    this._doorHome = door.quaternion.clone();
+    /* The hinge is the authored door's own local X on every export seen here. */
+    this._doorAxis = new THREE.Vector3(1, 0, 0);
+  }
+
+  /* Fire-time entry point for the casing. A model with a door opens it first and
+     ejects once the hatch is clear; one without a door keeps the old immediate
+     throw. */
+  requestEjectShell(game){
+    if(!this._doorNode || !game || !game.ejectShell){
+      if(game && game.ejectShell) game.ejectShell(this);
+      return;
+    }
+    this._doorOpening = true;
+    this._ejectPending = game;
+  }
+
+  /* Play the door: swing open, throw the case once it is clear, hold, close. */
+  _tickShellDoor(dt){
+    const door = this._doorNode;
+    if(!door) return;
+    const OPEN = 1.55;               /* radians, about 89 degrees */
+    const SPEED = 9.0;               /* radians per second */
+    const step = SPEED * Math.max(0, dt || 0);
+    if(this._doorOpening){
+      this._doorOpen = Math.min(OPEN, this._doorOpen + step);
+      if(this._doorOpen >= OPEN - 1e-4){
+        this._doorOpen = OPEN;
+        if(this._ejectPending){
+          const g = this._ejectPending;
+          this._ejectPending = null;
+          try { g.ejectShell(this); } catch(e){}
+        }
+        this._doorOpening = false;
+        this._doorCloseAt = 0.45;    /* hold the hatch open a beat */
+      }
+    } else if(this._doorCloseAt > 0){
+      this._doorCloseAt -= Math.max(0, dt || 0);
+      if(this._doorCloseAt <= 0) this._doorCloseAt = 0;
+    } else if(this._doorOpen > 0){
+      this._doorOpen = Math.max(0, this._doorOpen - step * 0.7);
+    }
+    if(!this._doorAxis || !this._doorHome) return;
+    if(this._doorOpen <= 0){
+      door.quaternion.copy(this._doorHome);
+      return;
+    }
+    const q = this._doorQuat || (this._doorQuat = new THREE.Quaternion());
+    q.setFromAxisAngle(this._doorAxis, -this._doorOpen);
+    door.quaternion.copy(this._doorHome).multiply(q);
+  }
+
   /* World position the ejected shell-casing flies out from. Uses the cached
      bind-pose offset so the firing/casing animation can't skew it. */
   casingPos(){
     this.root.updateMatrixWorld(true);
+    const tmp = new THREE.Vector3();
     if(this._casingOffset){
-      const tmp = new THREE.Vector3().copy(this._casingOffset);
-      return this.turretGroup.localToWorld(tmp);
+      tmp.copy(this._casingOffset);
+      this.turretGroup.localToWorld(tmp);
+      if(this._portPlausible(tmp)) return tmp;
     }
     if(this._shellNode){
-      const p = new THREE.Vector3();
-      this._shellNode.getWorldPosition(p);
-      return p;
+      this._shellNode.getWorldPosition(tmp);
+      if(this._portPlausible(tmp)) return tmp;
     }
     /* NO CASING PORT ON THIS MODEL — eject from the turret's right rear, not
        from the muzzle. The old fallback handed back the muzzle, so a tank
@@ -3190,13 +4066,29 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
        every viewer already expects a case to come from. */
     const t = this.def.turret || { w:1.8, h:0.8, l:2.4 };
     const s = 2.0;                      /* the same SCALE the cube rig uses */
-    const port = new THREE.Vector3(t.w * s * 0.42, t.h * s * 1.15, -t.l * s * 0.30);
+    tmp.set(t.w * s * 0.42, t.h * s * 1.15, -t.l * s * 0.30);
     if(this.turretGroup){
       this.root.updateMatrixWorld(true);
-      return this.turretGroup.localToWorld(port);
+      return this.turretGroup.localToWorld(tmp);
     }
     const m = this.muzzle();
     return m.pos;
+  }
+
+  /* IS THIS POINT ACTUALLY ON THE TANK?
+
+     The casing port is cached at bind pose so a keyframed "firing" clip
+     cannot throw it around, which means the cache can go stale (a re-baked
+     turret pivot, a swapped model). A stale offset used to be handed straight
+     to the ejector, and a case born under the hull reads as the whole effect
+     flying off on one axis. A port is always above the deck and within a hull
+     length of the centre; anything else falls back to the turret-space port
+     below. Two comparisons, once per shot. */
+  _portPlausible(p){
+    const base = this.y || 0;
+    if(p.y < base + 0.35) return false;
+    const dx = p.x - this.x, dz = p.z - this.z;
+    return dx * dx + dz * dz < 36;
   }
 
   _clearGroup(g){
@@ -3293,9 +4185,18 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     return spr;
   }
   _drawHp(){
+    /* THE DOM PLATE OWNS THIS TANK.
+
+       js/nameplate-dom.js shows the nameplate as real boxes and text in an
+       overlay and hides the sprite texture, so rasterising the canvas here
+       would be work nobody can see — and this is the expensive path: a full
+       360x100 repaint (measured 0.26 ms) on every damage tick. The flag is set
+       by that module when it adopts a tank, and cleared when it lets go (menu,
+       end of match), which restores the canvas plate with one _drawHp() call. */
+    if(this._npActive) return;
     const c=this._hpCanvas, g=this._hpCtx;
     if(!c||!g) return;
-    const W = 360, H = 100;
+    const W = 360, H = 112;
     const dpr = this._hpDpr || 1;
     /* ALWAYS a fresh path. This used to append to whatever path was current, and
        the reload line further down therefore painted its greys and yellows into
@@ -3321,6 +4222,12 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
        supposed to show the picture the player equipped (see getAvatarIcon) or
        nothing at all -- the local player's slot therefore never fills itself in
        just because a trophy count is above zero. */
+
+    /* YOUR OWN PLATE READS "YOU", the same as the DOM plate, so the plate over
+       your tank identifies it instead of printing a nickname you already know.
+       This canvas is only the fallback for a non-FINE health-bar style (see
+       js/nameplate-dom.js), but the two must not disagree about the word. */
+    if(this.isLocal) name = 'YOU';
 
     const pct = Math.max(0, Math.min(1, this.hp / this.maxHp));
 
@@ -3397,7 +4304,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
        fill. 190 of the plate's 250 puts it a hair inside both ends of the
        health bar, which is the proportion Brawl Stars uses. */
     const rlY = barY - 3 + barH + 13;                    // 83, under it with a gap
-    const rlH = 15;                                      // plate 83 .. 98
+    const rlH = 24;                                      // plate 83 .. 107 (1.6x taller)
     const rlW = 190;
     /* CENTRED ON THE HEALTH BAR. The line is shorter than the bar on purpose,
        and it used to start at the plate's left edge, which put a short bar under
@@ -3425,6 +4332,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
        prefixed draws that emoji rather than guessing. */
     let icon = null;
     if(this.isLocal && typeof getAvatarIcon === 'function') icon = getAvatarIcon();
+    if(this.isLocal && !icon && typeof getFallbackAvatarIcon === 'function') icon = getFallbackAvatarIcon();
     if(icon && icon.complete && icon.naturalWidth > 0){
       g.drawImage(icon, iconX, iconY, iconSize, iconSize);
     } else if(trophy && !this.isLocal){
@@ -3442,12 +4350,18 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     }
 
     // ---- nickname ----
+    /* The outline is drawn 6 units wide rather than 4. At the plate's real
+       on-screen scale (the whole 360x100 plate is about 16px tall at fighting
+       range) a 4-unit stroke lands under one device pixel, so the white name
+       was sitting on bright terrain with no edge at all. 6 is still "small"
+       against the 38px glyphs, and it is the difference between a name that is
+       outlined and a name that is not. */
     g.textAlign = 'left';
     g.textBaseline = 'top';
     g.font = 'bold ' + nameFont + 'px "Nunito", "Segoe UI", sans-serif';
     g.fillStyle = '#fff';
     g.strokeStyle = OUT;
-    g.lineWidth = 4;
+    g.lineWidth = 6;
     g.strokeText(name, barX, nameY, barW);
     g.fillText(name, barX, nameY, barW);
 
@@ -3509,7 +4423,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       g.fillStyle = OUT; g.fillRect(pX + 4, pY + 4, pW - 8, pH - 8);
       g.fillStyle = hpCol; g.fillRect(pX + 4, pY + 4, (pW - 8) * fill, pH - 8);
       g.restore();
-      g.strokeStyle = OUT; g.lineWidth = 4;
+      g.strokeStyle = OUT; g.lineWidth = 1;
       g.beginPath(); rr(pX + 2, pY + 2, pW - 4, pH - 4, 4); g.stroke();
     }
 
@@ -3536,11 +4450,13 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
              arrived, which reads as a bounce rather than as a gauge. The
              emphasis now comes from the arriving pip flashing bright for a
              fifth of a second.
-           * Three flat bands per pip, no gradients: light gold top, orange
-             body, burnt orange bottom edge. The colours are sampled from
-             Brawl Stars' own UI palette (#EFD753, #F1B641, #C4761A) instead of
-             invented, which is what stops it drifting back into a yellow that
-             reads as a second health bar beside the blue one.
+           * Two flat bands per pip, no gradients: a light gold across the top
+             half and a slightly darker one below, the same 1.12 / 0.87 step
+             the health fill uses so the strip and the bar read as one
+             material. The colours are Brawl Stars' own gold (#F1B641 shaded
+             up and down) rather than invented, which is what stops it drifting
+             back into a yellow that reads as a second health bar beside the
+             blue one.
            * The track is the health plate's own two dark bands, so an empty
              pip is the same material as the empty health bar above it.
            * Every corner is rounded (a pill, never a rectangle) and the only
@@ -3561,7 +4477,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       const pct = Math.max(0, Math.min(1, (this._rlDisp === undefined) ? this.reloadFill() : this._rlDisp));
       const bump = Math.max(0, Math.min(1, this._rlBump || 0));
 
-      const RLOUT = 3;                                    // capsule border, logical px
+      const RLOUT = 1;                                    // capsule border, logical px (thin)
       const rX = Math.round(pX + (pW - rlW) / 2), rW = rlW;
       const rY = rlY, rH = rlH;
       const inX = rX + RLOUT, inY = rY + RLOUT;
@@ -3598,12 +4514,15 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         const sx = inX + i * (segW + gap);
         const cw = segW * cov;
         const pr = Math.min(2.5, cw / 2, inH / 2);
-        g.fillStyle = '#f1b641';
-        band(sx, inY, cw, inH, pr, pr);
-        g.fillStyle = '#efd753';
-        band(sx, inY, cw, inH * 0.44, pr, 0);
-        g.fillStyle = '#c4761a';
-        band(sx, inY + inH * 0.84, cw, inH * 0.16, 0, pr);
+        /* TWO SHADES, LIKE THE HEALTH BAR ABOVE IT. A lighter gold across the
+           top half, a slightly darker one across the bottom half, at the same
+           1.12 / 0.87 step the health fill uses -- so the ammo strip and the
+           health bar read as the same material, and the two colours still
+           blend into one gold at a glance. */
+        g.fillStyle = '#ffd24f';
+        band(sx, inY, cw, inH * 0.5, pr, 0);
+        g.fillStyle = '#cf9c38';
+        band(sx, inY + inH * 0.5, cw, inH * 0.5, 0, pr);
         /* The arriving round: a warm flash across the pip that just finished,
            fading over about a fifth of a second. This is the pip's "pop". */
         if(bump > 0.02 && cov >= 0.999){
@@ -3821,6 +4740,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
          becomes a slow series of re-downloads. Only geometry this tank built
          for itself is disposed here. */
       try {
+        if(geo.userData && geo.userData.sharedWithCache) return;
         if(typeof Models !== 'undefined' && Models.isCachedGeometry
            && Models.isCachedGeometry(geo)) return;
         geo.dispose();
@@ -3849,7 +4769,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     killTree(this.root);
 
     // Owned rings and overlays.
-    for(const k of ['viewCircle','_strikeRing','_reloadBoostRing']){
+    for(const k of ['viewCircle','_strikeRing','_reloadBoostRing','_healAuraRing']){
       if(this[k]){ kill(this[k]);
         if(this[k].material){ try { this[k].material.dispose(); } catch(e){} }
         this[k] = null;
@@ -3881,222 +4801,225 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     }
   }
 
-  /* HOW THIS TANK'S ENGINE AND TRACKS BEHAVE. A hull is described by separate
-     rates (power, braking, side grip, turn wind-up, turn braking). Derived from
-     each tank's own accel, turn and mass so every tank differs; a def may set any
-     of them directly. */
+  /* WHICH HULL THIS TANK DRIVES — AND EVERY NUMBER THAT HULL BRINGS.
+
+     CONFIG.TANKI_PHYSICS holds the driving file verbatim: metres, m/s, m/s²,
+     deg/s and kg. This resolves it ONCE per tank into the units the physics
+     layer works in, and every driving behaviour in this file reads the result:
+
+       * CLASS BY SPEED — > 40 km/h is the light Wasp, 30-40 the medium Viking,
+         below 30 the heavy Mammoth. It is the def's own `speed` that is read,
+         via U_TO_KMH, i.e. exactly the number the hangar and HUD show, so a
+         tank can never drive like a class its stat sheet contradicts.
+       * distances / metresPerUnit          (0.6 m per game unit)
+       * speeds    / metresPerUnit          (m/s -> u/s)
+       * turn rates * PI/180                (deg/s -> rad/s)
+       * recoil    impulse / mass, then / metresPerUnit (m/s -> u/s)
+
+     Returns null for a tank with no class (speed 0 dummies, display tanks, the
+     layer switched off); every caller treats null as the old handling. One
+     object per tank, built once; the drive loop allocates nothing. */
+  /* APPLY A LIVE PHYSICS SPEC — called by the Prototype Park tuner after any
+     slider moves.
+
+     Three things have to be re-done when a hull's numbers change, and each of
+     them is cached somewhere expensive:
+
+       * `_hull` / `_eng` — the derived unit-space values. Cleared, so the next
+         frame re-derives from the spec (see _hullDrive).
+       * the COLLIDER — width/height/length are baked into a Rapier cuboid at
+         spawn. Rebuilt here with the hull's own class, friction, events and
+         collision groups, then _applyHullMass puts the offset centre of mass
+         back (a fresh collider comes with a uniform box mass).
+       * GRAVITY — a body's gravity is a scale against the world's, so the
+         tuner's -10 m/s² is converted exactly the way _createPhysBody does it.
+
+     Nothing else in the drive reads these: the suspension rays, the yaw
+     inertia, the recoil and the engine all derive from _hullDrive()/_engine()
+     every frame, so they follow on their own. */
+  applyPhysicsSpec(){
+    this._hull = undefined;
+    this._eng = undefined;
+    const P = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    const spec = (window.PhysicsTuner && window.PhysicsTuner.specFor) ? window.PhysicsTuner.specFor(this.def && this.def.id) : null;
+    if(!P || !this._physBody) return;
+    try{
+      if(spec && typeof spec.gravity === 'number' && this._physBody.setGravityScale){
+        const _gUnits = Math.abs(spec.gravity) / (P.metresPerUnit || 0.6);
+        const _wy = (this._physWorld && this._physWorld.gravity) ? Math.abs(this._physWorld.gravity.y || 12) : 12;
+        this._physBody.setGravityScale(_wy > 0 ? (_gUnits / _wy) : 1, true);
+      }
+    } catch(e){}
+    const hl = this._hullDrive();
+    if(!hl || !this._physWorld || typeof RAPIER === 'undefined') return;
+    try{
+      const hw = Math.max(0.2, (hl.width || 0) / 2);
+      const hh = Math.max(0.15, (hl.height || 0) / 2);
+      const hl2 = Math.max(0.3, (hl.length || 0) / 2);
+      this.colHalfW = hw; this.colHalfH = hh; this.colHalfL = hl2;
+      this.mass = Math.max(1, hl.mass || this.mass);
+      if(this._physCollider) this._physWorld.removeCollider(this._physCollider, true);
+      const col = RAPIER.ColliderDesc.cuboid(hw, hh, hl2)
+        .setDensity(this.mass / (8 * hw * hh * hl2))
+        .setRestitution(P.colliderRestitution != null ? P.colliderRestitution : 0.15)
+        .setFriction(P.colliderFriction != null ? P.colliderFriction : 0.7)
+        .setCollisionGroups((TANK_COLLIDE_BIT << 16) | 0xFFFF);
+      this._physCollider = this._physWorld.createCollider(col, this._physBody);
+      if(typeof this._physCollider.setActiveEvents === 'function'){
+        this._physCollider.setActiveEvents(RAPIER.ActiveEvents.COLLISION_EVENTS);
+      }
+      this._physCollider.userData = {type:'tank', tank:this};
+      this._lastFriction = -1;
+      this._applyHullMass();
+    } catch(e){ console.warn('[tank] physics spec apply failed:', e); }
+  }
+
+  _hullDrive(){
+    if(this._hull !== undefined) return this._hull;
+    const P = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    const d = this.def || {};
+    if(!P || P.enabled === false || !(d.speed > 0) || !P.hulls) return (this._hull = null);
+
+    const kmh = d.speed * ((CONFIG && CONFIG.U_TO_KMH) || 2.16);
+    const C = P.classByKmh || { light: 40, medium: 30 };
+    const id = kmh > C.light ? 'wasp' : (kmh >= C.medium ? 'viking' : 'mammoth');
+    const cls = P.hulls[id];
+    if(!cls || !cls.grades) return (this._hull = null);
+    let g = cls.grades[P.grade] || cls.grades['Mk7+'] || cls.grades[Object.keys(cls.grades)[0]];
+    if(!g) return (this._hull = null);
+
+    const M = P.metresPerUnit || 0.6;            /* metres in one game unit   */
+    let D = cls.dimensions || {};
+    let S = cls.suspension || {};
+
+    /* LIVE PHYSICS SPEC — the Prototype Park tuner (js/physics-tuner.js).
+
+       The tuner edits the SAME numbers this file reads (metres, m/s, m/s²,
+       deg/s, kg) and hands them back per tank id, so nothing here is converted
+       twice: the override is merged into the class/grade objects BEFORE the
+       conversion below, and every unit on the far side stays identical.
+
+       Copies, never the shared config objects: CONFIG.TANKI_PHYSICS.hulls is
+       the fallback for every other tank in the match, and a tuner write must
+       not leak into them.
+
+       The result is cached like any other hull, so the tuner clears the cache
+       on the tanks it touches (see Tank.applyPhysicsSpec). */
+    try{
+      const _spec = (window.PhysicsTuner && window.PhysicsTuner.specFor)
+        ? window.PhysicsTuner.specFor(d.id) : null;
+      if(_spec){
+        const _num = ['maxSpeed','acceleration','reverseAcceleration','lateralAcceleration',
+                      'turnSpeed','turnAcceleration','antiInertialTurnAcceleration',
+                      'mass','recoilImpulse'];
+        const gg = Object.assign({}, g);
+        for(const k of _num) if(typeof _spec[k] === 'number' && isFinite(_spec[k])) gg[k] = _spec[k];
+        g = gg;
+        if(_spec.dimensions) D = Object.assign({}, D, _spec.dimensions);
+        if(_spec.suspension) S = Object.assign({}, S, _spec.suspension);
+      }
+    } catch(e){}
+
+    const T = cls.turretOffset || {};
+    const rad = Math.PI / 180;
+
+    return (this._hull = {
+      id: id, label: cls.label || id, grade: g.grade || P.grade,
+      /* -- top speed & engine (m/s, m/s² -> u/s, u/s²) -- */
+      maxSpeed:      (g.maxSpeed || 0) / M,
+      accel:         (g.acceleration || 0) / M,
+      reverseAccel:  (g.reverseAcceleration || 0) / M,
+      latAccel:      (g.lateralAcceleration || 0) / M,
+      /* -- steering (°/s, °/s² -> rad/s, rad/s²) -- */
+      turnRate:      (g.turnSpeed || 0) * rad,
+      turnAccel:     (g.turnAcceleration || 0) * rad,
+      antiInertial:  (g.antiInertialTurnAcceleration || 0) * rad,
+      /* -- mass & gun -- */
+      mass:          g.mass || 0,
+      recoilImpulse: g.recoilImpulse || 0,
+      recoilDv:      ((g.recoilImpulse || 0) / Math.max(1, g.mass || 1)) / M,
+      /* -- hull box, in units -- */
+      width:  (D.width  || 0) / M,
+      height: (D.height || 0) / M,
+      length: (D.length || 0) / M,
+      /* -- suspension, in units (rayOffset lifts the ray origin off the floor;
+            nominalRayLength - rayOffset is therefore the ride height) -- */
+      rays:             Math.max(2, Math.min(8, S.numRaysPerTrack || 5)),
+      rayLength:        (S.nominalRayLength != null ? S.nominalRayLength : 0.25) / M,
+      maxRayLength:     (S.maxRayLength != null ? S.maxRayLength : 0.5) / M,
+      rayOffset:        (S.rayOffset != null ? S.rayOffset : 0.1) / M,
+      trackLengthRatio: (S.trackLengthRatio != null ? S.trackLengthRatio : 0.8),
+      trackInset:       (S.trackInset != null ? S.trackInset : 0.4) / M,
+      dampingRatio:     (S.dampingRatio != null ? S.dampingRatio : 0.65),
+      comY:             (S.centerOfMassYOffset != null ? S.centerOfMassYOffset : 0) / M,
+      /* -- turret mount, in units -- */
+      turretX: (T.x || 0) / M,
+      turretY: (T.y || 0) / M,
+      turretZ: (T.z || 0) / M,
+    });
+  }
+
+  /* HOW THIS TANK'S ENGINE AND TRACKS BEHAVE.
+
+     A tank with a hull class gets the file's own rates, already converted to
+     this game's units by _hullDrive: acceleration, reverseAcceleration,
+     lateralAcceleration, the yaw wind-up (turnAcceleration) and the harder bite
+     that cancels a rotation the hull already has (antiInertialTurnAcceleration).
+     They are accelerations OF THE HULL, so the file has already accounted for
+     mass — dividing by it again (the old ratio model) would double-count.
+
+     The lateral budget is scaled by how far the roster's top speed exceeds the
+     class's own. The file's hulls run at 6-12 m/s; this roster's fastest run
+     well past that, and an absolute sideways budget would make every fast tank
+     slide like it was on ice. Scaling by that ratio preserves the file's real
+     balance — grip against speed — at every speed the game ships.
+
+     A tank with no class (dummy, display tank, editor import with speed 0)
+     keeps the old derived rates, so nothing that used to drive stops driving. */
   _engine(){
     if(this._eng) return this._eng;
-    const d = this.def;
+    const d = this.def || {};
+    const hull = this._hullDrive();
+    const P = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    if(hull){
+      const speedRatio = Math.max(1, (d.speed || 0) / Math.max(0.001, hull.maxSpeed));
+      /* engineMult — a per-tank multiplier on the hull class's pull, for a hull
+         whose identity is its throttle rather than its stat sheet (Burst's
+         parkour build). Absent on every other tank, so nothing else changes. */
+      const em = Math.max(0.2, Math.min(3, d.engineMult || 1));
+      /* speedBoost — the tuner's 1.35x toggle (Prototype Park). Absent for
+         everyone else, so the shipped roster's rates are untouched. */
+      const _bs = (window.PhysicsTuner && window.PhysicsTuner.boostFor && window.PhysicsTuner.boostFor(d.id)) ? 1.35 : 1;
+      return (this._eng = {
+        power:      hull.accel * em * _bs,
+        reverse:    hull.reverseAccel * em * _bs,
+        brake:      hull.reverseAccel * em * (P && P.counterBrakeMult != null ? P.counterBrakeMult : 2) * _bs,
+        coast:      hull.accel * 0.45,
+        /* The file's own lateral budget. Raising it looks like "more grip" but
+           it is the same contact patch the hull rotates on: 1.4x here measured
+           as a 50% loss of turn rate (130°/s -> 67°/s), because the tracks
+           hold the hull back as it swings. Kept at 1.0 — the file's balance of
+           grip against turning is the point. */
+        latAccel:   hull.latAccel * speedRatio,
+        turnRate:   hull.turnRate,
+        turnAccel:  hull.turnAccel,
+        turnBrake:  hull.antiInertial,
+        speedRatio: speedRatio,
+      });
+    }
     const heavy = Math.max(0, Math.min(1, ((d.mass || 30) - 14) / 46));   /* 0 light .. 1 heavy */
     const turn = d.turn || 1.8, accel = d.accel || 18;
-    /* EVERY TANK HAS ITS OWN ENGINE. The base numbers follow from the tank's
-       mass, accel and turn; CONFIG.TANK_ENGINES[id] then multiplies any of
-       them (a character sheet per tank), and `def.engine` can set absolute
-       values. Balance lives in config.js, never in this file.
-
-         power      pull, units/s^2            brake     opposite-direction stop
-         coast      roll-out with no input     sideGrip  how fast a slide dies
-         turnAccel  wind-up into a turn        turnBrake stopping a turn
-         airControl 0..1 of ground authority   airDrag   horizontal loss in air
-         tilt       weight transfer (soft suspension = more)
-         suspDamp   how fast hull rock settles stability self-righting, landings
-         slopeLoss  top speed lost per unit of climb
-         recoilResist  divides the shove from its own gun                    */
-    const base = {
-      power:     accel * 1.25,
-      brake:     d.brakeAccel || accel * (2.6 - 1.0 * heavy),
-      coast:     d.coastDecel || accel * (0.75 - 0.3 * heavy),
-      sideGrip:  d.sideGrip   || (15 - 8 * heavy),
-      turnAccel: d.turnAccel  || turn * (9 - 5 * heavy),
-      turnBrake: d.turnBrake  || turn * (14 - 6 * heavy),
-      airControl: 0.28 - 0.2 * heavy,
-      airDrag:    0.12,
-      tilt:       0.055 - 0.025 * heavy,
-      suspDamp:   8 + 4 * heavy,
-      stability:  0.85 + 0.5 * heavy,
-      slopeLoss:  1.1 + 0.7 * heavy,
-      recoilResist: 0.8 + 0.6 * heavy,
-    };
-    const C = (typeof CONFIG !== 'undefined' && CONFIG) || {};
-    const mul = (C.TANK_ENGINES && C.TANK_ENGINES[d.id]) || null;
-    if(mul) for(const k in mul) if(base[k] != null && isFinite(mul[k])) base[k] *= mul[k];
-    if(d.engine) for(const k in d.engine) if(isFinite(d.engine[k])) base[k] = d.engine[k];
-    base.airControl = Math.max(0, Math.min(1, base.airControl));
-    return (this._eng = base);
-  }
-
-  /* IS THE TANK ON THE GROUND, AND HOW IS THE HULL SITTING?
-
-     One ray straight down from the hitbox centre, every step. It used to be
-     guessed from vertical speed alone, so a tank at the top of a jump (vy = 0)
-     counted as driving on a road, and one rolling down a steep ramp counted as
-     flying. The hull's real attitude is read from the body here too: `_fwdY`
-     is how far the nose points up, `_upY` how upright the hull is. The drive
-     uses both, so the way the hull sits changes how the tank moves. */
-  _probeGround(dt){
-    const b = this._physBody, w = this._physWorld;
-    let q;
-    try { q = b.rotation(); } catch(e){ this._onGround = true; this._fwdY = 0; this._upY = 1; return; }
-    this._fwdY = 2 * (q.y * q.z - q.w * q.x);
-    this._upY = 1 - 2 * (q.x * q.x + q.z * q.z);
-    if(!this._allowFall || !w || typeof RAPIER === 'undefined'){ this._onGround = true; return; }
-    let p;
-    try { p = this._physCollider ? this._physCollider.translation() : b.translation(); } catch(e){ p = b.translation(); }
-    let ray = this._gRay;
-    if(!ray) ray = this._gRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
-    const hh = this.colHalfH || 1;
-    ray.origin.x = p.x; ray.origin.y = p.y; ray.origin.z = p.z;
-    let on = (this._suspHits || 0) >= 2;
-    if(!on){ try { on = !!w.castRay(ray, hh * 1.3 + 0.55, true, undefined, undefined, undefined, b); } catch(e){ on = true; } }
-    const vy = this._vy || 0;
-    /* Resting on an edge or a ledge the centre ray misses is still standing. */
-    if(!on && Math.abs(vy) < 1.2){
-      this._restT = (this._restT || 0) + dt;
-      if(this._restT > 0.2) on = true;
-    } else this._restT = 0;
-    if(on && this._onGround === false && (this._airT || 0) > 0.12){
-      this._landImpact = Math.max(0, -(this._lastVy || 0));
-    }
-    this._airT = on ? 0 : (this._airT || 0) + dt;
-    this._lastVy = vy;
-    this._onGround = on;
-  }
-
-  /* SUSPENSION. Four spring rays under the hull's corners carry the body
-     instead of its box resting flat on the ground: a box on a floor cannot
-     pitch or roll at all, which is why the old hull tilt was only a drawing.
-     Each spring pushes up at its own corner by how far it is compressed, with
-     damping against the corner's own vertical speed, so the body really noses
-     down under braking, lifts off the line, leans out of a turn, lies along a
-     slope and sinks on a landing. The box collider stays, a hand's width
-     above the ground, as the bump stop and the wall contact. Stiffness follows
-     the tank's mass (half travel at rest); `tilt` softens it, `suspDamp`
-     settles it. Only on gravity maps, only while the tank is alive. */
-  _suspension(dt){
-    const b = this._physBody, w = this._physWorld;
-    if(!b || !w || !this._allowFall || typeof RAPIER === 'undefined' || this.dying) return 0;
-    const eng = this._engine();
-    /* The collider's own size and seat on the body: authored hitboxes sit on
-       the body origin while colOff* describe the model, so never guess here. */
-    const col = this._physCollider;
-    let he = null, lt = null;
-    try {
-      if(col){
-        he = col.halfExtents ? col.halfExtents() : null;
-        if(col.translationWrtParent) lt = col.translationWrtParent();
-        else {
-          /* This Rapier build has no local getter: bring the world offset back
-             into the body's frame (R^T * (collider - body)) every call. */
-          const cw = col.translation(), bw = b.translation(), q0 = b.rotation();
-          const dx = cw.x - bw.x, dy = cw.y - bw.y, dz = cw.z - bw.z;
-          const r00 = 1 - 2 * (q0.y * q0.y + q0.z * q0.z), r01 = 2 * (q0.x * q0.y - q0.w * q0.z), r02 = 2 * (q0.x * q0.z + q0.w * q0.y);
-          const r10 = 2 * (q0.x * q0.y + q0.w * q0.z), r11 = 1 - 2 * (q0.x * q0.x + q0.z * q0.z), r12 = 2 * (q0.y * q0.z - q0.w * q0.x);
-          const r20 = 2 * (q0.x * q0.z - q0.w * q0.y), r21 = 2 * (q0.y * q0.z + q0.w * q0.x), r22 = 1 - 2 * (q0.x * q0.x + q0.y * q0.y);
-          lt = this._sLocal || (this._sLocal = { x: 0, y: 0, z: 0 });
-          lt.x = r00 * dx + r10 * dy + r20 * dz;
-          lt.y = r01 * dx + r11 * dy + r21 * dz;
-          lt.z = r02 * dx + r12 * dy + r22 * dz;
-        }
-      }
-    } catch(e){}
-    const hw = (he ? he.x : (this.colHalfW || 1.5)) * 0.8, hl = (he ? he.z : (this.colHalfL || 3)) * 0.85, hh = he ? he.y : (this.colHalfH || 1);
-    const travel = 0.6, rest = travel * 0.5;
-    let q, p, lv, av;
-    try { q = b.rotation(); p = b.translation(); lv = b.linvel(); av = b.angvel(); } catch(e){ return 0; }
-    /* Hull axes from the body's rotation. */
-    const rx = 1 - 2 * (q.y * q.y + q.z * q.z), ry = 2 * (q.x * q.y + q.w * q.z), rz = 2 * (q.x * q.z - q.w * q.y);
-    const ux = 2 * (q.x * q.y - q.w * q.z), uy = 1 - 2 * (q.x * q.x + q.z * q.z), uz = 2 * (q.y * q.z + q.w * q.x);
-    const fx = 2 * (q.x * q.z + q.w * q.y), fy = 2 * (q.y * q.z - q.w * q.x), fz = 1 - 2 * (q.x * q.x + q.y * q.y);
-    const ox = lt ? lt.x : (this.colOffX || 0), oy = (lt ? lt.y : (this.colOffY || 0)) - hh, oz = lt ? lt.z : (this.colOffZ || 0);
-    const mass = this.mass || 30;
-    const g = Math.abs((w.gravity && w.gravity.y) || 12);
-    const k = (mass * g) / (4 * rest) / Math.max(0.5, eng.tilt / 0.04);
-    const c = 2 * Math.sqrt(k * mass / 4) * Math.min(1.2, 0.35 + eng.suspDamp / 20);
-    let ray = this._sRay;
-    if(!ray) ray = this._sRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: -1, z: 0 });
-    ray.dir.x = -ux; ray.dir.y = -uy; ray.dir.z = -uz;
-    let hits = 0, maxComp = 0;
-    const imp = this._sImp || (this._sImp = { x: 0, y: 0, z: 0 });
-    const pt = this._sPt || (this._sPt = { x: 0, y: 0, z: 0 });
-    for(let i = 0; i < 4; i++){
-      const sx = (i & 1) ? hw : -hw, sz = (i & 2) ? hl : -hl;
-      /* Cast from the hull's centre height so the ray never starts inside the
-         ground the box is resting on; distances are measured from the bottom. */
-      const lx = ox + sx, ly = oy + hh, lz = oz + sz;
-      pt.x = p.x + rx * lx + ux * ly + fx * lz;
-      pt.y = p.y + ry * lx + uy * ly + fy * lz;
-      pt.z = p.z + rz * lx + uz * ly + fz * lz;
-      ray.origin.x = pt.x; ray.origin.y = pt.y; ray.origin.z = pt.z;
-      let hit = null;
-      try { hit = w.castRay(ray, hh + travel, true, undefined, undefined, undefined, b); } catch(e){ hit = null; }
-      if(!hit) continue;
-      const dist = (hit.toi != null ? hit.toi : hit.timeOfImpact) - hh;
-      const comp = Math.min(travel, travel - dist);
-      if(comp <= 0) continue;
-      hits++;
-      if(comp > maxComp) maxComp = comp;
-      /* Vertical speed of this corner: v + omega x r. */
-      const rX = pt.x - p.x, rY = pt.y - p.y, rZ = pt.z - p.z;
-      const cvx = lv.x + av.y * rZ - av.z * rY, cvy = lv.y + av.z * rX - av.x * rZ, cvz = lv.z + av.x * rY - av.y * rX;
-      const vUp = cvx * ux + cvy * uy + cvz * uz;
-      let F = k * comp - c * vUp;
-      /* The spring is a strut: it pushes, it never pulls the hull down. */
-      if(F < 0) F = 0;
-      if(F > mass * g * 1.5) F = mass * g * 1.5;
-      const J = F * dt;
-      imp.x = ux * J; imp.y = uy * J; imp.z = uz * J;
-      try { b.applyImpulseAtPoint(imp, pt, true); } catch(e){}
-    }
-    this._suspHits = hits;
-    return hits;
-  }
-
-  /* THE GUN PUSHES BACK. Called once per shot with the shot's direction.
-
-     The shove comes from CONFIG.SHOT_RECOIL (per tank, so Burst kicks hardest,
-     Grom a step below, everything else lighter), is divided by the tank's own
-     recoil resistance, and goes into the real body: on the ground as a slide
-     the tracks wear away, in the air straight into the body's velocity, times
-     AIR_MULT (2), where nothing wears it away. The barrel sits above the centre
-     of mass, so the same shot also rocks the hull back. */
-  applyShotRecoil(dx, dy, dz){
-    if(this.dying || !this.alive || this.netDriven) return;
-    const C = (typeof CONFIG !== 'undefined' && CONFIG) || {};
-    const R = C.SHOT_RECOIL;
-    if(!R) return;
-    const len = Math.hypot(dx, dz);
-    if(!(len > 1e-6)) return;
-    const eng = this._engine();
-    let dv = ((R.byTank && R.byTank[this.def.id] != null) ? R.byTank[this.def.id] : (R.base || 0)) / eng.recoilResist;
-    if(!dv) return;
-    const air = this._allowFall && this._onGround === false;
-    if(air) dv *= (R.AIR_MULT != null ? R.AIR_MULT : 2);
-    const nx = -dx / len, nz = -dz / len;
-    const b = this._physBody;
-    if(!b){ this.vx = (this.vx || 0) + nx * dv; this.vz = (this.vz || 0) + nz * dv; return; }
-    try {
-      if(air){
-        const lv = b.linvel();
-        let vx = lv.x + nx * dv, vz = lv.z + nz * dv;
-        /* Firing downward lifts, upward presses down: a little, never a rocket. */
-        let vy = lv.y - (dy || 0) * dv;
-        const cap = R.MAX_SPEED || 45, sp = Math.hypot(vx, vz);
-        if(sp > cap){ vx *= cap / sp; vz *= cap / sp; }
-        vy = Math.min(vy, Math.max(lv.y, R.MAX_LIFT || 6));
-        b.setLinvel({ x: vx, y: vy, z: vz }, true);
-      } else {
-        const cap = (R.MAX_SPEED || 45) * 0.5;
-        let ex = (this._extVX || 0) + nx * dv, ez = (this._extVZ || 0) + nz * dv;
-        const sp = Math.hypot(ex, ez);
-        if(sp > cap){ ex *= cap / sp; ez *= cap / sp; }
-        this._extVX = ex; this._extVZ = ez;
-      }
-      /* Torque of a push at barrel height: r x F with r = (0,h,0). */
-      const rock = dv * (R.ROCK != null ? R.ROCK : 0.05) * (eng.tilt / 0.04) * (air ? 1.6 : 1);
-      const av = b.angvel();
-      b.setAngvel({ x: av.x + nz * rock, y: av.y, z: av.z - nx * rock }, true);
-    } catch(e){}
+    const power = accel;
+    const brake = d.brakeAccel || accel * (3.2 - 1.2 * heavy);
+    const coast = d.coastDecel || accel * (1.3 - 0.5 * heavy);
+    const sideGrip = d.sideGrip || (15 - 8 * heavy);
+    const turnAccel = d.turnAccel || turn * (9 - 5 * heavy);
+    const turnBrake = d.turnBrake || turn * (14 - 6 * heavy);
+    return (this._eng = {
+      power, reverse: brake, brake, coast,
+      latAccel: (d.latAccel || sideGrip * 3) * 2.2,
+      turnRate: turn, turnAccel, turnBrake, speedRatio: 1,
+    });
   }
 
   /* White chevron on the hull: which way is the front. */
@@ -4116,7 +5039,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       this.root.add(this._frontMark);
     }
     const g = this._frontMark;
-    g.visible = !!(this.alive && !this.dying && this.camoFactor !== 0 && this.superState !== 'cloaked');
+    g.visible = !!(this.alive && !this.dying && this.camoFactor !== 0 && !this._smokeHidden && this.superState !== 'cloaked');
     if(!g.visible) return;
     g.rotation.y = this.heading || 0;
     const m = g.children[0], k = Math.max(0.9, Math.min(1.7, (this.colHalfW || 3) * 0.32));
@@ -4186,11 +5109,12 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(this._physBody && this._physWorld && typeof RAPIER !== 'undefined'){
       try {
         if(this._physCollider) this._physWorld.removeCollider(this._physCollider, true);
+        const _tk2 = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
         const col = RAPIER.ColliderDesc.cuboid(hw, hh, hl)
           .setTranslation(this.colOffX, this.colOffY, this.colOffZ)
           .setDensity(this.mass / (hw * 2 * hh * 2 * hl * 2))
-          .setRestitution(0.15)
-          .setFriction(0.7)
+          .setRestitution(this._allowFall && _tk2 ? _tk2.colliderRestitution : 0.15)
+          .setFriction(this._allowFall && _tk2 ? _tk2.colliderFriction : 0.7)
           /* Same class as the spawn collider — a refitted hitbox is the same
              tank, and a ghost that lost its groups here would silently turn
              solid again on its first refit. */
@@ -4201,11 +5125,18 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         }
         this._physCollider.userData = {type:'tank', tank:this};
         this._lastFriction = -1;
+        /* The new collider came with a uniform box mass; put the hull's offset
+           centre of mass back on the body. See _applyHullMass. */
+        this._applyHullMass();
       } catch(e){ console.warn('[tank] hitbox refit failed:', e); }
     }
   }
 
   makeViewRangeCircle(){
+    /* THE RING IS OFF. View range still drives fog clearing (fog.js), bot
+       perception (bot.js) and the stat readouts; this only stops the ground
+       ring from being built. Set Tank.SHOW_VIEW_RANGE = true to get it back. */
+    if(!Tank.SHOW_VIEW_RANGE) return null;
     const w = this.def;
     const viewRange = (w.viewRange || 70) * 2;
     const wf = Menu && Menu.settings ? Menu.settings.viewRangeWidth : 0.5;
@@ -4362,10 +5293,8 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
   }
 
   update(dt, world, game){
-    /* The frame's own delta, published for _updateLean. Timing the lean off a
-       wall clock instead made it wrong whenever the browser throttled a frame
-       or the tab was hidden — the hull would then barely move at all. */
-    this._frameDt = dt;
+    /* Frame counter: the distance-scaling pass below runs every third frame for
+       far tanks, and this is the clock it counts. */
     this._frameToken = (this._frameToken || 0) + 1;
     /* SAFETY NET. Any tank that is alive must be in the world. If some revival
        path missed _restoreFromGarbage, this puts it back on the next frame
@@ -4373,6 +5302,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(this._wreckGone && this.alive && !this.dying) this._restoreFromGarbage(game);
     this._updateFrontMarker();
     if(this._animMixer) this._animMixer.update(dt);
+    this._tickFireAnim();
     this._updateTrails(dt, game);
     this._updateRibbons(dt);
     this._updateTracks(dt);
@@ -4427,6 +5357,24 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     const d = this.def;
     const inp = this._input || {};
 
+    /* TANKI HULL CLASS — see _hullDrive(). `_turn` is this hull's own yaw rate
+       after its class multiplier. It is used by BOTH the rigid-body path and the
+       no-physics fallback below, so a tank without a body still handles like its
+       class instead of like the old mass formula.
+
+       REVERSE STEERING is Tanki's default and comes straight from the driving
+       file's inputMapping: A/D invert while S is held. Bots are exempt — their
+       steering is a solved waypoint angle, and inverting it under them would
+       make them fight their own navigation. */
+    const _hd = this._hullDrive();
+    const _tp = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    /* reverseBackTurn — the file's inputMapping: A/D invert while S is held. */
+    const _revSteer = (_tp && _tp.reverseBackTurn !== false && !this.brain
+                       && (inp.throttle || 0) < -0.05) ? -1 : 1;
+    const turnIn = (inp.turn || 0) * _revSteer;
+    /* The hull's own top yaw rate, straight out of the class (°/s -> rad/s). */
+    const _turn = _hd ? _hd.turnRate : (d.turn || 0);
+
     /* SPAWN PROTECTION.
 
        A tank that has just come back cannot shoot and cannot use its super
@@ -4444,21 +5392,61 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._applyCamoVisual();
 
     this.drifting = false;
-    const hasTurn = !!inp.turn && Math.abs(inp.turn) > 0.001;
+    const hasTurn = !!turnIn && Math.abs(turnIn) > 0.001;
     const kmh = Math.abs(this.speed) * CONFIG.U_TO_KMH;
     // Drift needs genuine momentum: pass the hard speed floor AND a fraction
     // of this tank's own top speed, so heavy/slow tanks must be near their
     // max before traction breaks.
-    const driftCap = d.speed * (1 - Math.min(0.35, (this.mass-18)/120));
+    /* The drift gate is a fraction of this hull's OWN top speed, which is now
+       exactly def.speed — see speedCap below for why the old mass term is gone. */
+    const driftCap = d.speed;
     const hasMomentum = Math.abs(this.speed) >= driftCap * (CONFIG.DRIFT_MIN_SPEED_FRAC != null ? CONFIG.DRIFT_MIN_SPEED_FRAC : 0.6);
     if(inp.handbrake && kmh >= CONFIG.DRIFT_MIN_KMH && hasMomentum && hasTurn){
       this.drifting = true;
     }
 
+    /* TANKI DRIVE — DYNAMIC ARCADE DRIFT, STARTING AT SPEED 40.
+
+       Independent of the handbrake: once |forwardSpeed| is past the drift
+       threshold and the player is steering, the slide EASES in
+       (`_slideAmt` 0..1) and the lateral grip eases down toward a fraction of
+       this tank's own sideGrip — momentum carries the hull into a smooth,
+       controllable sideways arc around the corner while forward speed is
+       preserved. Drop under the threshold or release the steering and the
+       slide eases back out (4x faster than in) to the locked-in base grip.
+
+       Exempt states: the dash already owns the throttle, and the handbrake
+       drift (above) is the harder, older override. */
+    this._slideAmt = 0;
+    if(_tp && this._tks){
+      const S = this._tks;
+      const inZone = hasTurn && !this.drifting && this.superState !== 'dashing'
+        && kmh >= _tp.driftThresholdKMH && this._physBody;
+      if(inZone){
+        const target = Math.min(1, (kmh - _tp.driftThresholdKMH) / Math.max(1, _tp.driftGripRampKMH));
+        const rate = target > S.slideT ? _tp.driftBlendIn : _tp.driftBlendIn * 4;
+        S.slideT += (target - S.slideT) * Math.min(1, rate * dt);
+        if(S.slideT < 0.001) S.slideT = 0;
+      } else if(S.slideT > 0){
+        S.slideT = Math.max(0, S.slideT - _tp.driftBlendIn * 4 * dt);
+        if(S.slideT < 0.001) S.slideT = 0;
+      }
+      this._slideAmt = S.slideT;
+    }
+
     const effThrottle = this.superState === 'dashing' ? 1 : (this.drifting ? 0 : (inp.throttle||0));
-    const speedCap = d.speed * (1 - Math.min(0.35, (this.mass-18)/120))
+    /* TOP SPEED IS def.speed, NOT def.speed MINUS A MASS TAX.
+
+       This line used to shave up to 35% off every heavy hull: a 38 t tank was
+       capped at 83% of its stat sheet, so the HUD read "19 / 20 km/h" flat out
+       and a Mammoth could never reach its own advertised speed. Mass is what
+       Tanki uses for ACCELERATION and for how much a shove moves you (both are
+       handled by the hull class), never for a hidden ceiling. */
+    const speedCap = d.speed
       /* Overdrive (upgrade tree): +30% top speed for a few seconds after a kill. */
       * ((this._overdriveUntil && performance.now() < this._overdriveUntil) ? 1.3 : 1)
+      /* The tuner's speedBoost toggle, same 1.35 as the engine side. */
+      * ((window.PhysicsTuner && window.PhysicsTuner.boostFor && window.PhysicsTuner.boostFor(d.id)) ? 1.35 : 1)
       * (this.superState === 'dashing' ? (d.dashSpeedMult || 3) : 1)
       * (this.superState === 'hunting' ? (d.huntSpeedMult || 1.35) : 1)
       * (this.superState === 'cloaked' ? (d.cloakSpeedMult || 1) : 1);
@@ -4480,172 +5468,267 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
           ? this.upStats.reverseKmh / Math.max(6, (this.def && this.def.speed) || 22)
           : 0);
     /* Steering scrubs a little speed off through the tracks. */
-    const _turnDrag = hasTurn ? 1 - 0.1 * Math.min(1, Math.abs(inp.turn)) : 1;
+    const _turnDrag = hasTurn ? 1 - 0.1 * Math.min(1, Math.abs(turnIn)) : 1;
     const target = effThrottle * speedCap * _turnDrag * (effThrottle < 0 ? REVERSE_FRAC : 1);
 
     if(this._physBody){
+      /* ======================================================================
+         TANKI ONLINE DRIVE — THE HULL FILE'S MODEL, RUN THROUGH RAPIER.
+
+         The loop that used to live here rewrote the body's velocity along
+         `heading` every frame: newVel = fwd * desiredSpeed. The tank went
+         exactly where its nose pointed at exactly the speed the throttle
+         asked for, and anything the physics step had done to it was erased
+         one frame later. That is why a hull could not carry momentum into a
+         corner, why a parked tank pivoted as fast as one at 70 km/h, and why
+         every shove needed its own decay buffer just to survive.
+
+         The file drives a hull with TRACK FORCES, so this does too:
+
+           · LONGITUDINAL — the engine asks for a speed and delivers only the
+             missing Δv it is capable of this frame, as an impulse. A hull has
+             mass; it cannot reach a new speed in one frame.
+           · LATERAL — the tracks can only scrub `lateralAcceleration` worth of
+             sideways velocity per second. Whatever is left over IS the slide.
+             Turn harder than the tracks can hold and the tail steps out on its
+             own; no drift-zone switch is involved.
+           · YAW — torque against the hull's real yaw inertia, wound up at
+             turnAcceleration and, when the tracks are asked to reverse a
+             rotation they already have, at antiInertialTurnAcceleration.
+           · SUSPENSION — five rays per track (ten per hull) at the file's track
+             geometry, spring + dampingRatio, planting the hull on the ground.
+
+         Every tank runs this path. The class comes from def.tankiHull (see
+         _hullDrive); the class's numbers are converted into this game's units
+         by that tank's own top speed, so the RATIOS are Tanki's while the
+         roster keeps its speeds and upgrades. */
       const fwdX = Math.sin(this.heading);
       const fwdZ = Math.cos(this.heading);
-      const eng = this._engine();
-      this._suspension(dt);
-      this._probeGround(dt);
-      /* In the air the tracks touch nothing: no drive, no grip, no brakes. */
-      const air = this._allowFall && !this._onGround;
-      /* A hull that is tipped over has less track on the ground. */
-      const traction = air ? 0 : Math.max(0.25, Math.min(1, (this._upY - 0.55) / 0.35));
-      /* Climbing costs top speed, by this engine's strength; downhill gives a little. */
-      let _slopeT = target;
-      if(!air && this._allowFall && target){
-        const pen = Math.max(-0.15, Math.min(0.6, this._fwdY * (target > 0 ? 1 : -1) * eng.slopeLoss));
-        _slopeT = target * (1 - pen);
-      }
-      var speedDeficit = _slopeT - this.speed;
-      speedDeficit = Math.max(-speedCap * 2, Math.min(speedCap * 2, speedDeficit));
-      /* THE ENGINE. Three separate rates instead of one: pulling power, the hard
-         braking of pressing the opposite direction, and rolling to a stop when
-         nothing is pressed. See _engine(): every tank's come from its own stats. */
-      var slopeMul = air ? 1 : traction;
-      const opposing = (target < -0.01 && this.speed > 0.05) || (target > 0.01 && this.speed < -0.05);
-      const accel = slopeMul * (opposing ? eng.brake
-        : (Math.abs(target) < 0.01 || Math.abs(this.speed) > Math.abs(target)) ? eng.coast : eng.power);
-      const maxDelta = accel * dt;
-      var clampedDeficit = Math.max(-maxDelta, Math.min(maxDelta, speedDeficit));
-      var desiredSpeed = this.speed + clampedDeficit;
-      desiredSpeed = Math.max(-speedCap * REVERSE_FRAC, Math.min(speedCap, desiredSpeed));
-      /* LANDING. The hit takes speed off, less for a stable hull; the same
-         impact rocks the nose down further below. */
-      let _landRock = 0;
-      if(this._landImpact){
-        const hit = this._landImpact; this._landImpact = 0;
-        if(hit > 4){
-          desiredSpeed *= 1 - Math.min(0.45, (hit - 4) * 0.02 / eng.stability);
-          _landRock = Math.min(1.6, (hit - 4) * 0.06 / eng.stability);
-        }
-      }
-      const curVel = this._physBody.linvel();
-      /* MOMENTUM. The velocity used to be rewritten to lie exactly along the hull
-         every frame, so a tank went wherever its nose pointed at once. Sideways
-         motion now survives and is only worn away by the tracks' grip, so a fast
-         light hull slides a little through a turn and a shove carries. */
       const _rightX = fwdZ, _rightZ = -fwdX;
-      const _latGrip = (this.drifting ? eng.sideGrip * 0.2 : eng.sideGrip) * traction;
-      let _lat = (curVel.x - (this._extVX || 0)) * _rightX + (curVel.z - (this._extVZ || 0)) * _rightZ;
-      _lat = Math.max(-speedCap, Math.min(speedCap, _lat)) * Math.exp(-_latGrip * dt);
-      const newVelX = fwdX * desiredSpeed + _rightX * _lat;
-      const newVelZ = fwdZ * desiredSpeed + _rightZ * _lat;
-      /* IMPACT PHYSICS: the drive's own velocity, then whatever a shell or a
-         blast shoved in earlier in the frame. Added AFTER this loop's write —
-         the whole reason pushImpact routes through _extVX/_extVZ instead of
-         setting the body's linvel directly, where the next frame would erase
-         it. The hop is the blast's one-shot vertical pop and is consumed here:
-         after this write it is spent. */
+      const M = Math.max(1, this.mass || 30);
+      /* THE GRADE, MEASURED ONCE PER FRAME, IN TANGENT FORM.
+
+         The nose's world Y component is sinθ (that is the same quaternion term
+         the slope assist below uses); tanθ = sinθ / cosθ is what the hill-speed
+         rule below wants, because a 45° face is tan 1 and that is the line the
+         player asked for: "below 45 degrees, lose 10% and no more". Flat ground
+         reads 0, a 45° climb or descent reads 1, a cliff reads several. */
+      let slopeTan = 0;
+      if(this._allowFall && this._physBody){
+        try {
+          const _qg = this._physBody.rotation();
+          const _fwdY = 2 * (_qg.y * _qg.z - _qg.w * _qg.x);
+          const _fwdH = Math.sqrt(Math.max(0.04, 1 - _fwdY * _fwdY));
+          slopeTan = Math.abs(_fwdY) / _fwdH;
+        } catch(e){ slopeTan = 0; }
+      }
+      const eng = this._engine();
+      const curVel = this._physBody.linvel();
+      const vf = curVel.x * fwdX + curVel.z * fwdZ;          /* speed along the hull   */
+      const vLat = curVel.x * _rightX + curVel.z * _rightZ;  /* speed across it        */
+
+      /* TRACTION IS WHAT THE SUSPENSION FELT, not only what the vertical speed
+         looks like. `_airborneTimer` reads a fast descent as "in the air", which
+         is right for the fall-speed hack but wrong for grip: rolling DOWN a hill
+         is a descent at speed with all ten rays planted, and the drive used to
+         answer it with 12% of the engine's pull — a tank that crawled downhill
+         and leapt off crests. `_tks.lastGrounded` is the suspension's own answer
+         from the previous tick, so a hull touching the ground has traction even
+         while it is falling over a lip. */
+      const grounded = !this._allowFall || (this._airborneTimer == null || this._airborneTimer < 0.05)
+        || !!(this._tks && this._tks.lastGrounded);
+      const opposing = (target < -0.01 && vf > 0.05) || (target > 0.01 && vf < -0.05);
+
+      /* -- 1. ENGINE: the Δv the tracks can add this frame. -------------------
+         Pulling power, the hard braking of asking for the opposite direction,
+         and rolling to a stop with nothing pressed are three different rates —
+         see _engine(), where each tank's come from its own stats and then its
+         hull class. A hull in the air gets almost nothing: its tracks have no
+         ground to push against. */
+      /* NO GROUND MULTIPLIER. This used to be 2.5 for every falling tank, an old
+         hack that let hulls climb hills by making the ENGINE 2.5x stronger than
+         its own stat sheet said — which is why the roster reached its top speed
+         in a fraction of the time its acceleration implied, and why a Mammoth
+         pulled away like a Wasp. Climbing is handled where it belongs, by the
+         slope assist below (a real force on a real pitch), so the tracks deliver
+         exactly the pull the hull class asks for. */
+      const coasting = Math.abs(target) < 0.01;
+      /* Three different rates, all from the file: acceleration for the driven
+         direction, reverseAcceleration * counterBrakeMult when the tracks are
+         asked to cancel momentum, reverseAcceleration for the reverse gear, and
+         a fraction of the pull while coasting. */
+      const aLong = !grounded ? eng.power * 0.55
+        : (opposing ? eng.brake
+        : ((coasting || Math.abs(vf) > Math.abs(target)) ? eng.coast * 0.45
+        : (target < -0.01 ? eng.reverse : eng.power)));
+      const dvLong = Math.max(-aLong * dt, Math.min(aLong * dt, target - vf));
+
+      /* -- 2. TRACK GRIP: how much sideways velocity the tracks can scrub. ----
+         `latAccel` is the hull class's lateralAcceleration (m/s²) converted
+         into this game's units/s². Exceed it — by turning sharply at speed, or
+         deliberately with the handbrake, which cuts the budget — and the hull
+         keeps its momentum while the nose comes round: a slide that starts and
+         ends by itself as the tracks win the velocity back. */
+      let latAccel = eng.latAccel;
+      if(this.drifting) latAccel *= (_tp && _tp.slipGrip != null ? _tp.slipGrip : 0.3);
+      else if(this._slideAmt > 0) latAccel *= 1 - this._slideAmt * 0.55;
+      if(!grounded) latAccel *= 0.1;
+      const dvLat = Math.max(-latAccel * dt, Math.min(latAccel * dt, -vLat));
+
+      /* -- 3. SHOVES: real impulses, spent once. -----------------------------
+         pushImpact and the blast hop queue a velocity; it is converted to an
+         impulse here and the buffer is emptied. From then on the momentum is
+         the body's, and the tracks' grip budget above is what eventually eats
+         it — no per-frame re-application, no artificial decay schedule. */
       const _extX = this._extVX || 0, _extZ = this._extVZ || 0;
-      /* A SNAG DOES NOT HAVE TO BE A FULL STOP — see _snagAssist. The correction
-         is applied to the drive's own velocity for THIS frame, and the small
-         push-off is queued in its own buffer (_snagKX/_snagKZ) so it survives
-         the next frame's rewrite instead of being erased by it. */
-      let _driveX = newVelX, _driveZ = newVelZ;
-      const _snag = this._snagAssist(dt, curVel, newVelX, newVelZ);
-      if(_snag){ _driveX = _snag.x; _driveZ = _snag.z; }
-      const _snagKX = this._snagKX || 0, _snagKZ = this._snagKZ || 0;
-      if(air){
-        /* AIRBORNE: the body keeps the velocity it left the ground with.
-           Nothing is rewritten along the hull; air drag wears a little off,
-           and the throttle only nudges, by this tank's air control. A shove
-           received in the air is spent into the body once and stays there. */
-        const drag = Math.exp(-eng.airDrag * dt);
-        let ax = curVel.x * drag, az = curVel.z * drag;
-        if(Math.abs(effThrottle) > 0.05 && eng.airControl > 0){
-          const along = ax * fwdX + az * fwdZ;
-          const push = Math.max(-1, Math.min(1, (target - along) / Math.max(1, speedCap)))
-                     * eng.power * eng.airControl * dt;
-          ax += fwdX * push; az += fwdZ * push;
-        }
-        this._tmpLinvel.x = ax + _extX;
-        this._tmpLinvel.y = curVel.y + (this._hopOnce || 0);
-        this._tmpLinvel.z = az + _extZ;
-        this._extVX = 0; this._extVZ = 0;
-      } else {
-        this._tmpLinvel.x = _driveX + _extX + _snagKX;
-        this._tmpLinvel.y = curVel.y + (this._hopOnce || 0);
-        this._tmpLinvel.z = _driveZ + _extZ + _snagKZ;
-      }
-
-      if(this._allowFall){
-        const pitchAngle = this._tmpEuler ? this._tmpEuler.x : 0;
-        const isOnGround = this._airborneTimer != null ? this._airborneTimer < 0.05 : true;
-        if(isOnGround && Math.abs(pitchAngle) > 0.03 && Math.abs(effThrottle||0) > 0.1){
-          const slopeAssist = (effThrottle > 0 ? 1 : -1) * Math.sin(pitchAngle) * 12;
-          this._tmpLinvel.x += fwdX * slopeAssist * dt;
-          this._tmpLinvel.z += fwdZ * slopeAssist * dt;
+      const _hopOnce = this._hopOnce || 0;
+      this._extVX = 0; this._extVZ = 0; this._hopOnce = 0;
+      /* The snag assist keeps its own short-lived nudge: it exists to break a
+         hull off a corner it is pinned on, not to keep shoving it down a wall. */
+      this._snagKX = 0; this._snagKZ = 0;
+      const _sn = this._snagAssist(dt, curVel, fwdX * target, fwdZ * target);
+      /* WALL SLIDE. A glancing corner used to redirect the drive velocity along
+         the contact plane. Now that the drive is an impulse, the same thing is
+         done as one: the assist reports the velocity the hull could keep along
+         the wall, and the part of it the hull does not already have is added as
+         a nudge capped at one frame of engine authority. Nothing changes head-on
+         (the assist bails out there) and the nudge still rate-limits itself. */
+      let _snagKX = 0, _snagKZ = 0;
+      if(_sn){ 
+        const sl = Math.hypot(_sn.x, _sn.z);
+        if(sl > 0.05){
+          const ux = _sn.x / sl, uz = _sn.z / sl;
+          const have = curVel.x * ux + curVel.z * uz;
+          const give = Math.max(0, Math.min(aLong * dt, sl - have));
+          _snagKX = ux * give; _snagKZ = uz * give;
         }
       }
+      this._snagKX = 0; this._snagKZ = 0;
 
-      this._physBody.setLinvel(this._tmpLinvel, true);
-      /* The shove was spent into the body above; decay the residual so the
-         slide dies on its own schedule instead of being erased by the next
-         frame's drive write. exp(-rate·t) is frame-rate independent, and below
-         the noise floor it is zeroed outright so the buffer never holds a
-         permanent half-unit nudge. */
-      this._hopOnce = 0;
-      if(!air && (_extX || _extZ)){
-        const dcy = Math.exp(-(((CONFIG && CONFIG.IMPULSE_EXT_DECAY) != null) ? CONFIG.IMPULSE_EXT_DECAY : 3.5) * dt);
-        this._extVX = Math.abs(_extX * dcy) < 0.02 ? 0 : _extX * dcy;
-        this._extVZ = Math.abs(_extZ * dcy) < 0.02 ? 0 : _extZ * dcy;
+      this._tmpLinvel.x = (fwdX * dvLong + _rightX * dvLat + _extX + _snagKX) * M;
+      this._tmpLinvel.y = _hopOnce * M;
+      this._tmpLinvel.z = (fwdZ * dvLong + _rightZ * dvLat + _extZ + _snagKZ) * M;
+      this._physBody.applyImpulse(this._tmpLinvel, true);
+
+      /* -- 3b. HILL SPEED RETENTION: 10% IS THE PRICE OF A SLOPE. -----------
+
+         What a driven tank should keep on a hill is a design decision, and the
+         answer here is: nearly all of it. Below 45° a hull loses at most 10% of
+         the speed the throttle asked for, and no more, whether it is climbing
+         (gravity pulling back along the face, the suspension fighting the
+         contact) or descending (the crest before the tank has settled).
+
+         This is the mechanism that makes that true rather than a hope. The
+         engine's own pull is capped by its class, the terrain eats an unknown
+         amount of it, and `grounded` can flicker over a ripple — so the drive
+         above can end a frame short of its target and stay short. This closes
+         exactly that gap: the deficit between the shaped target and the speed
+         the hull actually has, paid as one more impulse, rate-limited to one
+         frame of engine pull so it can never launch a tank.
+
+         It is inert on flat ground (`slopeTan` near 0 means the shaped target
+         IS the target, which the drive above already reached), inert under a
+         release or a brake (`effThrottle`), inert when the tank is being asked
+         to change direction (`opposing` — braking must stay braking), and it
+         only ever ADDS toward the throttle's own direction. */
+      if(grounded && this._allowFall && !opposing && slopeTan > 0.05
+         && Math.abs(effThrottle) > 0.1 && Math.abs(target) > 1){
+        const keepFrac = 1 - 0.10 * Math.min(1, slopeTan);
+        const wantVf = target * keepFrac;
+        const _deficit = wantVf - vf;
+        if(_deficit * target > 0 && Math.abs(_deficit) > 0.05){
+          const give = Math.min(Math.abs(_deficit), aLong * dt);
+          const sgn = _deficit > 0 ? 1 : -1;
+          this._tmpLinvel.x = fwdX * sgn * give * M;
+          this._tmpLinvel.y = 0;
+          this._tmpLinvel.z = fwdZ * sgn * give * M;
+          this._physBody.applyImpulse(this._tmpLinvel, true);
+        }
       }
-      /* The snag nudge is short-lived on purpose: it exists to break the tank
-         off the corner, not to keep shoving it down the wall. ~0.35s to the
-         noise floor at 6/s, and below that it is zeroed outright. */
-      if(this._snagKX || this._snagKZ){
-        const kd = Math.exp(-6 * dt);
-        this._snagKX = Math.abs(this._snagKX * kd) < 0.02 ? 0 : this._snagKX * kd;
-        this._snagKZ = Math.abs(this._snagKZ * kd) < 0.02 ? 0 : this._snagKZ * kd;
+
+      /* -- 4. SLOPE ASSIST: the push that makes hills driveable. --------------
+         THE GRADE IS READ OFF THE HULL'S OWN NOSE, NOT OFF `_tmpEuler`. This
+         used to take the Euler pitch of the visual pass and multiply it by
+         sin(); in this quaternion convention a nose-UP hull has a NEGATIVE X
+         rotation, so the "assist" pushed BACKWARD on exactly the climbs it was
+         written for — a hill was engine power, minus gravity, minus a second
+         gravity's worth of phantom drag. That is why hills were a crawl. The
+         body's rotation cannot get the sign wrong: rotate the hull's local +Z
+         (its nose) into the world and take the Y component, which is positive
+         on a climb whatever the yaw, roll or Euler order is. */
+      if(this._allowFall && grounded && this._physBody){
+        const q = this._physBody.rotation();
+        const fwdY = 2 * (q.y * q.z - q.w * q.x);          /* nose up = positive */
+        const sgn = effThrottle > 0 ? 1 : -1;
+        const climb = sgn * fwdY;                          /* > 0 driving uphill */
+        if(climb > 0.05 && Math.abs(effThrottle || 0) > 0.1){
+          /* THE HULL'S REAL WEIGHT, not the world's. Tanks carry gravityScale
+             (the file's 10 m/s² over 0.6 m units = 16.67 u/s²), so g·sin(θ) is
+             8.3 u/s² on a 30° face and 11.7 on 40° — more than the 22·sin(θ)
+             of the old line ever covered, and with the sign flipped it was
+             worse than no assist at all. This cancels exactly that figure, so
+             a driven hull climbs with its engine rather than against a phantom
+             extra gravity. */
+          const gUnits = Math.abs(((_tp && _tp.gravity) || 10) / ((_tp && _tp.metresPerUnit) || 0.6));
+          /* CANCEL GRAVITY, DO NOT OUT-RUN IT. This was 1.9x (plus a flat 3),
+             which shovelled in nearly twice the pull gravity takes back — so a
+             hull did not merely keep its speed uphill, it accelerated past its
+             own top speed for as long as the face lasted. The line's job is to
+             neutralise the slope; holding the throttle's speed is the hill
+             retention rule below, which is written in the throttle's terms and
+             capped by design. */
+          const slopeAssist = gUnits * Math.min(1, climb) * sgn * M * dt;
+          this._tmpLinvel.x = fwdX * slopeAssist;
+          this._tmpLinvel.y = 0;
+          this._tmpLinvel.z = fwdZ * slopeAssist;
+          this._physBody.applyImpulse(this._tmpLinvel, true);
+        }
       }
-      const turnRate = this.drifting ? d.turn * CONFIG.DRIFT_TURN_BOOST : d.turn;
-      /* TURNING UNDER LOAD -- a wide arc at speed, with a floor.
 
-         The velocity vector is rewritten to lie along `heading` every frame,
-         so the tank's ability to change direction is entirely a question of how
-         fast `heading` rotates. At the full turn rate a tank pivots in place
-         whether it is parked or at full throttle, which is why nothing about the
-         handling feels like it has weight.
+      /* -- 5. YAW: torque against the hull's own inertia. --------------------
+         Tanki's hulls steer neutrally — a Mammoth turns at its own rate whether
+         parked or rolling — so there is no speed penalty here any more. What
+         limits a fast turn is the grip budget above, which is why turning at
+         speed now produces a slide instead of a slower rotation.
 
-         Grip falls off linearly with speed and is then clamped, so the hull
-         still turns at 0 km/h, turns noticeably wider the faster it goes, and
-         never drops below TURN_SPEED_MIN_GRIP -- a tank at full speed is harder
-         to turn, not impossible to turn.
-
-         Drift is exempt: the handbrake is the player asking for rotation
-         directly, and it already has its own boost and its own low velocity
-         retention. Applying a speed penalty on top of that would make the
-         handbrake weaker the faster you were going, which is backwards. */
-      const _spdFrac = speedCap > 0.001 ? Math.min(1, Math.abs(this.speed) / speedCap) : 0;
-      const _grip = Math.max(
-        (CONFIG && CONFIG.TURN_SPEED_MIN_GRIP) != null ? CONFIG.TURN_SPEED_MIN_GRIP : 0.35,
-        1 - ((CONFIG && CONFIG.TURN_SPEED_PENALTY) || 0) * _spdFrac);
-      const effectiveTurn = turnRate * (this.drifting ? 1 : _grip);
-      /* The hull winds up into a turn and is stopped by the opposite track, not
-         snapped: a heavy tank takes visibly longer than a light one. */
-      /* In the air a spin carries: the tracks can neither start nor stop it
-         beyond what air control allows. */
-      const _airYaw = air ? Math.min(1, eng.airControl * 1.5) : 1;
-      const _wantYaw = hasTurn ? inp.turn * effectiveTurn * (air ? Math.max(0.4, _airYaw) : 1) : (air ? (this._yawVel || 0) * 0.98 : 0);
-      const _yaw0 = this._yawVel || 0;
-      const _yawRate = ((!hasTurn || _wantYaw * _yaw0 < 0) ? eng.turnBrake : eng.turnAccel) * _airYaw * (air ? 1 : traction);
-      const _yawStep = _yawRate * dt;
-      const targetAngVel = this._yawVel = _yaw0 + Math.max(-_yawStep, Math.min(_yawStep, _wantYaw - _yaw0));
+         Inertia is the yaw inertia of the collider box this tank's mass is
+         built from: I = m·(w² + l²)/12. A heavy, long hull therefore needs a
+         bigger torque to change its rotation, and coasts on after release. */
+      const turnRate = this.drifting
+        ? _turn * CONFIG.DRIFT_TURN_BOOST
+        : (this._slideAmt > 0 ? _turn * (1 + this._slideAmt * ((_tp ? _tp.driftTurnBoost : 1.3) - 1)) : _turn);
+      const yawTarget = hasTurn ? turnIn * turnRate : 0;
       const curAng = this._physBody.angvel();
-      /* IMPACT PHYSICS: a hit is not just a slide — the shell's sideways
-         component whips the nose. Arrives as _extWobble from pushImpact,
-         decays below and is zeroed once it is under the noise floor. */
-      this._tmpAngvel.x = curAng.x;
-      this._tmpAngvel.y = targetAngVel + (this._extWobble || 0);
-      this._tmpAngvel.z = curAng.z;
-      this._physBody.setAngvel(this._tmpAngvel, true);
-      if(this._extWobble){
-        const wdcy = Math.exp(-(((CONFIG && CONFIG.IMPULSE_WOBBLE_DECAY) != null) ? CONFIG.IMPULSE_WOBBLE_DECAY : 5.0) * dt);
-        this._extWobble = Math.abs(this._extWobble * wdcy) < 0.01 ? 0 : this._extWobble * wdcy;
-      }
+      const _halfW = this.colHalfW || 3, _halfL = this.colHalfL || 4;
+      const yawInertia = Math.max(1, M * (4 * _halfW * _halfW + 4 * _halfL * _halfL) / 12);
+      /* TANKI DRIVE: antiInertialTurnAcceleration. The tracks bite hardest when
+         they are asked to cancel or reverse a rotation the hull already has —
+         that is the whip that lets a heavy hull be swung round on the spot
+         instead of ploughing on. Ordinary steering winds up at turnAcceleration. */
+      const _yawRate = (!hasTurn || yawTarget * curAng.y < 0) ? eng.turnBrake : eng.turnAccel;
+      const _wobble = this._extWobble || 0;
+      this._extWobble = 0;                       /* spent, like every other shove */
+      this._yawVel = yawTarget;
+      /* THE ANGULAR VELOCITY THE TRACKS ASK FOR THIS FRAME: the yaw the hull
+         already has, moved by at most turnAcceleration·dt (antiInertial when
+         that also cancels a rotation), plus any impact whip. It is written to
+         the body after the suspension below, which is what makes a hull reach
+         its class's turnSpeed exactly instead of settling at whatever Rapier's
+         angular damping leaves of it — the file's 130°/s stays 130°/s. */
+      /* Rapier's angular damping acts on whatever is written this frame, so a
+         raw "add up to turnAcceleration·dt" command settles at
+         turnAcceleration/angularDamping instead of at the class's turnSpeed.
+         Dividing by the damping the step will apply makes the hull actually
+         reach the file's rate. */
+      const _ad = (this._physBody.angularDamping ? this._physBody.angularDamping() : 0);
+      const _keepYaw = Math.max(0.5, 1 - _ad * dt);
+      this._yawNext = (curAng.y
+        + Math.max(-_yawRate * dt, Math.min(_yawRate * dt, yawTarget - curAng.y))
+        + _wobble) / _keepYaw;
+      this._tmpAngvel.x = 0;
+      this._tmpAngvel.y = (this._yawNext - curAng.y) * yawInertia;
+      this._tmpAngvel.z = 0;
+      this._physBody.applyTorqueImpulse(this._tmpAngvel, true);
 
       if(this._allowFall){
         const throttle = effThrottle || 0;
@@ -4656,13 +5739,13 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         if(!this._airborneTimer) this._airborneTimer = 0;
         const falling = curVelY < -2.5;
         const rising = curVelY > 2.5;
-        if(air) this._airborneTimer += dt;
-        else this._airborneTimer = 0;
+        if(falling || rising) this._airborneTimer += dt;
+        else this._airborneTimer = Math.max(0, this._airborneTimer - dt * 4);
 
-        const grounded = this._airborneTimer < 0.05;
+        const groundedNow = this._airborneTimer < 0.05;
 
-        if(!grounded){
-          const extraDown = Math.min(18, Math.abs(curVelY) * 1.5 + 6);
+        if(!groundedNow){
+          const extraDown = Math.min(12, Math.abs(curVelY) * 0.8 + 3);
           /* Falling runs at twice the speed WITHOUT touching world gravity.
              Gravity is what plants the tanks — turning it up would change how
              they drive — so the extra pull is added here instead. The engine
@@ -4670,40 +5753,54 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
              pre-apply g + 2·extraDown: the tank ends up with exactly twice the
              usual downward change each step, and no more once it is settled. */
           const g = Math.abs((this._physWorld && this._physWorld.gravity && this._physWorld.gravity.y) || -12);
-          this._tmpLinvel.y = curVel.y - (g + extraDown * 2) * dt;
+          /* RE-READ THE BODY. `curVel` is the snapshot taken before this frame's
+             impulses, so writing it back here erased whatever the drive, the
+             snag assist or a blast had just added — a shell hit in mid-air did
+             nothing at all, and the extra fall was applied on top of a made-up
+             horizontal velocity. Reading the live velocity keeps the pull and
+             only adds the descent. */
+          const live = this._physBody.linvel();
+          this._tmpLinvel.x = live.x;
+          this._tmpLinvel.y = live.y - (g + extraDown) * dt;
+          this._tmpLinvel.z = live.z;
           this._physBody.setLinvel(this._tmpLinvel, true);
         }
 
-        if(!grounded && this._airborneTimer > 0.3 && Math.abs(curVelY) < 8){
-          const pitchTorque = -throttle * 1.2 * (eng.airControl / 0.2) * Math.min(1, horizSpeed / Math.max(1, speedCap));
-          this._tmpAngvel.x = curAng.x + pitchTorque * dt;
-          this._tmpAngvel.x = Math.max(-Math.PI*0.18, Math.min(Math.PI*0.18, this._tmpAngvel.x));
-          this._tmpAngvel.z = curAng.z * Math.max(0, 1 - 2.5 * dt);
+        /* The pitch/roll settle below writes X and Z only; Y is the drive's
+           yaw and is carried through untouched. */
+        const _angNow = this._physBody.angvel();
+        this._tmpAngvel.y = (this._yawNext != null) ? this._yawNext : _angNow.y;
+        this._yawNext = null;
+        if(!groundedNow && this._airborneTimer > 0.3 && Math.abs(curVelY) < 8){
+          const pitchTorque = -throttle * 1.2 * Math.min(1, horizSpeed / Math.max(1, speedCap));
+          this._tmpAngvel.x = Math.max(-Math.PI*0.18, Math.min(Math.PI*0.18, _angNow.x + pitchTorque * dt));
+          this._tmpAngvel.z = _angNow.z * Math.max(0, 1 - 2.5 * dt);
         } else {
-          /* WEIGHT TRANSFER, ON THE BODY ITSELF. Pulling away lifts the nose,
-             braking dips it, a turn at speed rolls the hull outward, a landing
-             slams the nose down. These are spins about the hull's own side
-             and forward axes (not the world's), so they are right at every
-             heading, and because the body really tips, traction above really
-             drops while it does. Softer suspension (`tilt`) tips further;
-             `suspDamp` settles it. In the air the rock is left alone. */
-          const damp = Math.max(0, 1 - (grounded ? eng.suspDamp : 1.2) * dt);
-          let pk = 0, rk = 0;
-          if(grounded){
-            const longAcc = Math.max(-60, Math.min(60, (desiredSpeed - this.speed) / Math.max(dt, 1e-3)));
-            const latAcc = Math.max(-45, Math.min(45, this.speed * targetAngVel));
-            pk = -longAcc * eng.tilt * dt + _landRock;
-            rk = latAcc * eng.tilt * 0.7 * dt;
-          }
-          this._tmpAngvel.x = curAng.x * damp + _rightX * pk + fwdX * rk;
-          this._tmpAngvel.z = curAng.z * damp + _rightZ * pk + fwdZ * rk;
+          const accelKick = (groundedNow && Math.abs(throttle) > 0.5 && speedFrac < 0.4)
+            ? throttle * (1 - speedFrac) * 0.6 : 0;
+          /* PITCH/ROLL DAMPING IS LIGHTER THAN IT WAS (10/s -> 5/s). At 10 the
+             hull's rock was killed inside a fifth of a second, which is why a
+             cannon kick read as a small visual twitch instead of the hull
+             actually rearing up. Yaw is untouched. */
+          this._tmpAngvel.x = _angNow.x * Math.max(0, 1 - 5 * dt) + accelKick * dt;
+          this._tmpAngvel.z = _angNow.z * Math.max(0, 1 - 5 * dt);
         }
         this._physBody.setAngvel(this._tmpAngvel, true);
       }
+      /* TANKI DRIVE — RAYCAST SUSPENSION, five rays per track. Runs after every
+         velocity and angvel write of this frame, so the spring impulses ride the
+         body into the next physics step: the hull pitches under throttle, dips
+         under braking and bounces on landings. */
+      if(this._allowFall) this._suspensionTick(dt);
       this._keepUpright(dt);
-      var desiredFriction;
+      /* Tracks climb kerbs, ramp lips and stairs — a Rapier box cannot. */
+      if(this._allowFall) this._stepClimb(dt, fwdX, fwdZ, effThrottle, curVel);
+      let desiredFriction;
       if(this._allowFall){
-        desiredFriction = 0.3;
+        /* TANKI DRIVE: the collider stays near-frictionless — the box must
+           glide over terrain seams and ramp lips; grip comes from the drive
+           loop and the suspension, never from rubbing the world. */
+        desiredFriction = _tp ? _tp.colliderFriction : 0.3;
       } else if(this.drifting){
         desiredFriction = 0.05;
       } else {
@@ -4727,7 +5824,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       }
 
       if(this.drifting){
-        this.heading += inp.turn * d.turn * CONFIG.DRIFT_TURN_BOOST * dt;
+        this.heading += turnIn * _turn * CONFIG.DRIFT_TURN_BOOST * dt;
       } else if(hasTurn){
         /* Same speed-dependent grip as the physics path above, so a tank driven
            without a rigid body handles identically to one that has one. Falling
@@ -4737,7 +5834,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         const _gr = Math.max(
           (CONFIG && CONFIG.TURN_SPEED_MIN_GRIP) != null ? CONFIG.TURN_SPEED_MIN_GRIP : 0.35,
           1 - ((CONFIG && CONFIG.TURN_SPEED_PENALTY) || 0) * _sf);
-        this.heading += inp.turn * d.turn * _gr * dt;
+        this.heading += turnIn * _turn * _gr * dt;
       }
       /* IMPACT PHYSICS, fallback path: pushImpact wrote the shove straight into
          vx/vz there (they are the velocity state here), but the yaw twitch
@@ -4787,8 +5884,9 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
 
     if(this._allowFall) this._updateSlopePhysics(dt);
 
-    // Smoke from tracks when drifting (fancy only)
-    if(this.drifting && game && game.isFancy){
+    // Smoke from tracks when drifting (fancy only) — the handbrake drift and
+    // the natural speed-40 slide both smoke; a shallow slide barely does.
+    if((this.drifting || this._slideAmt > 0.35) && game && game.isFancy){
       this._driftSmokeTimer = (this._driftSmokeTimer || 0) + dt;
       if(this._driftSmokeTimer >= 0.08){
         this._driftSmokeTimer = 0;
@@ -4825,12 +5923,42 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       if (sp && sp.passiveRate > 0) this.superCdLeft = Math.max(0, this.superCdLeft - dt * sp.passiveRate * this.superCdTotal);
     }
 
-    if(this.magReloadLeft > 0){
-      this.magReloadLeft -= dt;
-      if(this.magReloadLeft <= 0){
-        this.magReloadLeft = 0;
-        this.mag = d.magSize || 1;
-        this.reloadLeft = 0;
+    /* ============================================================================
+       AUTORELOADER: SHELLS COME BACK ONE AT A TIME
+
+       A magazine used to refill as one whole clip: fire the last round and
+       `magReloadLeft` locked the gun for `magReload` seconds, then all N shells
+       appeared at once. That is the World of Tanks AUTOLOADER. What a magazine
+       should feel like here is the AUTORELOADER (Progetto / Brawl Stars ammo):
+
+         * every round you spend starts loading ONE round back;
+         * rounds are seated one by one, on their own clock, so a magazine you
+           fired two of comes back as 1 ... 2 ... 3, not 0 -> 3;
+         * there is no clip lockout at all — if a round is in the gun you can
+           fire it, whatever the rest of the magazine is doing.
+
+       `reloadLeft` still runs: it is the gun's own cycle (the delay between
+       two shots), so a full magazine cannot be dumped in one frame. The two
+       clocks are independent, which is exactly the autoreloader feel — firing
+       keeps pace with the loader, and letting the trigger go lets it catch up.
+
+       Per-shell time is `magReload / magSize` when a definition declares one,
+       so a magazine still takes the same total time to refill as it always
+       did; only the shape of that time changed, from one block to N ticks.
+       ============================================================================ */
+    if(d.magSize){
+      if(this.mag < d.magSize){
+        if(this.shellLoadLeft > 0){
+          this.shellLoadLeft -= dt;
+          if(this.shellLoadLeft <= 0){
+            this.mag = Math.min(d.magSize, this.mag + 1);
+            this.shellLoadLeft = (this.mag < d.magSize) ? this._shellLoadTime() : 0;
+          }
+        } else {
+          this.shellLoadLeft = this._shellLoadTime();
+        }
+      } else {
+        this.shellLoadLeft = 0;
       }
     }
 
@@ -4907,6 +6035,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
 
     this._updateRecoil(dt);
     this._updateGunAssembly(dt);
+    this._tickShellDoor(dt);
     this._syncTransform();
 
     /* ============================================================================
@@ -4949,14 +6078,11 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       if(this._burstTimer <= 0){
         this._burstTimer = d.burstDelay || 0.007;
         this._burstRemaining--;
-        if(d.ejectShell !== false && game) game.ejectShell(this);
+        if(d.ejectShell !== false) this.requestEjectShell(game);
         if(game) game.spawnShot(this);
         if(this._burstRemaining <= 0){
           this.reloadLeft = d.reload;
-          if(d.magSize){
-            this.mag--;
-            if(this.mag <= 0) this.magReloadLeft = d.magReload || d.reload;
-          }
+          this._spendRound(1);
         }
       }
     } else if(inp.fire && !fireLocked && !this._artilleryBlocked && this.reloadLeft <= 0 && this.magReloadLeft <= 0 && !this.overheated && (this.mag > 0 || !d.magSize)){
@@ -4964,15 +6090,12 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       if(d.burstCount && d.burstCount > 1){
         this._burstRemaining = d.burstCount - 1;
         this._burstTimer = d.burstDelay || 0.007;
-        if(d.ejectShell !== false && game) game.ejectShell(this);
+        if(d.ejectShell !== false) this.requestEjectShell(game);
         if(game) game.spawnShot(this);
       } else if(d.doubleBarrel && this._doubleMode === 'double'){
         this.reloadLeft = d.reload;
-        if(d.magSize){
-          this.mag -= 2;
-          if(this.mag <= 0) this.magReloadLeft = d.magReload || d.reload;
-        }
-        if(d.ejectShell !== false && game) game.ejectShell(this);
+        this._spendRound(2);
+        if(d.ejectShell !== false) this.requestEjectShell(game);
         if(game) game.spawnShot(this);
         if(game) game.spawnShot(this);
       } else {
@@ -4988,22 +6111,52 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         const salvo = this._gearMode === 'salvo' && d.gear && d.magSize > 1;
         const shots = salvo ? Math.min(2, this.mag) : 1;
         this.reloadLeft = d.reload;
-        if(d.magSize){
-          this.mag -= shots;
-          if(this.mag <= 0) this.magReloadLeft = d.magReload || d.reload;
-        }
+        this._spendRound(shots);
         for(let s = 0; s < shots; s++){
-          if(d.ejectShell !== false && game) game.ejectShell(this);
+          if(d.ejectShell !== false) this.requestEjectShell(game);
           if(game) game.spawnShot(this);
         }
       }
     }
   }
 
+  /* How long ONE round takes to come back. A definition that declares a whole
+     clip time keeps its old total: magReload seconds spread across the rounds
+     instead of handed out in one block. */
+  _shellLoadTime(){
+    const d = this.def || {};
+    const n = (d.magSize | 0);
+    if(n > 0 && d.magReload > 0) return Math.max(0.15, d.magReload / n);
+    return Math.max(0.15, d.reload || 1);
+  }
+
+  /* Spend rounds and start their individual reloads. The single place that
+     touches the magazine, so no fire path can skip the loader. */
+  _spendRound(count){
+    const d = this.def || {};
+    const n = (d.magSize | 0);
+    if(!n) return;
+    this.mag = Math.max(0, this.mag - (count || 1));
+    if(this.mag < n && !(this.shellLoadLeft > 0)) this.shellLoadLeft = this._shellLoadTime();
+  }
+
+  /* WHAT THE HUD IS TOLD.
+
+     For a magazine tank this now describes the NEXT SINGLE ROUND rather than a
+     clip reload: `left` / `total` are the loader's clock for that one shell, and
+     `mag` is how many are seated right now. The reload indicator therefore
+     fills one shell at a time as they come back, instead of sitting dark and
+     then snapping a whole magazine in.
+
+     A non-magazine tank is unchanged: one round, one reload. */
   reloadInfo(){
     const d = this.def;
-    if(this.magReloadLeft > 0) return { active:true, total:d.magReload||d.reload, left:Math.max(0,this.magReloadLeft), mag:0, magSize:d.magSize||0 };
-    if(this.reloadLeft > 0 || d.magSize) return { active:this.reloadLeft > 0, total:d.reload, left:Math.max(0,this.reloadLeft), mag:this.mag, magSize:d.magSize||0 };
+    if(d.magSize){
+      const loading = this.mag < d.magSize;
+      const left = loading ? Math.max(0, this.shellLoadLeft) : 0;
+      return { active: loading && left > 0, total: this._shellLoadTime(), left: left, mag: this.mag, magSize: d.magSize };
+    }
+    if(this.reloadLeft > 0) return { active:true, total:d.reload, left:Math.max(0,this.reloadLeft), mag:1, magSize:0 };
     return { active:false, total:d.reload, left:0, mag:1, magSize:0 };
   }
 
@@ -5087,11 +6240,6 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     const clamp01 = (v) => Math.max(0, Math.min(1, v));
     const d = this.def || {};
     const pips = (d.magSize | 0);
-    /* THE WHOLE MAGAZINE COMING BACK: already a 0..1 bar fraction. */
-    if(this.magReloadLeft > 0){
-      const total = (d.magReload || d.reload || 1);
-      return clamp01(1 - this.magReloadLeft / total);
-    }
     const info = (typeof this.reloadInfo === 'function') ? this.reloadInfo() : null;
     if(!info) return 1;
     const total = info.total > 0 ? info.total : 0;
@@ -5207,6 +6355,11 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     } else if(t === 'molotov'){
       this.superState = 'targeting';
       this.superTarget = null;
+    } else if(t === 'smokebomb'){
+      /* Targeted like the airstrike: the player picks a spot inside
+         smokeRange (30 m), and Game._spawnSmokeBomb throws it from there. */
+      this.superState = 'targeting';
+      this.superTarget = null;
     } else if(t === 'landfield'){
       this.superState = 'targeting';
       this.superTarget = null;
@@ -5233,6 +6386,13 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       this.superState = 'dashing';
       this.superTimer = this.def.dashTime || 1.3;
       this._dashMineT = 0;
+      this.superCdLeft = this.superCdTotal;
+    } else if(t === 'heal_aura'){
+      /* Bradley: a Soul Circle around himself. The ring, the per-frame mending
+         and the timer are all in Game._tickSuper, which is where every other
+         continuously-running super lives. */
+      this.superState = 'healing_aura';
+      this.superTimer = this.def.healAuraTime || 8;
       this.superCdLeft = this.superCdTotal;
     } else if(t === 'reload_boost'){
       this.superState = 'reload_boosting';
@@ -5325,6 +6485,22 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
 
      Only ever called when camoFactor actually changes, so the traverse is not
      per frame per tank; the visibility flags themselves are idempotent. */
+  /* Hidden by a smoke cloud. Hides exactly what cover hides -- the hull, the
+     turret, the nametag/health bar and the front chevron -- so a tank in smoke
+     is as gone from the enemy's screen as one deep in a bush. The game calls
+     this every frame with the answer for the LOCAL player's side, which is why
+     it is a plain on/off rather than a fade. */
+  setSmokeHidden(on){
+    on = !!on;
+    if(on === this._smokeHidden) return;
+    this._smokeHidden = on;
+    const hidden = !!this._camoHidden || on;
+    if(this.bodyGroup) this.bodyGroup.visible = !hidden;
+    if(this.turretGroup) this.turretGroup.visible = !hidden;
+    if(this.hpSprite) this.hpSprite.visible = !hidden;
+    if(this._frontMark) this._frontMark.visible = !hidden && !!this.alive && !this.dying;
+  }
+
   _applyCamoVisual(){
     /* camoFactor IS the opacity now: 1 in the open, BUSH_PHASE1_OPACITY (0.2)
        while touching cover, 0 once fully hidden. Deriving the visual straight
@@ -5349,7 +6525,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(op === this._coverOpacityApplied) return;
     this._coverOpacityApplied = op;
 
-    const hidden = op <= 0.001;
+    const hidden = op <= 0.001 || !!this._smokeHidden;
 
     /* The nametag and bar are one canvas, so one fade covers both. */
     if(this.hpSprite){
@@ -5553,45 +6729,385 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     return;
   }
 
-  /* A TANK THAT GOES OVER COMES BACK ONTO ITS TRACKS.
+  /* ============================================================================
+     STEP CLIMB — A TRACKED HULL GOES OVER A KERB.
 
-     The hull is a free rigid body: a steep slope, a shove from another tank or
-     a blast could roll it, and nothing ever rolled it back. On The Hill more
-     than half of every match's tanks ended up on their backs, spinning in
-     place (the steering still turns them about the world's vertical), where
-     they could neither drive nor be expected to -- which is what looked like
-     bots "unable to climb". Two layers:
-       * past ~35 degrees of tilt a restoring spin pulls the hull upright, so
-         ordinary slopes are untouched but a tip-over is caught early;
-       * a hull that is on its side or back for 0.4 s is set back upright on
-         the spot, heading kept. */
+     Rapier's box collider has no step offset: a 0.4 m ledge is a wall, and an
+     impulse-driven hull simply stops against it (measured: a Wasp at 29 km/h
+     against a 0.7 u ledge → 0 km/h, and it stayed there). Tracks do not work
+     that way — they bite the edge and the hull walks up.
+
+     Once a frame, when the player is asking to move and the hull is not
+     already carrying speed, this probes forward at track height, then drops a
+     ray just past the face to find its top:
+
+       · the face is vertical-ish (|normal.y| ≤ 0.75) — a wall, not a floor;
+       · its top is a step (0 < rise ≤ stepMax) — climbable;
+       · the hull is grounded and slower than a third of its top speed.
+
+     The lift is a real vertical velocity for the height in the way, plus
+     enough forward speed to carry the hull over the edge. The suspension then
+     lands it and the drive resumes — no teleport, and nothing taller than a
+     kerb can be climbed this way.
+     ============================================================================ */
+  _stepClimb(dt, fwdX, fwdZ, throttle, vel){
+    const b = this._physBody;
+    if(!b || !this._physWorld || typeof RAPIER === 'undefined' || !RAPIER) return;
+    if(!(Math.abs(throttle || 0) > 0.15)) return;
+    if(this._tks && !this._tks.lastGrounded) return;
+    const P = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    const stepMax = (P && P.stepMax != null) ? P.stepMax : 1.2;
+    const now = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+    if(this._stepNextAt && now < this._stepNextAt) return;
+    const s = throttle > 0 ? 1 : -1;
+    const dx = fwdX * s, dz = fwdZ * s;
+    const lv = vel || b.linvel();
+    const along = lv.x * dx + lv.z * dz;
+    const cap = (this.def && this.def.speed) || 10;
+    if(along > Math.max(2.5, cap * 0.35)) return;
+    const p = b.translation();
+    const bottom = (this.colOffY || 0) - (this.colHalfH || 0.5);
+    const baseY = p.y + bottom;
+    /* PROBE FROM THE NOSE, not from the centre: a 5-6 u hull stopped against a
+       ledge still has 5 u of itself between its centre and the face, and a
+       short centre probe never sees the thing it is touching. */
+    const nose = Math.max(0.4, (this.colHalfL || 3) - 0.35);
+    const reach = 0.95;
+    const ray = this._stepRay || (this._stepRay = new RAPIER.Ray({x:0,y:0,z:0},{x:0,y:0,z:0}));
+    ray.origin.x = p.x + dx * nose; ray.origin.y = baseY + 0.12; ray.origin.z = p.z + dz * nose;
+    ray.dir.x = dx; ray.dir.y = 0; ray.dir.z = dz;
+    let hit = null;
+    try {
+      hit = this._physWorld.castRayAndGetNormal(ray, reach, true, undefined, undefined, undefined, b);
+    } catch(e){ return; }
+    if(!hit || !hit.normal) return;
+    if(Math.abs(hit.normal.y) > 0.75) return;          /* a floor or ceiling */
+    const toi = (hit.timeOfImpact != null) ? hit.timeOfImpact : hit.toi;
+    /* toi 0 is the important case: the nose is already pressed against the
+       face, which is exactly what being stuck on a step looks like. */
+    if(!(toi >= 0)) return;
+    /* The top of the face: straight down, just past the contact point. */
+    const fx = ray.origin.x + dx * (toi + 0.18), fz = ray.origin.z + dz * (toi + 0.18);
+    const topRay = this._stepTopRay || (this._stepTopRay = new RAPIER.Ray({x:0,y:0,z:0},{x:0,y:-1,z:0}));
+    topRay.origin.x = fx; topRay.origin.y = baseY + stepMax + 1.0; topRay.origin.z = fz;
+    topRay.dir.x = 0; topRay.dir.y = -1; topRay.dir.z = 0;
+    let top = null;
+    try { top = this._physWorld.castRay(topRay, stepMax + 1.4, true, undefined, undefined, undefined, b); } catch(e){ return; }
+    if(!top) return;
+    const toiTop = (top.timeOfImpact != null) ? top.timeOfImpact : top.toi;
+    const rise = (topRay.origin.y - toiTop) - baseY;
+    if(!(rise > 0.02) || rise > stepMax) return;      /* flat, or a real wall */
+    /* LIFT, THEN DRIVE. A velocity kick does not work here: a box whose nose
+       is already inside the step gets pushed back out by the contact solver
+       (measured: +4.8 u/s upward became +0.03 u in a frame). The tracks lift
+       the hull the height in the way — never more than stepMax — and the
+       forward speed carries it onto the new surface, where the suspension
+       takes over again. */
+    const carry = Math.min(Math.max(cap * 0.45, 3), Math.max(cap, 4) * 0.45);
+    const lift = Math.min(stepMax, rise + 0.18);
+    const nv = b.linvel();
+    try {
+      b.setTranslation({ x: p.x + dx * 0.06, y: p.y + lift, z: p.z + dz * 0.06 }, true);
+      this._tmpLinvel.x = nv.x + dx * Math.max(0, carry - along);
+      this._tmpLinvel.y = Math.max(0, nv.y);
+      this._tmpLinvel.z = nv.z + dz * Math.max(0, carry - along);
+      b.setLinvel(this._tmpLinvel, true);
+    } catch(e){}
+    this._stepNextAt = now + 120;
+  }
+
+  /* ============================================================================
+     TANKI DRIVE — RAYCAST SUSPENSION, FIVE RAYS PER TRACK.
+
+     Fake wheels, real Tanki Online bounce. Ten downward rays
+     (world.castRay), five along each track at the hull file's own
+     trackInset / trackLengthRatio / rayOffset, filtered to skip the tank's own
+     collider. Where a ray finds ground inside `nominalRayLength`, Hooke's law
+     plus a damper
+     (force = k·compression − c·cornerVy) is applied as an impulse AT THAT
+     CORNER (applyImpulseAtPoint), so the hull visibly:
+
+       * pitches back under throttle and dips forward under braking,
+       * conforms to ramps and terrain seams instead of snagging on them,
+       * lands from a jump with a damped, elastic bounce,
+       * stays planted at the equilibrium compression instead of hovering.
+
+     ZERO ALLOCATION PER FRAME. One Ray, four hull-space corner offsets and a
+     handful of scratch vectors are created once (this._tks in the
+     constructor) and only WRITTEN here. The Rapier reads
+     (translation/linvel/rotation/angvel) happen once per tick and are shared
+     across all four corners.
+
+     Runs only for fall-physics tanks (the classic kinematic path has its own
+     handling), after every velocity/angvel write of the drive frame. */
+  _suspensionTick(dt){
+    const T = this._tks;
+    const b = this._physBody;
+    if(!T || !b || !this._physWorld || typeof RAPIER === 'undefined' || !RAPIER) return;
+    const tp = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    if(!tp) return;
+    if(!T.ray) T.ray = new RAPIER.Ray({x:0,y:0,z:0},{x:0,y:-1,z:0});
+    let p, lv, q, av;
+    try {
+      p = b.translation(); lv = b.linvel(); q = b.rotation(); av = b.angvel();
+    } catch(e){ return; }
+    /* The four hull-space corners (collider bottom, pulled inboard). Rebuilt
+       only when the hitbox fit changes — a tank refits its collider once after
+       the model loads. */
+    const stamp = this.colHalfW * 131 + this.colHalfL * 17
+      + (this.colOffX || 0) * 7 + (this.colOffZ || 0) * 3;
+    if(T.cornersFor !== stamp){
+      T.cornersFor = stamp;
+      /* FIVE RAYS PER TRACK, the hull file's own layout: they run down the
+         length of each tread (trackLengthRatio of the hull), so the rows land at
+         front, middle and back of BOTH tracks. Four corners can only answer
+         "is the hull level"; ten contact points also feel a ramp under one
+         tread, which is what stops a track hanging in the air over a crest. */
+      /* trackInset is the file's metres IN FROM THE HULL EDGE, so the ray lines
+         sit at halfWidth - trackInset; rayOffset lifts the origins clear of
+         the floor by the file's own amount. */
+      const hull = this._hullDrive();
+      const rays  = hull ? hull.rays : 5;
+      const inset = hull ? hull.trackInset : this.colHalfW * 0.18;
+      const inw = Math.max(this.colHalfW * 0.15, this.colHalfW - inset);
+      const inl = this.colHalfL * (hull ? hull.trackLengthRatio : 0.8);
+      const by = (this.colOffY || 0) - this.colHalfH + (hull ? hull.rayOffset : 0);
+      const xo = this.colOffX || 0, zo = this.colOffZ || 0;
+      T.n = rays * 2;
+      T.corners = new Array(T.n);
+      T.grounded = new Array(T.n);
+      /* WHERE EACH RAY LANDED, for the track trails (js/track-trails.js):
+         world hit point per ray, written in the loop below. Pre-allocated with
+         the corner table so the trail system never allocates either. */
+      T.hitP = new Float32Array(T.n * 3);
+      let ci = 0;
+      for(let s = -1; s <= 1; s += 2){
+        for(let i = 0; i < rays; i++){
+          const f = (i / (rays - 1)) * 2 - 1;
+          T.corners[ci++] = { x: xo + s * inw, y: by, z: zo + f * inl };
+        }
+      }
+    }
+    const qx = q.x, qy = q.y, qz = q.z, qw = q.w;
+    /* World centre of mass = body origin + q·(collider centre) — exact for the
+       uniform-density box this tank's mass is built from. */
+    const cox = this.colOffX || 0, coy = (this.colOffY || 0) + (this._comYOff || 0), coz = this.colOffZ || 0;
+    {
+      const tx = 2 * (qy*coz - qz*coy), ty = 2 * (qz*cox - qx*coz), tz = 2 * (qx*coy - qy*cox);
+      T.com.x = p.x + qw*tx + (qy*tz - qz*ty);
+      T.com.y = p.y + qw*ty + (qz*tx - qx*tz);
+      T.com.z = p.z + qw*tz + (qx*ty - qy*tx);
+    }
+    /* The class's own damping ratio (Tanki's 0.62 / 0.65 / 0.68) scales the
+       damper only — spring rate stays shared, so the light hull bounces and the
+       heavy one settles instead of both behaving like the same cart. */
+    const _hd = this._hullDrive();
+    /* Ten rays share the weight four used to carry, so the per-ray spring is
+       scaled by 4/n: the hull settles to the same ride height and bounce it had
+       with four corners, only with ten contact points feeling the ground. */
+    const rayN = T.n || 4;
+    const perRay = 4 / rayN;
+    const k = tp.springStiffness * this.mass * perRay;
+    /* The class's own dampingRatio (0.62 Wasp / 0.65 Viking / 0.68 Mammoth)
+       scales the damper: the light hull bounces, the heavy one settles. */
+    const c = tp.springDamping * this.mass * perRay * (_hd ? _hd.dampingRatio : 1);
+    const fMax = tp.springMaxAccel * Math.abs(tp.worldGravity || 12) * this.mass * perRay;
+    /* nominalRayLength is the spring's free length; maxRayLength is how far the
+       ray may search for ground. Both are the file's, in units. */
+    const restLen = _hd ? _hd.rayLength : 0.30;
+    /* A hull whose fitted collider sits above the body origin (some models
+       measure a box whose bottom is off the ground) would otherwise cast past
+       the floor it is standing on and report "airborne" while resting on it.
+       The reach always covers the hull's own offset. */
+    const _rayDrop = Math.abs((this.colOffY || 0) - this.colHalfH);
+    const maxRay  = _hd ? Math.max(restLen, _hd.maxRayLength, restLen + _rayDrop + 0.2) : restLen;
+    const imp = T.imp, pt = T.pt, r = T.r, com = T.com;
+    let anyGround = false;
+    for(let i = 0; i < rayN; i++){
+      const co = T.corners[i];
+      /* Rotate the hull-space corner by the body quaternion — inline, no
+         THREE objects, no allocations. */
+      const cx = co.x, cy = co.y, cz = co.z;
+      const tx = 2 * (qy*cz - qz*cy), ty = 2 * (qz*cx - qx*cz), tz = 2 * (qx*cy - qy*cx);
+      r.x = cx + qw*tx + (qy*tz - qz*ty);
+      r.y = cy + qw*ty + (qz*tx - qx*tz);
+      r.z = cz + qw*tz + (qx*ty - qy*tx);
+      pt.x = p.x + r.x; pt.y = p.y + r.y; pt.z = p.z + r.z;
+      /* The ONE ray is reused: its origin moves, its (0,-1,0) never changes. */
+      T.ray.origin.x = pt.x; T.ray.origin.y = pt.y; T.ray.origin.z = pt.z;
+      let toi = -1;
+      try {
+        /* Signature: castRay(ray, maxToi, solid, filterFlags, filterGroups,
+           filterExcludeCollider, filterExcludeRigidBody, filterPredicate) —
+           the 7th argument skips this tank's own collider so a corner ray
+           never hits its own hull. Hit distance is read the same defensive
+           way the rest of the game reads it (0.12 ships `toi`, newer builds
+           `timeOfImpact`). */
+        const hit = this._physWorld.castRay(T.ray, maxRay, true, undefined, undefined, undefined, b);
+        if(hit) toi = (hit.timeOfImpact != null) ? hit.timeOfImpact : hit.toi;
+      } catch(e){ return; }
+      T.grounded[i] = toi >= 0;
+      if(toi < 0) continue;                 /* wheel in the air: no force */
+      anyGround = true;
+      /* The ray points straight down, so the hit is `toi` below its origin:
+         no extra cast and no allocation to hand the trails a contact point. */
+      const _hp = i * 3;
+      T.hitP[_hp] = pt.x; T.hitP[_hp + 1] = pt.y - toi; T.hitP[_hp + 2] = pt.z;
+      const x = restLen - toi;              /* compression inside the travel */
+      /* Vertical velocity of THIS corner: vy + (ω × r_from_COM).y */
+      const rcx = pt.x - com.x, rcz = pt.z - com.z;
+      const vCorner = lv.y + (av.z * rcx - av.x * rcz);
+      let f = k * x - c * vCorner;
+      if(f <= 0) continue;                  /* a spring never pulls the hull down */
+      if(f > fMax) f = fMax;
+      imp.x = 0; imp.y = f * dt; imp.z = 0;
+      try { b.applyImpulseAtPoint(imp, pt, true); } catch(e){}
+    }
+    T.lastGrounded = anyGround;
+  }
+
+  /* ============================================================================
+     TANKI DRIVE — CANNON RECOIL & SELF-RIGHTING IMPULSE.
+
+     Firing the cannon shoves the hull BACKWARD along the inverse of the
+     turret's aim direction, applied at a point slightly ABOVE the centre of
+     mass (applyImpulseAtPoint). The off-centre line of action is what makes
+     the nose kick up and the hull rock on its suspension — and it is what
+     lets a flipped tank rock itself back upright with a shot.
+
+     Called from onFired(), which Game.spawnShot() invokes for EVERY shell that
+     leaves the barrel — single shots, bursts, salvos and the double barrel all
+     kick. Tanks with their own dedicated knockbackForce (the shotgun) skip
+     this, they already kick differently. */
+  _applyRecoilImpulse(){
+    const b = this._physBody;
+    if(!b || !this._tks || !this.barrelEnd) return;
+    const tp = (typeof CONFIG !== 'undefined' && CONFIG.TANKI_PHYSICS) ? CONFIG.TANKI_PHYSICS : null;
+    if(!tp) return;
+    if(this.def && this.def.knockbackForce) return;   /* shotgun has its own kick */
+    /* THE HULL'S OWN RECOIL IMPULSE. J = recoilImpulse (kg·m/s) on the hull's
+       mass, so Δv = J/m in m/s, converted to this game's units: a 5200 on a
+       2000 kg Wasp shoves it harder than a 5600 on a 4000 kg Mammoth — which
+       is exactly the file's point. recoilScale/recoilMaxDv keep it a kick and
+       not a launch. */
+    const _hd = this._hullDrive();
+    let dv = _hd
+      ? Math.min(tp.recoilMaxDv != null ? tp.recoilMaxDv : 2.2,
+                 _hd.recoilDv * (tp.recoilScale != null ? tp.recoilScale : 0.5))
+      : ((CONFIG.RECOIL_DELTA_V != null) ? CONFIG.RECOIL_DELTA_V : 0.55);
+    if(this.def && this.def.shellType === 'mortar') dv *= tp.mortarRecoilMult;
+    if(!(dv > 0)) return;
+    /* Scratch objects shared class-wide: firing is rare, single-threaded. */
+    const q = Tank._rkQ || (Tank._rkQ = new THREE.Quaternion());
+    const v = Tank._rkV || (Tank._rkV = new THREE.Vector3());
+    const pt = Tank._rkP || (Tank._rkP = new THREE.Vector3());
+    try {
+      this.barrelEnd.getWorldQuaternion(q);
+      v.set(0, 0, 1).applyQuaternion(q);            /* world aim direction */
+      const p = b.translation();
+      const halfH = this.colHalfH || 0.5;
+      pt.set(p.x, p.y + (this.colOffY || 0) + halfH * tp.recoilHeight, p.z);
+      const J = dv * this.mass;                     /* impulse = Δv · mass */
+      this._tks.imp.x = -v.x * J;
+      /* A mostly-horizontal kick: the barrel's own elevation contributes a
+         little, the rest of the rock comes from the off-centre application
+         point. A full -v.y on a mortar lobbing 30° skyward would spike the
+         hull into the dirt instead of rocking it. */
+      this._tks.imp.y = -v.y * J * 0.4;
+      this._tks.imp.z = -v.z * J;
+      b.applyImpulseAtPoint(this._tks.imp, pt, true);
+    } catch(e){}
+  }
+
+  /* THE SHOTGUN'S OWN KICK — Burst's, since it is the only def that authors a
+     knockbackForce. Unlike the class recoil impulse above, this one is authored
+     as a straight Δv, because the weapon's whole identity is where its hull
+     ends up: Burst is meant to throw itself backwards off a jump and land on a
+     roof. Three numbers, all in config:
+
+       knockbackForce — metres/second of reverse velocity per shell
+       knockbackTilt  — how far ABOVE the centre of mass the impulse bites, in
+                        half-heights. A backward force applied above the COM
+                        pitches the nose UP (that is the physics, not an anim)
+       knockbackLift  — upward impulse as a fraction of the backward one
+
+     IMPULSES ADD. Two shells in the same frame (SALVO) are therefore exactly
+     twice one shell, which the velocity write this replaces could never be. */
+  _gunKick(dv, tilt, lift, dir){
+    if(!(dv > 0)) return;
+    const b = this._physBody;
+    /* Knockback must push the tank OPPOSITE to where the shell was aimed, not
+       opposite to the hull's heading: the turret can be aimed independently of
+       the hull, and a kick along the wrong axis reads as a jump/sideways hop. */
+    let fx, fz;
+    if(dir && (Math.abs(dir.x) > 1e-6 || Math.abs(dir.z) > 1e-6)){
+      const dl = Math.hypot(dir.x, dir.z) || 1;
+      fx = dir.x / dl; fz = dir.z / dl;
+    } else {
+      fx = Math.sin(this.heading); fz = Math.cos(this.heading);
+    }
+    /* The visual rock stays for hulls without a body (display tanks, the
+       pre-physics fallback) — they have no impulse to apply it to. */
+    this._shotgunTilt = tilt || 0.3;
+    if(!b){
+      this.x -= fx * dv * 0.04;
+      this.z -= fz * dv * 0.04;
+      return;
+    }
+    try {
+      const M = Math.max(1, this.mass || 30);
+      const J = dv * M;
+      /* Launch back, not up: no vertical lift, impulse applied at the centre of
+         mass (tilt 0) so the hull slides backwards instead of pitching/jumping. */
+      const up = 0;
+      const v = Tank._gkV || (Tank._gkV = new THREE.Vector3());
+      const pt = Tank._gkP || (Tank._gkP = new THREE.Vector3());
+      const p = b.translation();
+      pt.set(p.x, p.y + (this.colOffY || 0), p.z);
+      v.set(-fx * J, up, -fz * J);
+      b.applyImpulseAtPoint(v, pt, true);
+    } catch(e){}
+  }
+
+  /* A HULL THAT ENDS UP ON ITS BACK CAN STAY THERE — AND CAN GET ITSELF OUT.
+
+     This used to be a self-righting system, and it was the reason a tank could
+     not be flipped: past ~35° of tilt a restoring spin dragged the hull back
+     onto its tracks, and any hull still over after 0.4 s was teleported upright
+     on the spot. Between them, no amount of recoil, ramp or blast could put a
+     tank on its roof, so a physics game shipped with no flips in it.
+
+     Now there is ONE rule, and it is about being STUCK, not about being over:
+     a hull that is on its side or back (uy < 0.3, i.e. past ~72°), has come to
+     rest (horizontally under 2.5 u/s and not still falling), and stays that way
+     for 1.5 s is put back on its tracks, heading kept. A flip mid-jump, a flip
+     from a salvo into a wall, a hull that lands on its roof and rolls off — all
+     of it is allowed to happen and to be seen. Only the one case nobody can
+     play out of is rescued, and only after the player has had a moment to try.
+
+     In between, nothing touches the hull's rotation. That is what makes the
+     recoil kick, the ram and the ramp launch read as real physics. */
   _keepUpright(dt){
     const b = this._physBody;
     if(!b || this.netDriven || this.dying) return;
     let q;
     try { q = b.rotation(); } catch(e){ return; }
-    const ux = 2 * (q.x * q.y - q.w * q.z);
     const uy = 1 - 2 * (q.x * q.x + q.z * q.z);
-    const uz = 2 * (q.y * q.z + q.w * q.x);
-    if(uy > 0.82){ this._flipT = 0; return; }
-    if(uy < 0.3){
-      this._flipT = (this._flipT || 0) + dt;
-      if(this._flipT < 0.4) return;
-      this._flipT = 0;
-      const half = this.heading * 0.5;
-      const p = b.translation();
-      b.setRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) }, true);
-      b.setTranslation({ x: p.x, y: p.y + 1.5, z: p.z }, true);
-      b.setAngvel({ x: 0, y: 0, z: 0 }, true);
-      const lv = b.linvel();
-      b.setLinvel({ x: lv.x * 0.3, y: 0, z: lv.z * 0.3 }, true);
-      return;
-    }
-    /* Restoring spin about (up x worldUp) = (-uz, 0, ux), stronger the further
-       over the hull is; existing roll/pitch spin is damped so it cannot fight it. */
-    const k = 7 * (1 - uy) * this._engine().stability;
-    const av = b.angvel();
-    b.setAngvel({ x: av.x * 0.6 - uz * k, y: av.y, z: av.z * 0.6 + ux * k }, true);
+    if(uy >= 0.3){ this._flipT = 0; return; }
+    let hv = 0, vy = 0;
+    try { const lv = b.linvel(); hv = Math.hypot(lv.x, lv.z); vy = Math.abs(lv.y); } catch(e){}
+    /* Still moving is still a flip in progress, not a wreck. */
+    if(hv > 2.5 || vy > 4){ this._flipT = 0; return; }
+    this._flipT = (this._flipT || 0) + dt;
+    if(this._flipT < 1.5) return;
+    this._flipT = 0;
+    const half = this.heading * 0.5;
+    const p = b.translation();
+    b.setRotation({ x: 0, y: Math.sin(half), z: 0, w: Math.cos(half) }, true);
+    b.setTranslation({ x: p.x, y: p.y + 1.5, z: p.z }, true);
+    b.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    const lv = b.linvel();
+    b.setLinvel({ x: lv.x * 0.3, y: 0, z: lv.z * 0.3 }, true);
   }
 
   /* ANTI-STACKING. Tank colliders are plain boxes with real friction, so two
@@ -5820,91 +7336,6 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(live !== list.length) list.length = live;
   }
   /* ============================================================================
-   MOMENTUM LEAN
-   A tank cannot change direction without its weight shifting. Barrel first at
-   speed and then hit reverse, and the momentum carries the hull onwards: the
-   rear squats, the nose lifts. The further you were going and the harder the
-   change, the further it tips. In a corner the weight moves onto the outside
-   track and the hull rolls out of the turn.
-
-   This is a real spring on the hull, not a "is reversing" flag:
-
-     * the DRIVE is the body's own acceleration — so the tilt falls out of the
-       momentum rather than out of which key is held, and it scales with how
-       fast you were going and how sharply you changed;
-     * the SPRING stands in for GRAVITY pulling the hull back level. With no
-       restoring force the tank would just flop over and stay there;
-     * the DAMPER lets it overshoot once and settle, which is what gives it the
-       weight of something sitting on springs instead of a motorised gimbal.
-
-   PITCH (nose up / nose down) carries most of it, because pitch is the axis
-   the tank actually squats on and it does not lift a track off the ground;
-   ROLL is kept a little smaller for the same reason.
-   ============================================================================ */
-  _updateLean(){
-    /* Step once per FRAME, using the game's own delta. _syncTransform is
-       called several times per frame, and stepping the spring on each of those
-       over-integrates it into a permanent lean. */
-    const token = this._frameToken;
-    if(!token || token === this._leanToken) return;
-    this._leanToken = token;
-    let dt = this._frameDt;
-    if(!(dt > 0.001) || dt > 0.25) dt = 1/60;   /* a stalled frame: assume normal */
-
-    /* --- world velocity, and therefore the acceleration of the body --- */
-    let vx = this._leanVX, vz = this._leanVZ;
-    if(this._physBody){
-      try { const v = this._physBody.linvel(); vx = v.x; vz = v.z; } catch(e){}
-    } else {
-      vx = (this.x - this._leanPX) / dt;
-      vz = (this.z - this._leanPZ) / dt;
-    }
-    this._leanPX = this.x; this._leanPZ = this.z;
-    let ax = (vx - this._leanVX) / dt;
-    let az = (vz - this._leanVZ) / dt;
-    this._leanVX = vx; this._leanVZ = vz;
-
-    /* A respawn, a teleport or a collision impulse can hand us an absurd
-       velocity jump. Clamp it: the hull may be thrown about, never inverted.
-       The limit has to be well above anything real driving produces —
-       measured over 900 frames of bot driving, ordinary driving sits at
-       18-43 and the hardest events reach 90 — or a genuine hard reversal gets
-       clipped down and barely registers. */
-    const A_MAX = 150;
-    if(ax >  A_MAX) ax =  A_MAX; if(ax < -A_MAX) ax = -A_MAX;
-    if(az >  A_MAX) az =  A_MAX; if(az < -A_MAX) az = -A_MAX;
-
-    /* --- into the tank's own axes: forward, and to its right --- */
-    const fx = Math.sin(this.heading), fz = Math.cos(this.heading);
-    const rx = Math.cos(this.heading), rz = -Math.sin(this.heading);
-    const aF = ax * fx + az * fz;      /* + = speeding up forwards      */
-    const aR = ax * rx + az * rz;      /* + = being pushed to its right */
-
-    /* A_FAST is the acceleration that would tip the hull the full distance.
-       Measured, ordinary driving here produces 18-43 u/s^2, so 45 puts a
-       brisk acceleration at roughly 5-6 degrees and leaves a hard reversal to
-       peg the hull at its 7 degree stop. */
-    const A_FAST = 45;
-    let tP = -(aF / A_FAST) * LEAN_PITCH;   /* throttle -> nose down, brake/reverse -> nose up */
-    let tR =  (aR / A_FAST) * LEAN_ROLL;    /* cornering -> the hull rolls out of the turn   */
-
-    tP = Math.max(-LEAN_PITCH, Math.min(LEAN_PITCH, tP));
-    tR = Math.max(-LEAN_ROLL,  Math.min(LEAN_ROLL,  tR));
-
-    /* --- spring + damper, integrated explicitly --- */
-    this._leanPV += ((tP - this._leanP) * LEAN_STIFF - this._leanPV * LEAN_DAMP) * dt;
-    this._leanRV += ((tR - this._leanR) * LEAN_STIFF - this._leanRV * LEAN_DAMP) * dt;
-    this._leanP += this._leanPV * dt;
-    this._leanR += this._leanRV * dt;
-
-    /* Hard stops, so the overshoot can never push past level the wrong way. */
-    if(this._leanP >  LEAN_PITCH){ this._leanP =  LEAN_PITCH; this._leanPV = 0; }
-    if(this._leanP < -LEAN_PITCH){ this._leanP = -LEAN_PITCH; this._leanPV = 0; }
-    if(this._leanR >  LEAN_ROLL ){ this._leanR =  LEAN_ROLL ; this._leanRV = 0; }
-    if(this._leanR < -LEAN_ROLL ){ this._leanR = -LEAN_ROLL ; this._leanRV = 0; }
-  }
-
-  /* ============================================================================
      MOVE THIS TANK'S PHYSICS BODY TO AN AUTHORITATIVE POSITION
 
      Needed for networked clients. _syncTransform() reads x/z/heading back OUT of
@@ -5986,6 +7417,9 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
      (barrel baked into the turret mesh) gets no visual elevation — what it had
      before — and simply keeps its muzzle on the barrel. */
   _applyAimPitch(pitch){
+    /* Positive = muzzle up. Only the gun node is rotated (see above), so the
+       muzzle stays on the turret rig and the shell keeps leaving from where the
+       model draws it. */
     this._aimPitch = pitch || 0;
     this._applyGunPitch();
   }
@@ -6044,7 +7478,6 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
   }
 
   _syncTransform(){
-    this._updateLean();
     /* A net-driven tank has no business being read out of the physics world: its
        position came from the host and nothing here simulates it. Reading it back
        would both cost a Rapier call per tank per frame AND overwrite the
@@ -6100,10 +7533,6 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       this._shotgunTilt *= Math.max(0, 1 - this._shotgunTiltDecay * 0.016);
       if(Math.abs(this._shotgunTilt) < 0.01) this._shotgunTilt = 0;
     }
-    /* Momentum lean goes on LAST, so it composes with the drift lean and the
-       knockback tilt instead of being overwritten by them. */
-    this.bodyGroup.rotation.x += this._leanP;
-    this.bodyGroup.rotation.z += this._leanR;
     if(this._modelTurretPivot){
       this.turretGroup.position.set(mo.x, mo.y, mo.z);
       this._modelTurretPivot.rotation.y = this.turretAngle;
@@ -6114,24 +7543,63 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
          own contents are shifted by -ring so that turretGroup's rotation (below)
          turns it about its ring instead of about the tank's origin. */
       const so = this._turretSpinOffset;
-      this.turretGroup.position.set(mo.x + (so ? so.x : 0),
+      /* THE HULL'S TURRET MOUNT (turretOffset, metres -> units). A model with
+         its own turret pivot keeps that model's ring; a procedural hull mounts
+         the turret where the file puts it, which is what gives the Mammoth its
+         rear-set gun (z = -0.95) and the Wasp its forward one (z = 0.15). The
+         file's y is the mount height above the hull centre — the model's own
+         hull top already provides it, so only x/z are applied here. */
+      const _th = this._hullDrive();
+      this.turretGroup.position.set(mo.x + (so ? so.x : 0) + (_th ? _th.turretX : 0),
                                     hullTop - turretH / 2 + mo.y,
-                                    mo.z + (so ? so.z : 0));
+                                    mo.z + (so ? so.z : 0) + (_th ? _th.turretZ : 0));
     }
     if(this._allowFall && this._physBody){
       try {
         var qH = this._physBody.rotation();
         this._tmpQuat.set(qH.x, qH.y, qH.z, qH.w);
         this._tmpEuler.setFromQuaternion(this._tmpQuat, 'YXZ');
-        var hullHeading = this._tmpEuler.y;
-        var worldTurretAngle = this._modelTurretPivot ? myaw : (this.turretAngle + myaw);
-        var localAngle = worldTurretAngle - hullHeading;
-        this._tmpVec3.set(0, 1, 0);
-        this._tmpQuat2.setFromAxisAngle(this._tmpVec3, localAngle);
-        this._tmpQuat.multiply(this._tmpQuat2);
-        this.turretGroup.quaternion.copy(this._tmpQuat);
+        /* THE TURRET TURNS ON THE WORLD'S VERTICAL, THEN SITS ON THE TILTED HULL.
+
+           This used to build the turret as `hullQuat * rotY(worldAim - hullYaw)`
+           — which reads as "aim minus heading" and is only correct while the
+           hull is FLAT. `hullQuat` carries the hull's pitch and roll, so the
+           extra yaw was applied BEFORE the tilt, i.e. about the hull's own
+           tilted axis: drive nose-up at 28° and aim 45° off the nose and the
+           turret ends up 49° away from where it is pointing, visibly canted
+           over to one side, and the shell leaves along that wrong line. That is
+           the "turret starts rotating strangely when the hull goes up or down a
+           hill" report, and it hit every tank on every slope.
+
+           The fix is the ORDER, and it is the order a real turret uses: remove
+           the hull's yaw, apply the turret's world yaw, and put the hull's tilt
+           back on the OUTSIDE. The ring then always points where the player
+           aimed, and the turret merely leans with the hull underneath it. */
+        const _tiltX = this._tmpEuler.x, _tiltZ = this._tmpEuler.z;
+        const _qTilt = this._tmpQuat2;
+        _qTilt.setFromEuler(this._tmpEuler.set(_tiltX, 0, _tiltZ, 'YXZ'));
+        const _up = this._tmpVec3.set(0, 1, 0);
+        const worldTurretAngle = this.turretAngle + myaw;
+        this.turretGroup.quaternion.setFromAxisAngle(_up, worldTurretAngle).multiply(_qTilt);
         if(this._modelTurretPivot){
+          /* A MODEL WITH ITS OWN RING turns the turret AGAIN on the pivot node by
+             `turretAngle`, inside whatever node transforms that model happens to
+             carry between the ring and its turret group. Guessing at those (a
+             model-orientation group, a flipped turret, a scaled import) is how
+             the previous version of this ended up with the turret yawing in the
+             wrong frame in the first place, so they are measured instead: walk
+             the chain from the ring up to `turretGroup` and fold its rotations
+             into one quaternion R, then divide it out of the group's.
+
+             world = turretGroupQ * R   ->   turretGroupQ = desired * R^
+             Exact for every rig, and the walk is a handful of nodes. */
           this._modelTurretPivot.rotation.y = this.turretAngle;
+          const _q3 = this._tmpQuat3 || (this._tmpQuat3 = new THREE.Quaternion());
+          const _q4 = this._tmpQuat4 || (this._tmpQuat4 = new THREE.Quaternion());
+          _q3.copy(this._modelTurretPivot.quaternion);
+          let _n = this._modelTurretPivot.parent;
+          while(_n && _n !== this.turretGroup){ _q3.premultiply(_n.quaternion); _n = _n.parent; }
+          this.turretGroup.quaternion.multiply(_q4.copy(_q3).invert());
         }
       } catch(e){}
     } else if(this._modelTurretPivot){
@@ -6155,6 +7623,16 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
      the vertex colour, so a tank's whole trail is one draw call and one
      material no matter how long it has been driving. */
   _updateTrails(dt, game){
+    /* ONE SHARED RING BUFFER FOR THE WHOLE BATTLE (js/track-trails.js).
+
+       The per-tank buffer this function used to own was already one draw call
+       per tank — 23 of them in a full match. The trail system now stamps into
+       a single pre-allocated 1500-quad geometry owned by the module, so the
+       entire field's tracks are one draw call and a fixed triangle count, and
+       grounded/slope handling lives with the geometry. The old path below is
+       kept verbatim as the fallback for a stale cached tank.js without the
+       module; `TrackTrails.update` returns false only if it is not there. */
+    if(window.TrackTrails && TrackTrails.update && TrackTrails.update(this, game, dt)) return;
     const scene = game ? game.scene : null;
     if(!scene) { this.clearTrails(); return; }
 
@@ -6247,6 +7725,9 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
 
   clearTrails(){
     this.trailSegments = [];
+    /* A respawn or a teardown must not leave the shared buffer's per-track
+       "last stamp" pointing at where the tank used to be. */
+    if(window.TrackTrails && TrackTrails.reset) TrackTrails.reset(this);
     if(this._trailMesh){
       if(this._trailMesh.parent) this._trailMesh.parent.remove(this._trailMesh);
       this._trailMesh.geometry.dispose();
@@ -6330,6 +7811,22 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(!isFinite(amount)) return;
     if(!this.alive || this.dying) return;
     if(this._spawnInvuln && this._spawnInvuln > 0) return;
+    /* ±3% PER-HIT VARIATION (CONFIG.DAMAGE_VARIANCE).
+
+       Rolled here, at the single point every source of damage funnels through
+       (shells, splash, fire ticks, supers), so one gun cannot print the same
+       number on every shot. Two deliberate exclusions:
+
+       * ACCUMULATE is a damage-over-time tick. Randomising each frame of a
+         flame jet averages straight back out and only makes the displayed
+         number jitter.
+       * A blow that would already kill is left exactly lethal. Several places
+         end a tank with takeDamage(t.hp, ...), and a -3% roll on that would
+         leave 3% of a hull standing. */
+    if(!accumulate && amount < this.hp){
+      const dv = (typeof CONFIG !== 'undefined' && CONFIG.DAMAGE_VARIANCE) || 0;
+      if(dv > 0) amount *= 1 + (Math.random() * 2 - 1) * dv;
+    }
     /* THE HIT FLASH -- a white pop for 0.2s, driven from the damage event
        itself rather than from the VFX layer.
 
@@ -6950,6 +8447,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._ghostT = 0;
     this.setGhostMode(false);
     this.x = sp.x; this.z = sp.z;
+    if(sp.y != null && this._allowFall) this._startY = sp.y;
     this.heading = (sp.heading != null) ? sp.heading : Math.random()*Math.PI*2;
     this.turretAngle = this.heading;
     this.hp = this.maxHp; this.alive = true;
@@ -6964,6 +8462,9 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._wreckBaseY = 0;
     if(this.root) this.root.visible = true;
     this.speed = 0; this.vx = 0; this.vz = 0; this.reloadLeft = 0;
+    /* Respawn with a full magazine and an idle loader. */
+    this.mag = this.def.magSize || 1;
+    this.shellLoadLeft = 0;
     this.heat = 0; this.overheated = false;
     this.gearCdLeft = 0;
     /* Coming back into the fight must not inherit the blast that killed you.
@@ -6995,7 +8496,8 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       });
     }
     this.root.visible = true;
-    const respawnY = this._allowFall ? (this._startY != null ? this._startY : 50) : 0;
+    const respawnY = (sp.y != null) ? sp.y : (this._allowFall ? (this._startY != null ? this._startY : 50) : 0);
+    if(this._allowFall) this.y = respawnY;
     this.root.position.set(this.x, respawnY, this.z);
     if(this.hpSprite) this.hpSprite.visible = true;
     /* THE VIEW CIRCLE COMES BACK ONLY FOR THE LOCAL TANK.

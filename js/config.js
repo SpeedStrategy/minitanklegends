@@ -128,35 +128,87 @@ const CONFIG = {
      dist is the horizontal offset; height = dist * tan(pitchDeg). Stop 2 is
      the default. Six entries are kept because the saved cameraStage and the
      clamps in game.js assume indices 0..5. */
+  /* ZOOMING OUT RISES MORE THAN IT PULLS BACK (`lift`, 0..1).
+
+     Every stop used to keep the same shape: the wheel added distance and the
+     camera climbed in exact proportion to it, so a zoom-out felt like the tank
+     shrinking away down the screen while the view stayed just as flat. The
+     `lift` is the fix -- each stop tilts the view further over by that fraction
+     of the angle it still has left before 80° (where lookAt's up vector starts
+     to degenerate). At the shipped 40° angle the six stops read
+
+       0: 40°   horiz  34   up  28      3: 50°   horiz  62   up  74
+       1: 43°   horiz  44   up  41      4: 55°   horiz  69   up  98
+       2: 46°   horiz  53   up  55      5: 61°   horiz  73   up 131
+
+     i.e. zooming all the way out pulls back 39 units and climbs 103, so the
+     far stops are overhead views of the field rather than the same view from
+     further away. It is a fraction of the headroom rather than a fixed number
+     of degrees on purpose: a player already at 85° has nowhere to tilt to, and
+     must not be dragged back down by a boost that assumes they are at 40°. */
   CAMERA_STOPS: [
-    { mode:'strategic', dist:22, pitchDeg:60 },   // 0 — close
-    { mode:'strategic', dist:30, pitchDeg:60 },   // 1
-    { mode:'strategic', dist:38, pitchDeg:60 },   // 2 — default
-    { mode:'strategic', dist:48, pitchDeg:60 },   // 3
-    { mode:'strategic', dist:60, pitchDeg:60 },   // 4
-    { mode:'strategic', dist:75, pitchDeg:60 },   // 5 — widest
+    { mode:'strategic', dist:22, pitchDeg:60, lift:0     },   // 0 — close
+    { mode:'strategic', dist:30, pitchDeg:60, lift:0.075 },   // 1
+    { mode:'strategic', dist:38, pitchDeg:60, lift:0.150 },   // 2 — default
+    { mode:'strategic', dist:48, pitchDeg:60, lift:0.250 },   // 3
+    { mode:'strategic', dist:60, pitchDeg:60, lift:0.375 },   // 4
+    { mode:'strategic', dist:75, pitchDeg:60, lift:0.525 },   // 5 — widest
   ],
 
   /* The only camera view: top-down like Brawl Stars. Degrees above the
      horizon; 90 would be straight down (lookAt breaks there). */
   TOPDOWN_PITCH_DEG: 85,
 
-  /* Six selectable top-down angles. The viewing DISTANCE stays the same for
-     all of them (viewDist is one length, tilted); only the pitch changes.
-     Index 0..5, and 40 is index 0 because it is the default -- a lower, more
-     horizontal view that shows the field ahead instead of the tank's roof.
-     Adding an entry here also means widening the camPitchIdx allow-list in
-     loadSettings below, or the choice is dropped on the next save. */
-  CAM_PITCH_OPTIONS: [40, 45, 50, 60, 80, 85],
+  /* Eight selectable top-down angles, lowest first. The viewing DISTANCE stays
+     the same for all of them (viewDist is one length, tilted); only the pitch
+     changes. 20° and 30° are the two flat, almost-horizon views that show the
+     field ahead; 85° is nearly straight down.
 
-  /* How far up or down a shell can leave a level gun. The gun model never tilts. */
-  SHOT_PITCH_DEG: 8,
+     The value SAVED in settings is an INDEX into this array, so the list is
+     append/prepend sensitive: adding 20° and 30° at the front moved every old
+     index by two, which is what the camPitchV2 shift in loadSettings repairs.
+     The default is 40° (see CAM_PITCH_DEFAULT_IDX), not index 0. */
+  CAM_PITCH_OPTIONS: [20, 30, 40, 45, 50, 60, 80, 85],
+
+  /* The angle a fresh profile opens at: 40°, the view the game shipped with.
+     Kept beside the list so the default follows the array instead of being
+     spelled "0" in three files. */
+  CAM_PITCH_DEFAULT_IDX: 2,
+
+  /* How far up or down a shell can leave a level gun.
+
+     WAS 8. The gun is aimed at whatever the crosshair covers, and from the
+     overhead camera the muzzle sits well above a nearby or downhill target --
+     a hull 24 units away on 3 units of lower ground already needs about 8° of
+     depression. Every shot past that was clamped to the wedge's edge and flew
+     OVER the tank the player was pointing at, which is exactly the report this
+     number used to cause. 30° covers any target inside the gun's range that a
+     top-down camera can actually point at; the clamp now only catches firing
+     straight down, where there is nothing to hit anyway. */
+  /* 62, NOT 30. This is the ceiling on how far the gun may point up or down,
+     and 30 was being hit constantly: put the crosshair on the ground a few
+     metres from the hull — the normal thing to do from a high, top-down camera
+     — and the shot needed 50-70° of depression, was clamped to 30, and flew
+     over the spot the player had picked. "I aim at the ground and it shoots
+     past it" was this number. 62° covers anything the camera can see, short of
+     firing straight down at your own tracks. */
+  SHOT_PITCH_DEG: 62,
 
   // Mode 1 crosshair pitch: mouse-Y moves the CROSSHAIR, not the camera.
-  AIM_PITCH_UP_DEG:   18,      // how far the aim can rise above horizontal
-  AIM_PITCH_DOWN_DEG: 8,       // how far it can dig below horizontal
+  /* THE FULL RANGE OF THE SCREEN, NOT A 120 PIXEL BOX. These two were 18/8°
+     with the reticle allowed 120 px of travel, so the crosshair could only be
+     nudged a finger's width up and barely down at all — from a top-down camera
+     that is nowhere near the ground further out, which is the "I cannot aim
+     where I want, especially top-down" report. The band is now the whole
+     sensible arc (48° up, 42° down) and the reticle is given a fraction of the
+     screen height to ride in (AIM_PITCH_CURSOR_FRAC) instead of a fixed pixel
+     count, so it can reach the ground near the top or bottom edge on any
+     display. */
+  AIM_PITCH_UP_DEG:   48,      // how far the aim can rise above horizontal
+  AIM_PITCH_DOWN_DEG: 42,      // how far it can dig below horizontal
   AIM_PITCH_SENS:     0.0022,  // radians of pitch per pixel of mouse-Y
-  AIM_PITCH_CURSOR_PX: 120,    // screen px the crosshair rides per full UP pitch
+  AIM_PITCH_CURSOR_PX: 120,    // screen px the crosshair rides per full UP pitch (floor)
+  AIM_PITCH_CURSOR_FRAC: 0.42, // ...but at least this share of the screen height
 
   // Shells fly this far, whatever the tank def says ("remove the range limits")
   // 500m firing distance - shell deleted when it flies off the map
@@ -229,41 +281,164 @@ const CONFIG = {
   IMPULSE_PELLET_FRAC:  0.30,  // ...and per shotgun pellet (ten land, tiny each)
   IMPULSE_BLAST:        0.055, // dv per splash point at the blast centre, linear falloff
   IMPULSE_BLAST_HOP:    1.1,   // small vertical pop at the centre (physics tanks only)
-  RECOIL_DELTA_V:       0.55,  // (legacy, unused: see SHOT_RECOIL)
+  RECOIL_DELTA_V:       0.55,  // self-shove on firing a standard shell
 
-  /* THE GUN PUSHES ITS OWN TANK BACK (Tank.applyShotRecoil).
-     Velocity units per shot, before the tank's own recoilResist divides it.
-     Burst kicks hardest, Grom a step below, everything else well under Grom.
-     In the air the shove is multiplied by AIR_MULT and is not worn away by
-     the tracks, so a mid-air shot really throws the tank. */
-  SHOT_RECOIL: {
-    base: 1.5,
-    byTank: { burst: 8.5, grom: 6.0, mortar: 2.4, double: 1.1, demolisher: 2.0, predator: 1.8 },
-    AIR_MULT: 2,        // airborne shots shove this many times harder
-    MAX_SPEED: 45,      // no chain of shots can push a tank faster than this
-    MAX_LIFT: 6,        // most upward speed a downward shot may give
-    ROCK: 0.05,         // hull rock per unit of shove
+  /* ==========================================================================
+     TANKI ONLINE DRIVING PHYSICS v2 — the hull file, applied as-is.
+
+     Source: the `tanki-online-rapier3d-driving-physics-v2` export (driving
+     physics only). Every number below is the file's own, in the file's own
+     units (metres, m/s, m/s², deg/s, kg) — nothing here has been pre-multiplied
+     by a game constant. Tank._hullDrive() converts them once per tank into this
+     game's units (1 u = 0.6 m, see U_TO_KMH), and every driving behaviour in
+     tank.js reads that converted object. There is no second copy of the data.
+
+     THE THREE HULL CLASSES are chosen by the tank's own top speed — the same
+     number the hangar and the HUD show:
+
+       wasp     > 40 km/h      Light  — fastest & lightest, flips easily
+       viking   30-40 km/h     Medium — centred turret, almost impossible to flip
+       mammoth  < 30 km/h      Heavy  — slowest, maximum stability & pushing power
+
+     THE GRADE. Each class carries the file's three upgrades (Mk1 / Mk4 / Mk7+);
+     `grade` picks which one the roster drives. Mk7+ is the fully upgraded hull.
+
+     GRAVITY. The file drives at 10 m/s², this world steps at 12 u/s², so a tank
+     body is given gravityScale gravity/worldGravity (0.8333). Tanks fall at the
+     file's figure; shells, crates and debris keep the world's, which the rest of
+     the game is tuned around.
+
+     WHAT EVERY FIELD DRIVES (all of it is used, see tank.js):
+       maxSpeed / acceleration / reverseAcceleration  -> _engine(), drive loop
+       lateralAcceleration   -> the tracks' sideways budget; the excess is slide
+       turnSpeed / turnAcceleration / antiInertialTurnAcceleration -> yaw torque
+       mass                  -> recoil (J = impulse / mass) and shove attenuation
+       dimensions            -> hull footprint & suspension scale
+       suspension            -> ten raycast springs (5 per track), COM height
+       turretOffset          -> turret mount on the hull
+       recoilImpulse         -> the firing kick _applyRecoilImpulse() applies
+
+     `classByKmh` is the mapping above; `reverseBackTurn` is the file's
+     inputMapping (A/D invert while S is held — Tanki's default), applied to
+     players in the drive loop.                                                  */
+  TANKI_PHYSICS: {
+    enabled:           true,
+    gravity:           -10,      // m/s² — the file's figure (not 9.81)
+    worldGravity:      -12,      // u/s² — what game.js steps the Rapier world at
+    metresPerUnit:     0.6,      // 1 m = 1/0.6 u (U_TO_KMH 2.16 => 0.6 m/s per u/s)
+    reverseBackTurn:   true,
+    grade:             'Mk7+',
+    classByKmh:        { light: 40, medium: 30 },
+
+    /* -- collider & rigid body (Rapier-side shaping, not in the file) -------- */
+    colliderFriction:  0.02,     // tracks grip; the box must never snag a seam
+    colliderRestitution: 0.1,
+    linearDamping:     0.25,
+    driveAngularDamping: 1.6,    // yaw is driven by torque; antiInertial stops it
+    comOffset:         true,     // apply the hull's centerOfMassYOffset to the body
+
+    /* -- raycast suspension: spring tuning only; the geometry and dampingRatio
+          come from the hull class (suspension below) ------------------------- */
+    springStiffness:   150,      // force = stiffness * mass * compression
+    springDamping:     3.2,      // force = damping * mass * corner vy * dampingRatio
+    springMaxAccel:    40,       // hard clamp per ray, in g's of the tank's mass
+
+    /* -- dynamic slide (the tracks' lateral budget is the class's) ----------- */
+    driftThresholdKMH: 40,
+    driftGripRampKMH:  40,
+    driftGripFloor:    0.42,
+    driftTurnBoost:    1.3,
+    driftBlendIn:      6,
+    counterBrakeMult:  2.0,      // opposite input brakes at reverseAcceleration * this
+    slipGrip:          0.30,
+    /* stepMax — the tallest ledge the tracks can walk over, in units (1.2 u =
+       0.72 m). Bigger than a kerb and a stair; smaller than a wall. A hull is
+       never teleported up it — the step climb gives it a real upward velocity
+       for that height and lets the suspension land it. */
+    stepMax:           1.2,
+
+    /* -- cannon recoil ------------------------------------------------------- */
+    recoilScale:       0.5,      // impulse/mass is a Tanki-scale shove; halved here
+        recoilMaxDv:       3.0,      // ...capped, but high enough that an airborne light hull CAN be rolled by its own gun
+
+
+    mortarRecoilMult:  1.8,
+    recoilHeight:      1.1,      // impulse point above the COM, as a fraction of half-height — this is the nose lift
+
+    /* -- visual running gear (zero physics cost) ----------------------------- */
+    trackYawSpinScale: 1.0,
+    trackUVScroll:     0.35,
+
+    /* -- THE HULL LIBRARY -----------------------------------------------------
+       dimensions / suspension / turretOffset are identical across a class's
+       grades in the file, so they live on the class; the grades differ in
+       speed, mass and recoil.                                                */
+    hulls: {
+      wasp: {
+        label: 'Light',
+        dimensions: { width: 2.15, height: 0.82, length: 3.25 },
+        suspension: { numRaysPerTrack: 5, maxRayLength: 0.5, nominalRayLength: 0.25,
+                      rayOffset: 0.1, trackLengthRatio: 0.8, trackInset: 0.4,
+                      dampingRatio: 0.62, centerOfMassYOffset: -0.16 },
+        turretOffset: { x: 0, y: 0.52, z: 0.15 },
+        grades: {
+          'Mk1': { maxSpeed: 10,    acceleration: 8.2,  reverseAcceleration: 12,
+                   lateralAcceleration: 15,   turnSpeed: 150,    turnAcceleration: 195,
+                   antiInertialTurnAcceleration: 400, mass: 1000,   recoilImpulse: 3800 },
+          'Mk4': { maxSpeed: 11,    acceleration: 10.6, reverseAcceleration: 15,
+                   lateralAcceleration: 19.5, turnSpeed: 172,    turnAcceleration: 210,
+                   antiInertialTurnAcceleration: 450, mass: 1500,   recoilImpulse: 4400 },
+          'Mk7+':{ maxSpeed: 12,    acceleration: 13,   reverseAcceleration: 18,
+                   lateralAcceleration: 24,   turnSpeed: 195,    turnAcceleration: 225,
+                   antiInertialTurnAcceleration: 500, mass: 2000,   recoilImpulse: 5200 },
+        },
+      },
+      viking: {
+        label: 'Medium',
+        dimensions: { width: 2.75, height: 0.92, length: 3.95 },
+        suspension: { numRaysPerTrack: 5, maxRayLength: 0.5, nominalRayLength: 0.25,
+                      rayOffset: 0.1, trackLengthRatio: 0.8, trackInset: 0.4,
+                      dampingRatio: 0.65, centerOfMassYOffset: -0.22 },
+        turretOffset: { x: 0, y: 0.58, z: 0 },
+        grades: {
+          'Mk1': { maxSpeed: 7.7,   acceleration: 8.2,   reverseAcceleration: 12,
+                   lateralAcceleration: 10,    turnSpeed: 135,    turnAcceleration: 150,
+                   antiInertialTurnAcceleration: 400, mass: 1300,   recoilImpulse: 4100 },
+          'Mk4': { maxSpeed: 8.49,  acceleration: 10.54, reverseAcceleration: 15.53,
+                   lateralAcceleration: 11.76, turnSpeed: 168,    turnAcceleration: 163,
+                   antiInertialTurnAcceleration: 450, mass: 1873.53, recoilImpulse: 4600 },
+          'Mk7+':{ maxSpeed: 9.5,   acceleration: 13.5,  reverseAcceleration: 20,
+                   lateralAcceleration: 14,    turnSpeed: 210,    turnAcceleration: 180,
+                   antiInertialTurnAcceleration: 500, mass: 2600,   recoilImpulse: 4900 },
+        },
+      },
+      mammoth: {
+        label: 'Heavy',
+        dimensions: { width: 3.3, height: 1.05, length: 4.65 },
+        suspension: { numRaysPerTrack: 5, maxRayLength: 0.5, nominalRayLength: 0.25,
+                      rayOffset: 0.1, trackLengthRatio: 0.8, trackInset: 0.4,
+                      dampingRatio: 0.68, centerOfMassYOffset: -0.28 },
+        turretOffset: { x: 0, y: 0.65, z: -0.95 },
+        grades: {
+          'Mk1': { maxSpeed: 5,     acceleration: 9,     reverseAcceleration: 7,
+                   lateralAcceleration: 15,    turnSpeed: 75,     turnAcceleration: 88,
+                   antiInertialTurnAcceleration: 340, mass: 2000,   recoilImpulse: 4500 },
+          'Mk4': { maxSpeed: 5.44,  acceleration: 11.65, reverseAcceleration: 9.21,
+                   lateralAcceleration: 19.41, turnSpeed: 86,     turnAcceleration: 98,
+                   antiInertialTurnAcceleration: 380, mass: 2882.35, recoilImpulse: 5000 },
+          'Mk7+':{ maxSpeed: 6,     acceleration: 15,    reverseAcceleration: 12,
+                   lateralAcceleration: 25,    turnSpeed: 100,    turnAcceleration: 113,
+                   antiInertialTurnAcceleration: 430, mass: 4000,   recoilImpulse: 5600 },
+        },
+      },
+    },
   },
 
-  /* ONE ENGINE PER TANK (Tank._engine). Multipliers on the numbers a tank's
-     mass, accel and turn already give it; anything not listed stays 1.
-     power/brake/coast/sideGrip/turnAccel/turnBrake/airControl/airDrag/
-     tilt (soft suspension = more) /suspDamp/stability/slopeLoss/recoilResist. */
-  TANK_ENGINES: {
-    ghost:      { power: 1.25, brake: 1.2, coast: 0.8, sideGrip: 0.75, turnAccel: 1.3, airControl: 1.5, tilt: 1.3, stability: 0.8, slopeLoss: 0.8, recoilResist: 0.8 },
-    burst:      { power: 1.15, coast: 0.85, sideGrip: 0.85, turnAccel: 1.15, airControl: 1.2, tilt: 1.15, stability: 0.9, recoilResist: 0.75 },
-    hellfire:   { power: 1.1, sideGrip: 0.9, turnAccel: 1.1, airControl: 1.1, tilt: 1.1 },
-    grom:       { power: 0.95, brake: 1.05, sideGrip: 1.05, tilt: 0.95, suspDamp: 1.1, recoilResist: 0.9 },
-    demolisher: { power: 0.9, brake: 0.9, coast: 1.1, sideGrip: 1.15, turnAccel: 0.9, airControl: 0.7, stability: 1.15, recoilResist: 1.2 },
-    predator:   { power: 1.0, brake: 1.15, sideGrip: 1.2, turnAccel: 1.05, suspDamp: 1.2, stability: 1.1 },
-    helix:      { power: 0.95, brake: 1.0, sideGrip: 1.1, turnBrake: 1.15, stability: 1.1, slopeLoss: 0.9 },
-    striker:    { power: 1.05, brake: 1.1, sideGrip: 1.0, turnAccel: 0.95, tilt: 0.9, suspDamp: 1.15 },
-    striker2:   { power: 1.0, coast: 1.15, sideGrip: 1.1, turnAccel: 0.9, stability: 1.2 },
-    bradley:    { power: 0.9, brake: 0.95, coast: 1.2, sideGrip: 1.25, turnAccel: 0.85, airControl: 0.6, tilt: 0.85, stability: 1.25, slopeLoss: 0.85, recoilResist: 1.2 },
-    double:     { power: 0.8, brake: 0.85, coast: 1.25, sideGrip: 1.35, turnAccel: 0.75, turnBrake: 0.85, airControl: 0.4, tilt: 0.7, suspDamp: 1.3, stability: 1.4, slopeLoss: 0.8, recoilResist: 1.5 },
-    mortar:     { power: 0.85, brake: 0.9, sideGrip: 1.2, turnAccel: 0.8, airControl: 0.5, tilt: 0.8, stability: 1.3, recoilResist: 1.3 },
-    sturmratte: { power: 1.1, brake: 1.1, sideGrip: 0.95, turnAccel: 1.1, airControl: 1.1, slopeLoss: 0.85 },
-  },
+  /* DAMAGE VARIATION. Every landed hit rolls +/- this fraction, so the same
+     gun does not print the identical number forever. Applied once per hit in
+     Tank.takeDamage, never per flame tick (a DoT is one hit spread over time,
+     and per-frame noise there just averages out). Set to 0 to disable. */
+  DAMAGE_VARIANCE:      0.03,
 
   // Combat
   SHELL_SPEED:     90,
@@ -361,7 +536,7 @@ const CONFIG = {
      2026-11-09 without a bump, so every browser that had seen v=8 kept drawing
      the old meshes for up to the 7-day cache window -- which reads exactly like
      "the model is right in Blender and wrong in the game". */
-  MODEL_VER:   10,  // 10: ghost/burst/helix replaced with production models; ark/predator/hellfire/bradley/striker added
+  MODEL_VER:   10,
 
   // Supers
   /* Supers charge by DEALING DAMAGE: this much fills the bar on a tank with the
@@ -471,10 +646,26 @@ const GAMEMODES = {
        308-unit map the void kill fires ~190 units off the edge of the ground and
        the minimap draws half the arena. */
     worldHalf: 167,
-    baseHp: 1000,          // hit points on ONE base
-    baseSize: 16,          // edge length of the base cube, in world units
+    baseHp: 500,           // hit points on ONE base
+    baseSize: 16,          // footprint the base is built to, in world units
     respawnTime: 5,        // unlimited respawns, at your own spawn point
     spawnShield: 3,
+
+    /* THE BASE CANNON. Each base is built from assets/basedefendturret.glb and
+       the model's own `turret` / `gun` / `empty` nodes drive it: the turret
+       yaws, the gun elevates, the `empty` node is the muzzle, and the gun kicks
+       back down its own axis on every shot the way a tank's does.
+
+       Range is deliberately shorter than the view distance — a base gun that
+       reaches the whole map turns the mode into "do not approach", while one
+       that covers its own half still makes the objective dangerous. */
+    turretModel:      'assets/basedefendturret.glb',
+    turretRange:      78,     // world units a base gun will engage within
+    turretDamage:     34,     // per shell, tank-scale
+    turretShellSpeed: 150,    // authored shell speed (Shell divides it by 2.25)
+    turretFireInterval: 1.8,  // seconds between shots from one base
+    turretTurnSpeed:  1.9,    // rad/s the turret yaws
+    turretElevSpeed:  1.3,    // rad/s the gun elevates
   },
 
   /* STEAL THE FLAG — classic capture-the-flag on two team bases.
@@ -514,7 +705,21 @@ const GAMEMODES = {
     overtimeSpeedMult: 1.0125,  // +1.25% tank speed to every tank in overtime
     pickupRadius: 5,       // touch distance, flag take / take-down / return
     captureRadius: 9,      // how close to your own base the exchange happens
-    respawnTime: 5,        // unlimited respawns, at your own spawn point
+    /* TEN SECONDS, NOT FIVE. Steal the Flag is the one mode where a death has
+       to cost something at the objective: at 5 seconds a carrier who died on
+       the enemy pad was back in the fight before the flag they dropped had been
+       picked up, so pressing the same lane over and over was free. Ten gives
+       the other team a real window to grab the drop and run it home, which is
+       the part of the mode that was never being played.
+
+       Read by the respawn gate and the respawn cinematic in Game.update() and
+       onLocalTankWreck(), and by _captureRespawn() for the spawn shield — all
+       three key off this block, so this one number is the whole timer. It does
+       NOT affect Capture the Circle or Base Defend, which have their own.
+
+       The spawn shield is untouched: a longer timer already punishes the death,
+       and campers would only get a softer target if the shield shrank too. */
+    respawnTime: 10,       // unlimited respawns, at your own spawn point
     spawnShield: 3,
   },
 };
@@ -532,6 +737,7 @@ const TANKS = {
      fireAnim:'gun firing',
      ejectShell:true,
      hp:200, speed:22, turn:1.8,
+     tankiHull:'viking',
      turretTurn:2.4,
      damage:34, reload:1, shellSpeed:180, shellRange:65,
      accel:18, shellType:'shell',
@@ -550,6 +756,7 @@ const TANKS = {
     turret:{ w:2.0, h:0.9, l:2.4 },
     barrelLen:1.2, barrelR:0.22,
     hp:220, speed:21, turn:1.7,
+    tankiHull:'viking',
     turretTurn:2.6,
     damage:18, reload:0.10, shellSpeed:84, shellRange:40,
     accel:18, shellType:'flame',
@@ -592,6 +799,7 @@ const TANKS = {
        model itself when they are absent. */
     barrelLen:2.2, barrelR:0.13,
     hp:140, speed:23, turn:1.9,
+    tankiHull:'viking',
     turretTurn:2.8,
     damage:30, reload:1.4, shellSpeed:280, shellRange:65,
     accel:20, shellType:'shell',
@@ -624,6 +832,7 @@ const TANKS = {
     turret:{ w:1.4, h:0.7, l:1.9 },
     barrelLen:1.1, barrelR:0.11,
     hp:120, speed:34, turn:2.6,
+    tankiHull:'wasp',
     turretTurn:3.2,
     damage:14, reload:0.45, shellSpeed:190, shellRange:65,
     accel:30, shellType:'shell',
@@ -699,6 +908,7 @@ const TANKS = {
     casingPoint:{ x:3.559, y:3.573, z:0.001 },
     barrelLen:2.6, barrelR:0.24,
     hp:440, speed:13, turn:1.0,
+    tankiHull:'mammoth',
     turretTurn:1.4,
     damage:42, reload:4.2, shellSpeed:160, shellRange:65,
     accel:10, shellType:'shell',
@@ -759,6 +969,7 @@ const TANKS = {
     turret:{ w:1.6, h:0.75, l:2.0 },
     barrelLen:1.4, barrelR:0.12,
     hp:160, speed:24, turn:2.0,
+    tankiHull:'wasp',
     turretTurn:2.6,
     damage:14, reload:0.30, shellSpeed:200, shellRange:65,
     accel:20, shellType:'shell',
@@ -777,6 +988,7 @@ const TANKS = {
     turret:{ w:2.4, h:1.0, l:2.8 },
     barrelLen:2.2, barrelR:0.2,
     hp:320, speed:15, turn:1.1,
+    tankiHull:'mammoth',
     turretTurn:2.0,
     damage:30, reload:0.22, shellSpeed:180, shellRange:65,
     accel:11, shellType:'shell',
@@ -795,6 +1007,7 @@ const TANKS = {
     turret:{ w:1.2, h:0.65, l:1.6 },
     barrelLen:1.0, barrelR:0.11,
     hp:60, speed:28, turn:2.2,
+    tankiHull:'wasp',
     turretTurn:3.0,
     damage:7, reload:0.8, shellSpeed:190, shellRange:65,
     accel:24, shellType:'shell',
@@ -829,6 +1042,7 @@ const TANKS = {
     turret:{ w:1.8, h:0.85, l:2.4 },
     barrelLen:1.2, barrelR:0.16,
     hp:240, speed:22, turn:1.8,
+    tankiHull:'viking',
     turretTurn:2.4,
     damage:0, reload:3.0, shellSpeed:0, shellRange:0,
     accel:18, shellType:'vortex_mine', mineMaxRange:10,
@@ -886,24 +1100,25 @@ const TANKS = {
     body:{ w:3.1, h:1.05, l:4.5 },
     turret:{ w:1.9, h:0.85, l:2.5 },
     barrelLen:1.9, barrelR:0.15,
-    hp:150, speed:22, turn:1.7,
-    turretTurn:2.2,
+    hp:230, speed:19, turn:1.7,
+    tankiHull:'viking',
+    turretTurn:2.3,
     /* The splash is the weapon. Damage is 0 on a direct hit: this is a burst
        shell, so the number that matters is splashDamage, not damage. */
     damage:0, reload:1.9, shellSpeed:150, shellRange:48,
     splashDamage:26, splashMinDamage:5, splashRadius:5.0,
-    accel:16, shellType:'shell',
+    accel:17, shellType:'shell',
     /* The shell is a different object and it SPINS. See projectile.js — a
        tumbling HE shell is read very differently from a clean tracer, and it is
        the clearest possible "this one bursts" tell at a glance. */
     shellModel:'TL_bullet_f', shellSpin:6.0,
-    mass:30, viewRange:95,
+    mass:45, viewRange:95,
     /* HULL AND BARREL ARE BOTH LONG-AXIS ALONG X, with the barrel pointing
        -X. Yaw +90 therefore puts the hull nose and the muzzle on the game's
        +Z. The old "no yaw" note was measured through the fallback barrel end,
        which pointed +Z no matter where the real barrel was — the hull itself
        was sideways. */
-    model:'tl_GROM_FIX', modelScale:0.45, modelYaw:90, muzzleAxis:'x',
+    model:'grom', modelScale:1.2, modelYaw:90, muzzleAxis:'x', recoilMult:1.8,
     /* Named groups, because the launcher is nested INSIDE the turret rather than
        being a child of the hull — an altitude split would scatter it. */
     /* Runtime names — the GLB's "Cube"/"Cube.001" arrive as "Cube"/"Cube001".
@@ -928,7 +1143,7 @@ const TANKS = {
        is not the turret or the gun.
 
        Runtime names again (GLTFLoader strips the dots): "Cube.001" -> "Cube001". */
-    rig:{ hullRest:true, turret:'Cube001', gun:'Cylinder' },
+    rig:{ hullRest:true, turret:'turret', gun:'gun' },
     armor:{front:0, sides:0, back:0},
     desc:'Splash shells with zero armour. Tip: fire at the ground next to targets to splash; never duel head-on.',
     friction: 0.9,
@@ -963,17 +1178,25 @@ const TANKS = {
     barrelLen:1.4, barrelR:0.15,
     /* 30 km/h: faster than everything except the Ghost (34). */
     hp:140, speed:30, turn:2.3,
+    tankiHull:'viking',
     turretTurn:2.9,
     /* 0.7s between shells, 2.6s for a dry magazine. Total cycle for the pair is
        3.3s either way, so SINGLE and SALVO land the same damage per second and
        the choice is about burst (pun intended) versus control. */
     damage:9, reload:0.7, shellSpeed:130, shellRange:20,
     magSize:2, magReload:2.6,
-    /* THE KICK. Firing throws the hull backwards: knockbackForce is metres per
-       second of reverse velocity and knockbackTilt is how hard the nose lifts.
-       A salvo fires two shells, so it applies this twice — 2x the shove, which
-       is the cost of the doubled damage. */
-    knockbackForce:5.5, knockbackTilt:0.34,
+    /* PARKOUR BUILD. Burst's gun is also its legs: a shell fired into the air
+       throws the hull backwards and lifts it, so the way to cross a gap, mount
+       a roof or clear a wall is to shoot. knockbackTilt is the height above the
+       centre of mass the impulse bites at (1.1 half-heights = well above the
+       COM), which pitches the nose up as it goes; knockbackLift is the up
+       impulse as a fraction of the backward one. A SALVO fires both shells in
+       the same frame, and impulses add, so it is exactly twice this. */
+    knockbackForce:9, knockbackTilt:1.1, knockbackLift:0.5,
+    /* ...paired with a smaller hull and a much stronger engine than its class
+       gives it: tankiHull viking chooses wasp (it is 65 km/h), and engineMult
+       scales that class's pull. */
+    engineMult:1.7,
     /* The gear switch. `modes` is cycled in order; `cd` is seconds between
        flips; labels are what the button and the toast print. */
     gear:{ modes:['single','salvo'], default:'single', cd:1,
@@ -985,7 +1208,7 @@ const TANKS = {
        because a shotgun that looks like a rifle is a broken shotgun. */
     pellets:10, pelletSpread:0.16, pelletSpeedJitter:26,
     pelletGlow:0xffd24a,
-    mass:26, viewRange:88,
+    mass:18, viewRange:88,
     /* modelYaw 180, measured off the barrel rather than guessed. This model is
        exported nose-toward -Z, so at yaw 0 the muzzle reads [0,0,-1] — a tank
        that shoots backwards — and 180 puts it at [0,0,1]. Every other tank here
@@ -1002,7 +1225,7 @@ const TANKS = {
        model needs almost no help beyond saying which node is which. */
     rig:{ hull:['Cube003'], turret:'Cube004', gun:'gun' },
     armor:{front:11, sides:18, back:11},
-    desc:'30 km/h, a ten-pellet spread and a two-shell magazine. GEAR fires one shell or dumps both (double kick). Tip: get inside 20m, aim centre mass, and keep firing.',
+    desc:'30 km/h, a ten-pellet spread and a two-shell magazine. GEAR fires one shell or dumps both (double kick). Tip: fire into the air to launch yourself over gaps and onto roofs; get inside 20m and keep firing.',
     friction: 0.88,
     superType:'nova', novaPellets:32, novaDamage:70, novaRadius:16,
   },
@@ -1014,6 +1237,7 @@ const TANKS = {
     turret:{ w:1.8, h:0.8, l:2.4 },
     barrelLen:1.8, barrelR:0.14,
     hp:200, speed:20, turn:1.6,
+    tankiHull:'viking',
     turretTurn:2.2,
     damage:7, reload:3.5, shellSpeed:180, shellRange:65,
     accel:15, shellType:'shell',
@@ -1053,6 +1277,7 @@ const TANKS = {
     turret:{ w:2.0, h:0.85, l:2.4 },
     barrelLen:1.8, barrelR:0.13,
     hp:240, speed:13.2, turn:1.08,
+    tankiHull:'mammoth',
     turretTurn:2.0,
     damage:34, reload:2.0, shellSpeed:200, shellRange:65,
     accel:12, shellType:'shell',
@@ -1233,6 +1458,7 @@ const TANKS = {
     artilleryMinRange: 22,
     accel: 7.5,
     shellType:'mortar',
+    tankiHull:'mammoth',
     mass: 58, viewRange: 80,                 /* cannot see far, cannot turn fast */
     model:'TL_mortar_fix', modelScale:0.62, modelYaw:-90,
     /* ============================================================================
@@ -1319,6 +1545,7 @@ const TANKS = {
     turret:{ w:1.3, h:0.7, l:1.9 },
     barrelLen:1.5, barrelR:0.12,
     hp:170, speed:26, turn:2.1,
+    tankiHull:'mammoth',
     turretTurn:3.0,
     damage:24, reload:0.95, shellSpeed:210, shellRange:60,
     accel:24, shellType:'shell',
@@ -1333,9 +1560,16 @@ const TANKS = {
     superType:'hunt', huntTime:6, huntSpeedMult:1.4, huntReloadMult:2.6,
   },
 
-  /* BRADLEY — collection 2, slot 5. The autocannon: low damage per shell,
-     very short reload, so it wins by never stopping. Ships its own `hull` and
-     `turret` nodes, and the muzzle is on +X, hence -90. */
+  /* BRADLEY — collection 2, slot 5. The autocannon, now firing SOULS rather
+     than bullets: every shell is a little green spirit that passes through
+     friendlies and mends them, and still stings enemies. Ships its own `hull`
+     and `turret` nodes, and the muzzle is on +X, hence -90.
+
+     DAMAGE IS HALVED (12 -> 6) so its damage per minute is half what it was:
+     a support tank should not also out-DPS the brawlers. The 0.32 reload and
+     the stream of shells are unchanged, so it still feels like an autocannon.
+     `healShell` is what turns the round into a soul; see Shell and
+     Game._onShellHitTank for the ally pass-through rule. */
   bradley: {
     id:'bradley', name:'Bradley', tier:1, collection:2,
     color:0x4a5240, turretColor:0x6a7458,
@@ -1343,17 +1577,22 @@ const TANKS = {
     turret:{ w:1.6, h:0.8, l:2.0 },
     barrelLen:1.6, barrelR:0.11,
     hp:230, speed:19, turn:1.7,
+    tankiHull:'viking',
     turretTurn:2.7,
-    damage:12, reload:0.32, shellSpeed:185, shellRange:58,
+    damage:6, reload:0.32, shellSpeed:185, shellRange:58,
+    /* SOUL SHELLS. heals every FRIENDLY the round passes through, once each,
+       for healAmount HP. Enemies still take the (halved) damage. */
+    healShell:true, healAmount:10,
     accel:16, shellType:'shell',
     mass:34, viewRange:108,
     model:'bradley', modelScale:0.837, modelYaw:-90,
     fireAnim:'gun firing',
     ejectShell:true,
     armor:{front:18, sides:28, back:12},
-    desc:'Autocannon with tiny shells and almost no reload. Tip: hold the trigger on one target; the constant fire stops them healing or repositioning.',
+    desc:'Fires green healing souls: each one mends teammates it passes through for 10 HP and still hurts enemies. Tip: sit behind the front line and shoot through your own tanks.',
     friction: 0.88,
-    superType:'panzers',
+    /* SOUL CIRCLE — a healing ring around Bradley itself. */
+    superType:'heal_aura', healAuraRadius:14, healAuraTime:8, healAuraHps:22,
   },
 
   /* STRIKER — collection 3, slot 4. The heavy: one slow, heavy shell that
@@ -1367,6 +1606,7 @@ const TANKS = {
     turret:{ w:1.9, h:0.9, l:2.6 },
     barrelLen:2.4, barrelR:0.16,
     hp:200, speed:20, turn:1.6,
+    tankiHull:'mammoth',
     turretTurn:2.1,
     damage:0, reload:2.3, shellSpeed:240, shellRange:70,
     splashDamage:52, splashMinDamage:12, splashRadius:4.0,
@@ -1380,7 +1620,14 @@ const TANKS = {
     armor:{front:24, sides:30, back:14},
     desc:'Heavy sniper with a 3-shell magazine and splash shells. Tip: hold high ground, fire all three into a cluster, then reload behind cover.',
     friction: 0.9,
-    superType:'big_shells', bigShellCount:2, bigShellRadiusMult:2.4, bigShellDamageMult:1.8,
+    /* SUPER: a thrown smoke screen instead of the old heavy rounds.
+
+       `smokeRange` is 30 METRES in game units: one unit is 0.6 m (see
+       CONFIG.TRACKING.metresPerUnit / U_TO_KMH), so 30 m = 50 units. The cloud
+       is dense for `smokeHold` (10 s) and then shrinks and fades over
+       `smokeFade` (5 s), which is the 15 s the effect lives for in total.
+       `smokeFlight` is how long the two cylinders take to reach the spot. */
+    superType:'smokebomb', smokeRange:50, smokeRadius:11, smokeHold:10, smokeFade:5, smokeFlight:1.15,
   },
 };
 
@@ -1416,6 +1663,8 @@ const SUPER_INFO = {
   nova:       { name:'Nova Blast',   icon:'\u{1F4A2}',  color:0xffee66, desc:'A blast all around you that hurts and throws back nearby tanks, plus a ring of pellets.' },
   twin_salvo: { name:'Twin Salvo',   icon:'\u{1F680}',  color:0x66ccff, desc:'Both barrels unload 14 extra shells in about a second.' },
   barrage:    { name:'Barrage',      icon:'\u2604',     color:0xff8844, desc:'Pick a spot anywhere in range: seven shells rain down across it.' },
+  heal_aura:  { name:'Soul Circle',  icon:'\u{1F49A}',  color:0x66ff99, desc:'A ring of green souls surrounds Bradley for 8 seconds, mending every teammate inside it.' },
+  smokebomb:  { name:'Smoke Bomb',   icon:'\u{1F4A8}',  color:0xffffff, desc:'Pick a spot up to 30 m away and throw smoke into it: you and any teammate inside are hidden from the enemy for 10 seconds, and nobody can see through it.' },
 };
 
 const TANK_ORDER = ['coolbuddy','demolisher','predator','grom','helix','striker','double','burst','ghost','sturmratte','mortar','hellfire','bradley','striker2','tankdisplay'];
@@ -1445,9 +1694,10 @@ const DEFAULT_BINDS = {
   camRight: { key:'ArrowRight', label:'Camera Right' },
   minimap:  { key:'KeyM',       label:'Toggle Map' },
   super:    { key:'KeyF',       label:'Super Ability' },
-  /* The gear switch (Burst: SINGLE / SALVO). Kept on G because that is the key
-     the double-barrel tanks already used for their own mode toggle. */
-  gear:     { key:'KeyG',       label:'Gear / Fire Mode' },
+  /* The gear switch (Burst: SINGLE / SALVO). On R, the key WoT players already
+     press to switch a twin gun's firing mode; G stays a valid rebind for
+     anyone whose saved profile still carries it. */
+  gear:     { key:'KeyR',       label:'Gear / Fire Mode' },
   freezeTurret: { key:'RMB',   label:'Freeze Turret (Hold)' },
 };
 
@@ -1472,6 +1722,47 @@ function loadSettings(){
   try{
     const s = JSON.parse(localStorage.getItem('tankparty_settings')||'{}');
     // One-time migration: unlock the newest shell-magazine tanks for existing players
+    /* One-time migration: two camera angles were added at the FRONT of
+       CONFIG.CAM_PITCH_OPTIONS (20° and 30°), so every index saved against the
+       old six-entry list [40,45,50,60,80,85] now names a view two steps
+       steeper -- and the old default, 0 (40°), would quietly open at 20°.
+       Shifted once, then remembered by camPitchV2 so the settings screen and
+       the wheel can store plain indices from here on. */
+    if(!s.camPitchV2){
+      if(typeof s.camPitchIdx === 'number') s.camPitchIdx += 2;
+      s.camPitchV2 = true;
+      localStorage.setItem('tankparty_settings', JSON.stringify(s));
+    }
+    /* One-time: THE GEAR KEY MOVES TO R.
+
+       DEFAULT_BINDS only supplies a key to profiles that do not have one; the
+       saved bind wins. Every existing profile has gear:'KeyG' in storage, so
+       changing the default alone would leave those players on G forever while
+       the settings screen showed the new default nowhere. Moving it here — and
+       only when it is still the old default, never over a deliberate rebind —
+       is what actually makes R the gear key for the person who asked. */
+    if(!s.gearBindV1){
+      if(!s.binds) s.binds = {};
+      if(!s.binds.gear || s.binds.gear === 'KeyG') s.binds.gear = 'KeyR';
+      s.gearBindV1 = true;
+      localStorage.setItem('tankparty_settings', JSON.stringify(s));
+    }
+    /* One-time: THE VIEW NOW FOLLOWS THE GUN.
+
+       The camera used to park behind the tank and keep the tank centred, which
+       is a good spectator view and a poor aiming view: you aimed at the world
+       while the world stayed still. It now sits behind the turret's aim with the
+       hull low in the frame (Settings > Camera > Follow turret), and the pitch
+       drops to the lowest entry so the view is a chase camera instead of a
+       perch. Both are ordinary settings the player can change back; this only
+       seeds the defaults for a profile saved before they existed. */
+    if(!s.camTurretV1){
+      s.camFollowTurret = true;
+      s.camFollowHull = false;
+      s.camPitchIdx = 0;
+      s.camTurretV1 = true;
+      localStorage.setItem('tankparty_settings', JSON.stringify(s));
+    }
     if(!s.mtl_mag_unlocked){
       s.unlockedTanks = Array.from(new Set([...(s.unlockedTanks||[]), 'demolisher', 'predator', 'double', 'burst', 'grom']));
       s.mtl_mag_unlocked = true;
@@ -1553,7 +1844,8 @@ function loadSettings(){
          so the view you left at is the view you come back to. */
       camTwoMode:       s.camTwoMode !== false,
       cameraStage:      (typeof s.cameraStage === 'number' && s.cameraStage >= 0 && s.cameraStage <= 5) ? s.cameraStage : 2,
-      camPitchIdx:     (typeof s.camPitchIdx === 'number' && s.camPitchIdx >= 0 && s.camPitchIdx <= 5) ? s.camPitchIdx : 0,
+      camPitchIdx:     (typeof s.camPitchIdx === 'number' && s.camPitchIdx >= 0 && s.camPitchIdx < ((CONFIG.CAM_PITCH_OPTIONS || []).length || 6)) ? s.camPitchIdx : CONFIG.CAM_PITCH_DEFAULT_IDX,
+      camPitchV2:      true,
       /* What the wheel does. 'distance' (the shipped behaviour) steps the six
          CAMERA_STOPS above; 'angle' keeps one distance and steps the pitch
          through CAM_PITCH_OPTIONS instead, so a zoom tilts the view rather
@@ -1595,6 +1887,29 @@ function loadSettings(){
       brawlCamV1:       !!s.brawlCamV1,
       camDefaultsV2:    !!s.camDefaultsV2,
       camFollowHull:    !!s.camFollowHull,
+      /* Camera Rotation's third option: swing the view with the TURRET's aim
+         rather than the hull's heading. Mutually exclusive with camFollowHull
+         in the settings screen; the camera code lets turret win if both are
+         somehow true.
+
+         TURRET-FOLLOW IS THE SHIPPED DEFAULT, so a profile with no saved value
+         opens on it instead of on Fixed; a value the player has actually
+         chosen is still honoured. The camTurretV1 migration below seeds the
+         same choice into saves that predate the setting. */
+      camFollowTurret:  (s.camFollowTurret === undefined) ? true : !!s.camFollowTurret,
+      /* The migration above used to be dropped on every round trip (it was
+         missing from this whitelist), so it re-ran on every load and stamped
+         camFollowTurret/camPitchIdx back to their seeded values -- a player who
+         picked Fixed, or any angle at all, lost it on the next reload. Saved
+         like every other flag so it runs once. */
+      camTurretV1:      !!s.camTurretV1,
+      /* MOTION BLUR (Settings > Camera): speed lines drawn while the view is
+         turning or the tank is driving, plus the style of those lines.
+         Whitelisted like every other camera field — this literal IS the saved
+         settings object, so an unlisted key is silently dropped on the next
+         save and the player's choice would not survive a reload. */
+      motionBlur:       ((['off','light','medium','strong'].indexOf(s.motionBlur) >= 0) ? s.motionBlur : 'off'),
+      motionBlurLine:   ((['thin','bold','dense'].indexOf(s.motionBlurLine) >= 0) ? s.motionBlurLine : 'thin'),
       /* TANK RESEARCH (research.js): the XP wallet, which path steps have been
          claimed, and which half of a two-tank step was chosen.
 
@@ -1616,9 +1931,10 @@ function loadSettings(){
             unlockedTanks:['coolbuddy'], allUnlocked:false, clanWeeklyXP:0, clanWeekKey:0, clanWeeklyRewarded:false,
             clanWeekWins:0, clanWeekWinsBonus:false, clanWeekLoginXP:0, clanLastLoginDay:0, tlPlus:false,
             screenShake:100, muzzleFx:true, showFps:false, invertCamRot:false, cameraMode:'dynamic', cameraMouseRotate:false, cameraSensitivity:100,
-            camTwoMode:true, cameraStage:2, camPitchIdx:0, zoomMode:'distance',
+            camTwoMode:true, cameraStage:2, camPitchIdx:CONFIG.CAM_PITCH_DEFAULT_IDX, camPitchV2:true, zoomMode:'distance',
             researchXP:0, researchClaimed:{}, researchChoice:{},
-            trophyOwnedIds:[], equippedTrophyId:null, trophyCount:0, winBoxes:null, brawlCamV1:false, camFollowHull:false};
+            trophyOwnedIds:[], equippedTrophyId:null, trophyCount:0, winBoxes:null, brawlCamV1:false, camFollowHull:false, camFollowTurret:true,
+            motionBlur:'off', motionBlurLine:'thin'};
   }
 }
 function saveSettings(s){
@@ -1843,7 +2159,7 @@ function checkClanWeeklyBox(oldWeek){
       addClanItem('box', { source:'weekly_xp', week: oldWeek });
       s.clanWeeklyRewarded = true;
       saveSettings(s);
-      if(Menu.toast) Menu.toast('\u{1F4E6} Clan weekly XP complete — box added to your storage!');
+      if(Menu.toast) Menu.toast('Clan weekly XP complete — a box was added to your Storage!');
     });
   });
 }

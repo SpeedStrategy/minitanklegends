@@ -314,6 +314,18 @@ class Shell {
        actually used — every pellet quietly got the full-size shell quad. Taking
        it from the def is what makes the flag mean anything. */
     this._isShotgunPellet = !!def._isShotgunPellet;
+    /* A HEALING SOUL (Bradley). Read here, in the constructor, for exactly the
+       same reason as the pellet flag: _build runs at the end of this function
+       and picks the round's visual, so a flag set after construction would be
+       too late. It changes three things: the round is drawn as four green
+       billboard planes instead of the bullet, it passes THROUGH friendlies and
+       mends them, and it never ricochets. */
+    this._healShell = !!def.healShell;
+    this.healAmount = def.healAmount || 0;
+    /* One heal per friendly per round. A soul is tested against every tank on
+       every frame it is inside one, and without this it would tick 10 HP sixty
+       times a second while passing through a teammate. */
+    this._healed = null;
     /* A TUMBLING SPLASH ROUND. `shellSpin` (rad/s) is read here, in the
        constructor, for the same reason the pellet flag is: the mesh is built in
        _build and the spin is applied from the first update, so a value set after
@@ -667,6 +679,41 @@ class Shell {
     return im;
   }
 
+  /* EMPTY EVERY BATCH — called by Game._cleanAllVfx() when a battle is torn
+     down.
+
+     The batches are STATIC: one instanced mesh per shell family (body + tracer),
+     plus the pellet and soul batches, plus the casing batch one class down. They
+     live for the session and are drawn whenever `count` says there is something
+     in them. `count` is only ever written by updateInstances(), which runs once
+     per frame from the battle loop — so a reset that detaches every projectile
+     still leaves the last frame's counts standing, and the loop is about to stop
+     (leaveToMenu) or the first frames of the next battle skip the updater while
+     the arena loads. The result was a volley of frozen rounds and their tracers
+     hanging in the air of a match nobody had fired a shot in yet.
+
+     Zeroing the counts hides them immediately; the geometry, materials and GL
+     state stay warm for the next battle. */
+  static clearBatches(){
+    const B = Shell._batches;
+    const zero = (m) => {
+      if(!m) return;
+      m.count = 0;
+      if(m.instanceMatrix) m.instanceMatrix.needsUpdate = true;
+    };
+    if(B){
+      if(B.rifle){ zero(B.rifle.body); zero(B.rifle.trace); }
+      if(B.art)  { zero(B.art.body);   zero(B.art.trace);   }
+      zero(B.mote);
+      zero(B.soul);
+    }
+    Shell._live.clear();
+    if(typeof ShellCasing !== 'undefined' && ShellCasing){
+      ShellCasing._live.clear();
+      zero(ShellCasing._batch);
+    }
+  }
+
   /* Point one family's batches at whatever the shared sets currently are, and
      create the tracer batch the first time the planes exist.
 
@@ -721,6 +768,7 @@ class Shell {
     Shell._syncBatch(B.rifle, false, B.scene);
     Shell._syncBatch(B.art,   true,  B.scene);
     Shell._syncMoteBatch(B, B.scene);
+    Shell._syncSoulBatch(B, B.scene);
   }
 
   /* ONE COLOUR PER TINT VALUE, cached. Pellets are constructed on the firing
@@ -755,6 +803,245 @@ class Shell {
     scene.add(B.mote);
   }
 
+  /* ============================================================================
+     SOUL BATCH — BRADLEY'S HEALING ROUNDS
+
+     A soul is FOUR GREEN PLANES THAT MAKE ONE SNAKE.
+
+     It used to be four camera-facing quads stacked in a horizontal row, which
+     at speed read as a single green smudge with a wobble — four stickers, not a
+     creature. What it is now is the same four planes laid out ALONG THE ROUND'S
+     OWN PATH: the head is the round itself, and the other three trail behind it
+     down the line of flight, each one bent sideways by a travelling sine wave
+     whose amplitude grows towards the tail. That bend is the whole trick — four
+     quads that swing in a wave read as a serpent swimming, where four that line
+     up read as a smear.
+
+     Each quad's long axis follows the body's local tangent (sampled either side
+     of it, so the chain follows its own curve), and its short axis is taken from
+     the cross product with the eye line, so the body is as wide as it can be
+     from wherever the player is standing. Straight away from the camera that
+     cross product collapses and the camera's right axis is the fallback: the
+     snake is then seen end-on with its S-bend showing, which is exactly what a
+     snake looks like from behind.
+
+     All four quads share one canvas-drawn body band (bright core, belly stripe,
+     scale chevrons, trailing edge dissolved so the segments fuse) and get a
+     different shade and width, light at the head to deep green at the tail.
+
+     Instanced like every other round in flight: four matrix writes per soul per
+     frame, one draw call for all of them. The quads use an additive, unlit
+     material with depthWrite off, so a soul glows over dark terrain, is still
+     hidden by the tank it is about to hit, and never sorts against itself. */
+  static _SOUL_SLOTS = 96;          // 4 planes x 24 souls in the air
+  static _SOUL_PER = 4;             // planes per soul
+  static _soulGeo = null;
+  static _soulMat = null;
+  static _soulTex = undefined;      // undefined = not built yet; null = no canvas
+  static _soulTints = null;
+  static _soulRight = new THREE.Vector3();
+  static _soulUp = new THREE.Vector3();
+  static _soulPos = new THREE.Vector3();
+  static _soulScale = new THREE.Vector3();
+  static _soulQuat = new THREE.Quaternion();
+  /* Scratch vectors for the body chain: the head this frame, the two samples
+     either side of a segment's centre, its tangent, its roll axis and the eye
+     line. Fixed objects, written per soul per frame — no allocation while
+     shells are in the air. */
+  static _soulHead = new THREE.Vector3();
+  static _soulDir = new THREE.Vector3();
+  static _soulA = new THREE.Vector3();
+  static _soulB = new THREE.Vector3();
+  static _soulTangent = new THREE.Vector3();
+  static _soulSide = new THREE.Vector3();
+  static _soulNormal = new THREE.Vector3();
+  static _soulToCam = new THREE.Vector3();
+  static _soulBasis = new THREE.Matrix4();
+
+  /* ONE BODY BAND, painted once. This is the skin every one of the four planes
+     wears, and the reason it is a band rather than a little ghost: the segments
+     have to FUSE into a single snake. So the bright core runs the full width at
+     the leading edge, the trailing edge dissolves to nothing (the segment behind
+     overlaps that fade), and the belly stripe plus the scale chevrons only show
+     where the core is bright. Additive, so every dark pixel is air.
+
+     White-ish and alpha-faded, because the material's colour and the per-plane
+     tint are what make it green. Drawn rather than shipped as a file so the
+     effect has no asset to miss, and cached forever after the first soul. */
+  static _soulTexture(){
+    if(Shell._soulTex !== undefined) return Shell._soulTex;
+    Shell._soulTex = null;
+    try {
+      if(typeof document === 'undefined') return null;
+      const c = document.createElement('canvas');
+      c.width = 96; c.height = 160;
+      const g = c.getContext('2d');
+      if(!g) return null;
+      g.clearRect(0, 0, 96, 160);
+      /* Across the body: nothing, soft rim, hot core, soft rim, nothing. */
+      /* Soft glow behind the body so the snake reads on dark terrain. */
+      const glow = g.createRadialGradient(48, 80, 4, 48, 80, 90);
+      glow.addColorStop(0.00, 'rgba(120,255,180,0.30)');
+      glow.addColorStop(0.55, 'rgba(60,220,140,0.12)');
+      glow.addColorStop(1.00, 'rgba(0,0,0,0)');
+      g.fillStyle = glow;
+      g.fillRect(0, 0, 96, 160);
+      /* Body: cartoon-bright core, saturated green rim. */
+      const body = g.createLinearGradient(0, 0, 96, 0);
+      body.addColorStop(0.00, 'rgba(40,220,120,0)');
+      body.addColorStop(0.12, 'rgba(90,255,160,0.55)');
+      body.addColorStop(0.36, 'rgba(170,255,210,0.96)');
+      body.addColorStop(0.50, 'rgba(245,255,250,1)');
+      body.addColorStop(0.64, 'rgba(170,255,210,0.96)');
+      body.addColorStop(0.88, 'rgba(90,255,160,0.55)');
+      body.addColorStop(1.00, 'rgba(40,220,120,0)');
+      g.fillStyle = body;
+      g.fillRect(0, 0, 96, 160);
+      /* Cartoon scales: bold, bright chevrons so the body reads as a creature. */
+      g.strokeStyle = 'rgba(255,255,255,0.42)';
+      g.lineWidth = 8;
+      g.lineCap = 'round';
+      for(let i = 0; i < 3; i++){
+        const y = 26 + i * 44;
+        g.beginPath();
+        g.moveTo(16, y + 16);
+        g.quadraticCurveTo(48, y - 12, 80, y + 16);
+        g.stroke();
+      }
+      /* Eyes near the head (top of the texture) so the leading plane reads
+         as a snake head. */
+      g.fillStyle = 'rgba(255,255,255,0.95)';
+      g.beginPath(); g.arc(34, 18, 5, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(62, 18, 5, 0, Math.PI * 2); g.fill();
+      g.fillStyle = 'rgba(20,60,30,0.95)';
+      g.beginPath(); g.arc(34, 19, 2.4, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(62, 19, 2.4, 0, Math.PI * 2); g.fill();
+      /* The tail end disappears so the next segment can take over from it —
+         without this the four planes read as four separate bodies. */
+      g.globalCompositeOperation = 'destination-in';
+      const fade = g.createLinearGradient(0, 0, 0, 160);
+      fade.addColorStop(0.00, 'rgba(0,0,0,1)');
+      fade.addColorStop(0.70, 'rgba(0,0,0,0.90)');
+      fade.addColorStop(1.00, 'rgba(0,0,0,0)');
+      g.fillStyle = fade;
+      g.fillRect(0, 0, 96, 160);
+      g.globalCompositeOperation = 'source-over';
+      const tex = new THREE.CanvasTexture(c);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      tex.generateMipmaps = false;
+      Shell._soulTex = tex;
+    } catch(e){ Shell._soulTex = null; }
+    return Shell._soulTex;
+  }
+
+  static _initSoulKit(){
+    if(Shell._soulGeo && Shell._soulMat) return;
+    Shell._soulGeo = new THREE.PlaneGeometry(1, 1);
+    Shell._soulMat = new THREE.MeshBasicMaterial({
+      map: Shell._soulTexture(),
+      color: 0xffffff,
+      transparent: true,
+      /* Four additive planes stack, so a high opacity blows the middle out to
+         pure white and the soul stops reading as GREEN. */
+      opacity: 0.72,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      fog: false,
+    });
+    /* FOUR TINTS, head to tail, one per plane. Set through instanceColor so all
+       four planes share the single material and draw call.
+
+       HEAD: the most saturated green mixed with white -- the soul's glow.
+       TAIL: DARK GRAY. Not a darker green: a dark neutral is what makes the
+       last plane read as the body thinning into smoke (and, with additive
+       blending, nearly vanish), which is the "flying" fade the shape needs.
+       The two between them are the ramp. */
+    Shell._soulTints = [0xc9ffdd, 0x7dffb4, 0x3fc98a, 0x494f4c]
+      .map(h => new THREE.Color(h));
+  }
+
+  static _syncSoulBatch(B, scene){
+    if(B.soul) return;
+    Shell._initSoulKit();
+    B.soul = Shell._mkBatch(Shell._soulGeo, Shell._soulMat, Shell._SOUL_SLOTS);
+    scene.add(B.soul);
+  }
+
+  /* Write ONE soul — a four-segment snake — starting at instance slot `base`.
+
+     Segment 0 is the round itself; each one after it sits further back along the
+     flight path, offset sideways by a travelling wave. The wave is what makes it
+     a serpent: `age * 21` is how fast the bend travels down the body, and the
+     amplitude grows with `f` so the head stays on the sightline while the tail
+     whips.
+
+     Each quad's long axis is the BODY'S local tangent, sampled just ahead of and
+     behind the segment's own centre, so the chain bends with its own curve
+     instead of stepping. Its short axis is the cross product of that tangent with
+     the eye line — the widest possible roll from where the player is — with the
+     camera's right axis as the fallback for a round flying straight away, where
+     that cross product degenerates. */
+  static _writeSoul(batch, sh, camera, base){
+    const age = Math.max(0, (sh.maxLife || 0) - sh.life);
+    const right = Shell._soulRight, up = Shell._soulUp;
+    const dir = Shell._soulDir;
+    /* A networked soul is placed by snapshots and has no direction of its own;
+       world Z is a harmless default and keeps the body straight. */
+    if(sh.dir && sh.dir.lengthSq && sh.dir.lengthSq() > 1e-8) dir.copy(sh.dir).normalize();
+    else dir.set(0, 0, 1);
+    Shell._soulHead.set(sh.x, sh.y, sh.z);
+    const pulse = 1 + 0.10 * Math.sin(age * 26);
+
+    /* Position on the body at f = 0 (head) .. 1 (tail). */
+    /* STRAIGHT, not an S-bend. The four planes sit ON the line of flight (the
+       head at the round, the tail behind it) with only a whisper of sway, so
+       the round reads as a straightened soul streaming along its own path
+       rather than a wavy worm. The wave that used to be here (up to 0.52 units
+       of lateral swing) made the body whip so far off the line that at battle
+       distance it read as a green smear beside the bullet. */
+    const posAt = (f, out) => {
+      const back = 0.14 + f * 0.50;
+      const lat  = Math.sin(age * 21 - f * 3.6) * (0.03 + f * 0.04);
+      const lift = Math.sin(age * 16 - f * 2.4) * (0.02 + f * 0.03);
+      return out.copy(Shell._soulHead)
+        .addScaledVector(dir, -back)
+        .addScaledVector(right, lat)
+        .addScaledVector(up, lift);
+    };
+    const step = 1 / (Shell._SOUL_PER + 1);
+
+    for(let k = 0; k < Shell._SOUL_PER; k++){
+      const f = k / (Shell._SOUL_PER - 1);
+      posAt(f, Shell._soulA);
+      posAt(Math.max(0, f - step), Shell._soulB);
+      /* B minus A points up the body, towards the head. */
+      Shell._soulTangent.copy(Shell._soulB).sub(Shell._soulA);
+      if(Shell._soulTangent.lengthSq() < 1e-8) Shell._soulTangent.copy(dir);
+      Shell._soulTangent.normalize();
+
+      Shell._soulToCam.copy(camera.position).sub(Shell._soulA).normalize();
+      Shell._soulSide.copy(Shell._soulTangent).cross(Shell._soulToCam);
+      if(Shell._soulSide.lengthSq() < 0.06) Shell._soulSide.copy(right);
+      Shell._soulSide.normalize();
+      Shell._soulNormal.copy(Shell._soulSide).cross(Shell._soulTangent).normalize();
+      Shell._soulBasis.makeBasis(Shell._soulSide, Shell._soulTangent, Shell._soulNormal);
+      Shell._soulQuat.setFromRotationMatrix(Shell._soulBasis);
+
+      /* Fat at the head, thin at the tail, with a slow pulse so the body is
+         never a frozen decal. The taper is deliberately strong (the last plane
+         is a quarter of the head's width): that shrinking line is what sells
+         the body as FLYING rather than as four quads sliding along. */
+      Shell._soulScale.set((0.60 - 0.44 * f) * pulse, (0.92 - 0.52 * f) * pulse, 1);
+      Shell._instMat.compose(Shell._soulA, Shell._soulQuat, Shell._soulScale);
+      batch.setMatrixAt(base + k, Shell._instMat);
+      batch.setColorAt(base + k, Shell._soulTints[k]);
+    }
+  }
+
   /* Make sure the batches exist in the scene a shell is being attached to.
      LandmineManager does this for the same reason: the game builds exactly one
      THREE.Scene for the lifetime of the page (game.js constructs it once, in the
@@ -767,7 +1054,7 @@ class Shell {
   static _ensureBatches(scene){
     if(!scene || !scene.add) return null;
     if(!Shell._batches){
-      Shell._batches = { scene:null, rifle:{body:null,trace:null}, art:{body:null,trace:null}, mote:null };
+      Shell._batches = { scene:null, rifle:{body:null,trace:null}, art:{body:null,trace:null}, mote:null, soul:null };
     }
     const B = Shell._batches;
     if(B.scene !== scene){
@@ -779,6 +1066,7 @@ class Shell {
         }
       }
       if(B.mote) scene.add(B.mote);
+      if(B.soul) scene.add(B.soul);
       B.scene = scene;
     }
     /* Idempotent, so it is safe on every attach rather than only the first: four
@@ -818,12 +1106,22 @@ class Shell {
      then casings, a few lines apart -- and the frame loop is the last place in
      this codebase that should be carrying two nearly identical calls whose
      omission is completely silent. One call, one place to forget. */
-  static updateInstances(){
+  static updateInstances(camera){
     const B = Shell._batches;
     if(B){
-      const rifle = B.rifle, art = B.art, mote = B.mote;
+      const rifle = B.rifle, art = B.art, mote = B.mote, soul = B.soul;
       const m = Shell._instMat;
-      let nR = 0, nRT = 0, nA = 0, nAT = 0, nM = 0;
+      let nR = 0, nRT = 0, nA = 0, nAT = 0, nM = 0, nS = 0;
+      /* THE SOULS NEED THE CAMERA, and it is passed in rather than reached for:
+         projectile.js has never held a Game reference, and the four planes must
+         be laid out along the CAMERA's right/up axes to stay a horizontal row
+         on screen. No camera (a headless test) simply draws no souls — the
+         round still flies and still heals. */
+      const haveCam = !!(camera && camera.quaternion);
+      if(soul && haveCam){
+        Shell._soulRight.set(1, 0, 0).applyQuaternion(camera.quaternion);
+        Shell._soulUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
+      }
       for(const sh of Shell._live){
         /* A shell that was constructed but never attached is in the live set and
            must not be drawn: before instancing it simply was not in the scene.
@@ -845,6 +1143,17 @@ class Shell {
             mote.setMatrixAt(nM, m);
             mote.setColorAt(nM, sh._moteTint || Shell._moteTintDefault());
             nM++;
+          }
+          continue;
+        }
+        /* A SOUL IS NOT IN THE RIFLE BATCH AT ALL. Four camera-facing planes
+           replace the bullet, exactly as the mote replaced the shrunken shell
+           for pellets — same rule, same reason: the thing on screen is what the
+           round means. */
+        if(sh._healShell){
+          if(soul && haveCam && nS + Shell._SOUL_PER <= Shell._SOUL_SLOTS){
+            Shell._writeSoul(soul, sh, camera, nS);
+            nS += Shell._SOUL_PER;
           }
           continue;
         }
@@ -871,6 +1180,11 @@ class Shell {
         /* instanceColor only exists once setColorAt has been called at least
            once, which is why it is guarded rather than assumed. */
         if(mote.instanceColor) mote.instanceColor.needsUpdate = true;
+      }
+      if(soul){
+        soul.count = nS;
+        soul.instanceMatrix.needsUpdate = true;
+        if(soul.instanceColor) soul.instanceColor.needsUpdate = true;
       }
     }
     /* OUTSIDE THE GUARD, DELIBERATELY. A batch that does not exist yet means no
@@ -1411,7 +1725,13 @@ class Shell {
        shell -- means exactly what it meant when this was a real Mesh and still
        lands in exactly the place it used to. See the batch note above. */
     this.mesh = new THREE.Object3D();
-    if(this._isShotgunPellet){
+    if(this._healShell){
+      /* Drawn from the soul batch (four camera-facing planes), so the mesh only
+         has to carry the position the batch reads. Nothing is scaled and nothing
+         is oriented: the four quads are placed and turned in _writeSoul, and a
+         travel-aligned quaternion here would never be used. */
+      this._baseScale = 1;
+    } else if(this._isShotgunPellet){
       /* A MOTE, NOT A SHRUNKEN SHELL. The geometry and material are the pellet
          batch's own (see _MOTE_SLOTS); this branch only says how big the mote is
          and what colour it burns. orientShellModel is kept because a cube has no
@@ -1522,6 +1842,9 @@ class Shell {
      it one. The tracer batch does not exist yet either, which is the same thing
      said about the geometry rather than the shell. */
   _addTracer(){
+    /* A soul is not a bullet and draws nothing from the rifle family -- its
+       whole visual is the four green planes in the soul batch. */
+    if(this._healShell) return;
     /* A pellet has no streak and never will. The create check in game.js's
        pellet loop only stops the streak being SPAWNED; the planes are handed to
        every shell of the rifle family when the model lands, and a shotgun fan of
@@ -1530,6 +1853,45 @@ class Shell {
     const kit = Shell._kit(this._isMortar);
     if(!kit.traceGeo || !this.mesh) return;
     this._tracerOn = true;
+  }
+
+  /* Is `b` on the same side as `a`? One rule for every caller -- the shell's
+     own fallback hit test, Game._onShellHitTank (the Rapier path), the healing
+     soul and the super aura -- because two copies of "same team" is how a
+     friendly ends up being shot by one path and healed by the other. allyId is
+     checked in both directions: Sturmratte's escort panzers point at their
+     owner, and the owner does not point back. */
+  static isAlly(a, b){
+    if(!a || !b) return false;
+    if(a === b) return true;
+    if(a.allyId && (b.id === a.allyId || a.allyId === b.id)) return true;
+    return !!(a.team && b.team && a.team === b.team);
+  }
+
+  /* Mend a friendly hull. Returns true if it actually healed, so callers can
+     decide whether to spawn VFX. One heal per friendly per round (`_healed`),
+     and a full-HP teammate is skipped without consuming the heal -- shooting a
+     healthy ally should not waste the soul's mending on them. */
+  _healTank(t, game){
+    if(!t || !t.alive || t.dying || !(t.hp < t.maxHp)) return false;
+    if(!this._healed) this._healed = new Set();
+    const key = t.id || t;
+    if(this._healed.has(key)) return false;
+    this._healed.add(key);
+    const amt = this.healAmount > 0 ? this.healAmount : 10;
+    t.heal(amt);
+    if(game){
+      /* A green wisp where the soul crossed the hull -- the only feedback that
+         says "that was a heal, not a hit". */
+      if(game.spawnBurst){
+        game.spawnBurst(t.x, (t.root ? t.root.position.y : 0) + (t.colOffY || 1) + 0.5, t.z, {
+          count: 7, tex: 'spark', color: 0x66ff9c, speed: 5, size: 0.5, life: 0.5,
+          rise: 3.2, gravity: -2, blend: 'add', spin: 6,
+        });
+      }
+      if(game.spawnHealLabel) game.spawnHealLabel(t.x, (t.def.body.h * 0.55) + 1.1, t.z, amt);
+    }
+    return true;
   }
 
   /* Ricochet check when hitting a tank. Returns true if shell ricochets. */
@@ -1812,8 +2174,16 @@ class Shell {
     for(const t of game.tanks){
       if(!t.alive || this.dead || this._hitByPhysics) continue;
       if(t === this.owner && this.life > this.maxLife - 0.15) continue;
-      if(this.owner.allyId && (t.id === this.owner.allyId || t.allyId === this.owner.id)) continue;
-      if(this.owner.team && t.team && this.owner.team === t.team) continue;
+      /* FRIENDLIES: BLOCKING FOR A BULLET, A HEAL FOR A SOUL.
+
+         A normal shell ignores its own side (it would otherwise be blocked by
+         the tank in front of it), and that rule is unchanged. A soul does the
+         opposite: it passes through them AND mends them, so Bradley can fire
+         from behind his own front line. The per-round `_healed` set is what
+         makes it one 10 HP heal per teammate per soul instead of a heal every
+         frame the soul spends inside the hull. */
+      const ally = Shell.isAlly(this.owner, t);
+      if(ally && !this._healShell) continue;
       /* THE HIT TEST IS THE TANK'S PHYSICS FOOTPRINT, not a circle round it.
 
          This used to be `Math.max(body.w, body.l)/2` — a circle sized to the
@@ -1825,8 +2195,14 @@ class Shell {
       /* Shells fly up and down now, so one passing over or under a tank misses it. */
       const tMid = (t.root ? t.root.position.y : 0) + (t.colOffY || 0), tH = (t.colHalfH || 1) + this.radius + 0.6;
       if(Math.abs(this.y - tMid) <= tH && t.hitTest2D(this.x, this.z, this.radius)){
+        if(ally){
+          /* The soul flies on: it has mended this hull and may mend the next
+             one, and if there is an enemy behind them it still hits them. */
+          if(t !== this.owner) this._healTank(t, game);
+          continue;
+        }
         const armor = t.def.armor;
-        if(armor && !this._isShotgunPellet && this._tryRicochet(t, game)){ continue; }
+        if(armor && !this._isShotgunPellet && !this._healShell && this._tryRicochet(t, game)){ continue; }
         /* A splash round bursts on the tank rather than drawing only from it —
            see the identical guard in Game._onShellHitTank, which is the path
            Rapier collisions actually take. Both exist because either one can be
@@ -1857,7 +2233,7 @@ class Shell {
           const ol = Math.hypot(ox, oz);
           if(ol > 1e-4){ ox /= ol; oz /= ol; }
           else { const a2 = Math.random()*Math.PI*2; ox = Math.cos(a2); oz = Math.sin(a2); }
-          SparkLines.spawn(game.scene, this.x, 1.2, this.z, ox, oz, {
+          SparkLines.spawn(game.scene, this.x, Math.max(0.35, this.y || 1.2), this.z, ox, oz, {
             count: 3, speed: 12, life: 0.45, width: 0.12, spread: 1.4,
           });
         }
@@ -3082,7 +3458,7 @@ class ShellCasing {
         .setLinearDamping(0.3)
         .setAngularDamping(1.0);
       this._physBody = this._physWorld.createRigidBody(desc);
-      const col = RAPIER.ColliderDesc.cylinder(0.117, 0.091)
+      const col = RAPIER.ColliderDesc.cylinder(0.1755, 0.1365)
         .setDensity(3)
         .setRestitution(0.25)
         .setFriction(0.7);
@@ -3092,14 +3468,11 @@ class ShellCasing {
     } catch(e){ this._physBody = null; }
   }
 
-  /* 1.3x BIGGER (2026-11). A 0.07-radius, 0.18-long tube is 14cm across at the
-     game's scale -- smaller than a track pin, and against a hull that is ten
-     units long it read as a speck rather than as brass leaving the gun. The
-     radius and the length are both scaled by 1.3, so the case keeps its
-     proportions, and the Rapier collider below is scaled to match (a collider
-     smaller than its mesh lets the case sink into the ground). */
+  /* 1.5x BIGGER (2026-11). Ejected shell casing enlarged 1.5x so it reads
+     as brass leaving the gun instead of a speck. Radius and length both scaled,
+     and the Rapier collider below is scaled to match. */
   static _initShared(){
-    if(!ShellCasing._sharedGeo) ShellCasing._sharedGeo = new THREE.CylinderGeometry(0.091, 0.091, 0.234, 8);
+    if(!ShellCasing._sharedGeo) ShellCasing._sharedGeo = new THREE.CylinderGeometry(0.1365, 0.1365, 0.351, 8);
     if(!ShellCasing._sharedMat) ShellCasing._sharedMat = Toon.mat({color:0xe8b02a, emissive:0x6a4a00, emissiveIntensity:0.5});
   }
 

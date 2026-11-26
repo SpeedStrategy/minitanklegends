@@ -38,11 +38,21 @@
 
 const MapVoting = (() => {
   /* =========================================================================
-     THE ROSTER — Dream, Core, Core II, Last Frontier.
+     THE ROSTER.
 
-     THE ROSTER IS FIVE MAPS NOW. It was ten. Every extra card is another model
-     the player might download, and the vote screen only has room to make a map
-     legible at a glance. Four read at a glance; ten read as a spreadsheet.
+     As shipped now: Dream, Dreamland, Signal Map, The Hill, Shooting Range,
+     Kaukaz, Spacestation, Prototype, Town. (The history below is kept because
+     it records which maps were REMOVED and why — none of their files were
+     deleted.)
+
+     THE ROSTER WAS FIVE MAPS. It had been ten. Every extra card is another
+     model the player might download, and the vote screen only has room to make
+     a map legible at a glance. Four read at a glance; ten read as a
+     spreadsheet.
+
+     It has grown back past that as maps were designed FOR modes — the roster
+     above is what shipped, and the mode filter in _roster() is what keeps a
+     card from appearing where it cannot be played.
 
      WHAT WAS REMOVED, AND WHY IT IS SAFE.
 
@@ -325,6 +335,81 @@ const MapVoting = (() => {
       worldHalf: 140,
       modes: ['team-deathmatch', 'stealFlag'],
       preview: null
+    },
+    {
+      id: 'town',
+      name: 'Town',
+      desc: 'A sunlit town square — free-for-all, knockout and capture the flag.',
+      /* NEW — the first map in the roster built for THREE modes at once, and the
+         first to label its objectives by team.
+
+         MEASURED with tools/town-measure.mjs, which walks the node tree and
+         pushes every accessor min/max through the composed world matrix rather
+         than reading the accessor bounds at face value (the mistake
+         tools/glb-measure.mjs makes on a node with rotation + non-uniform
+         scale, and the reason spacestation and prototype were sized in the
+         engine instead). Authored extents: 3.095 x 1.199 x 2.078 units, i.e.
+         371 x 144 x 249 world units at scale 120 — the same footprint as Kaukaz
+         (346) and The Hill (346), which is the size every prop, shell radius and
+         tank speed in the game already assumes.
+
+         THE GROUND IS AT y = 0. Ninety vertices of the town mesh sit exactly
+         there; the single vertex cluster below it (-0.459 authored, -55 world) is
+         a pit/well the artist cut into the plaza, not the floor. That matters
+         because the spawn markers sit at y = 0.0444, i.e. 5.3 units above the
+         ground, which is the clearance _parseGLBSpawns then adds to. A tank
+         lands on the square, not inside it.
+
+         SPAWNS: five `blue` empties (z -78..-110) facing five `red` (z +76..
+         +108), so the teams face each other along Z across the square. Both
+         clusters are inside the map's own `barrier` perimeter (±120), which is
+         why nobody spawns outside the walls.
+
+         FLAGS: `blueflag` at (0, -95) and `redflag` at (0, +96) — one in each
+         spawn cluster, 191 units apart. That is Kaukaz's flag-to-flag gap (184)
+         to within a few percent, so a run home is a chase rather than a shove,
+         and it is what makes this map work for Steal the Flag. `blueflag` and
+         `redflag` are TEAM-NAMED, which the engine now understands: world.js
+         records the side with the mark, and — just as important — stops the
+         spawn classifier from reading the same names as a sixth spawn point per
+         team.
+
+         worldHalf 201 is the derived boundary (max |edge| 186.4 x 1.08), stated
+         out loud for the reason Gladiator states its own: that mode sizes its
+         zone from world.half BEFORE the map finishes loading, and an
+         undeclared boundary would be the 500 floor there — a safe area nearly
+         three times the map. The tank itself is stopped by the `barrier`
+         trimesh at ±120 long before the 201 boundary is reached, so this number
+         bounds the CAMERA and the void kill, not the fight.
+
+         `barrier` stays visible and solid: it is authored perimeter geometry,
+         the same call world.js documents for Spacestation and Prototype, and it
+         is what keeps a tank inside the town instead of driving off into the
+         void.
+
+         MORNING. The level is lit for 6-8am — a low warm key, long shadows, blue
+         ambient on the shaded faces — via World.applyMapLighting(). That is per
+         MAP rather than per mode: the same square looks the same in all three. */
+      glb: 'assets/maps/town.glb',
+      scale: 120,
+      worldHalf: 201,
+      /* The three modes this map was designed for. Gladiator's free-for-all runs
+         on the ten authored spawn markers, Team Deathmatch on the same markers
+         split by team, and Steal the Flag on the two team flags. */
+      modes: ['gladiator', 'team-deathmatch', 'stealFlag'],
+      preview: null
+    },
+    {
+      id: 'cargo',
+      name: 'Cargo',
+      desc: 'A cargo yard — open arena.',
+      glb: 'assets/maps/cargo.glb',
+      scale: 120,
+      worldHalf: 131,
+      /* Not a gladiator map: it has team spawns/bases, not the 10 gladiator
+         spawn points that mode requires. */
+      modes: ['team-deathmatch', 'captureTheCircle', 'baseDefend'],
+      preview: null
     }
   ];
 
@@ -478,15 +563,16 @@ const MapVoting = (() => {
      around the flag-to-flag gap.
 
      So the CTF vote is the maps that ship flags: kaukaz (flag.002 + flag.003,
-     one in each base) plus the two blockouts added alongside this list —
-     spacestation (one central `flag`, the other side auto-placed) and prototype
-     (FLAG + FLAG.001, one per side). A map id that is renamed simply drops off
-     this list until it is renamed here too.
+     one in each base), spacestation (one central `flag`, the other side
+     auto-placed), prototype (FLAG + FLAG.001, one per side) and town
+     (`blueflag` + `redflag`, one in each spawn cluster — the only map that
+     names its flags after their teams). A map id that is renamed simply drops
+     off this list until it is renamed here too.
 
      Every other mode takes the whole roster, minus any map that has narrowed
      itself with a `modes` array. */
   const MODE_MAPS = {
-    stealflag: ['kaukaz', 'spacestation', 'prototype'],
+    stealflag: ['kaukaz', 'spacestation', 'prototype', 'town'],
   };
 
   /* MODE IDS ARE SPELLED TWO WAYS IN THIS CODEBASE, so they are compared with
@@ -582,7 +668,11 @@ const MapVoting = (() => {
       'spacestation': 'linear-gradient(135deg, #1c2430 0%, #3c5064 45%, #a08a5a 100%)',
       /* Prototype: bare test-range grey with an unfinished amber warning stripe
          — the map is a blockout, so the card says so. */
-      'prototype': 'linear-gradient(135deg, #2a2a28 0%, #55564f 45%, #8a7a3a 100%)'
+      'prototype': 'linear-gradient(135deg, #2a2a28 0%, #55564f 45%, #8a7a3a 100%)',
+      /* Town: early-morning light over a stone square — cool sky at the top
+         falling into warm sunlit paving, so the card reads as the one daylight
+         map rather than as another grey blockout. */
+      'town': 'linear-gradient(135deg, #6f9fc4 0%, #b8c6c0 45%, #c9a878 100%)'
     };
     /* Flat grey for a map with no entry reads as "unfinished", which is the
        honest signal if someone adds a map and forgets this table. */

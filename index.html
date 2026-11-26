@@ -45,7 +45,10 @@
 
 <link rel="icon" type="image/webp" href="assets/icons/favicon.webp">
 
-<link rel="apple-touch-icon" href="assets/icons/favicon.webp">
+<!-- iOS reads PNG for the home-screen icon; a webp is ignored, which is why
+     installing used to give a blank tile (and no "installed" storage priority). -->
+<link rel="apple-touch-icon" sizes="192x192" href="assets/icons/pwa-icon-192.png">
+<link rel="apple-touch-icon" sizes="512x512" href="assets/icons/pwa-icon-512.png">
 
 <!-- PWA: lets Android Chrome offer "Install app" (home-screen icon that opens
      the game fullscreen, landscape, no browser UI). manifest.json + sw.js are
@@ -59,9 +62,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
-<link rel="stylesheet" href="css/style.css?v=20261114d">
-<link rel="stylesheet" href="css/results.css?v=20261113a">
+<link rel="stylesheet" href="css/style.css?v=20261127b">
+<link rel="stylesheet" href="css/ui-pro.css?v=20261127a">
+  <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261121d">
+  <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
+<link rel="stylesheet" href="css/results.css?v=20261121a">
 <link rel="stylesheet" href="css/login-gate.css?v=20261103b">
+<link rel="stylesheet" href="css/render-live-test.css?v=20261116a">
 
 <!--
   BOOT ORDER. This runs before the stylesheet, so the very first paint is the
@@ -204,9 +211,13 @@
 
   <div id="game-root"></div>
 
-  <div id="crosshair" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;z-index:5;">
-    <div style="width:8px;height:8px;background:#f84;border-radius:50%;box-shadow:0 0 6px #f84, 0 0 12px rgba(255,136,68,0.6), 0 0 20px rgba(255,136,68,0.3);"></div>
-  </div>
+  <!-- The centred orange dot used to live in here: an 8px #f84 ball pinned to
+       the middle of the screen by the relative-aim cameras. The gun's own
+       reticle already marks where the shot goes, so the ball was a second,
+       unrelated aim point sitting on top of it. The wrapper element stays --
+       game.js still toggles its display alongside .crosshair-mode -- but it
+       draws nothing now. -->
+  <div id="crosshair" style="display:none;position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);pointer-events:none;z-index:5;"></div>
 
 
 
@@ -366,8 +377,6 @@
       <div id="profile-wrap">
         <div class="profile" id="profile">
 
-          <button class="profile-strip-avatar" id="profile-strip-avatar" type="button" title="Profile" aria-label="Profile"></button>
-
           <!-- ONE COLUMN OF INFORMATION, ONE LEFT RAIL OF IDENTITY.
 
                Everything a player can name about themselves is now a single
@@ -380,9 +389,6 @@
           <div class="profile-stack">
 
             <div class="profile-top">
-              <span class="profile-name" id="profile-name">Player</span>
-              <span class="profile-clan" id="profile-clan"></span>
-
               <button class="trophy-menu-btn" id="trophy-progress-btn" type="button" title="Trophy Roadmap">
                 <div class="trophy-progress-fill" id="trophy-progress-fill"></div>
                 <img class="trophy-progress-icon" id="trophy-progress-icon" src="assets/trophies/rookie.webp" alt="">
@@ -391,6 +397,11 @@
               <div id="btn-settings-gear" data-open="settings" title="Settings">
                 <img src="assets/icons/settings.svg" alt="Settings">
               </div>
+
+              <button class="profile-strip-avatar" id="profile-strip-avatar" type="button" title="Profile" aria-label="Profile"></button>
+
+              <span class="profile-name" id="profile-name">Player</span>
+              <span class="profile-clan" id="profile-clan"></span>
             </div>
 
             <div class="profile-bottom">
@@ -424,7 +435,11 @@
              A destination, not a panel: the handler starts a mode, so it has
              its own branch in the [data-open] wiring instead of falling
              through to show('menu-training'). -->
-        <div class="btn menu-side-btn" data-open="training" id="btn-training-side"><img class="menu-side-chip" src="assets/icons/training.svg" alt=""><span>Training</span></div>
+        <!-- TRAINING MOVED. It is a gamemode card on #menu-gamemode-select now
+             (the tall right-hand panel of layout2.svg), so the sidebar 
+             duplicate is gone: one entry point, one place to look. The
+             data-open="training" handler stays in js/menu.js for the settings
+             Tutorial button's shared path. -->
 
         <div class="btn menu-side-btn" data-open="missions"><img class="menu-side-chip" src="assets/icons/missions.svg" alt=""><span>Missions</span></div>
 
@@ -447,6 +462,20 @@
       <div class="main-menu-crates" id="main-menu-crates"><!-- filled by Menu._renderWinBoxes --></div>
 
       <div class="menu-card hidden" id="menu-custom-card"></div>
+
+      <!-- VERSION STAMP - bottom-left of the MAIN MENU only.
+
+           It lives inside #menu-main rather than in <body>, so every other
+           screen (store, garage, settings, a battle) hides it with the menu it
+           belongs to. No JS reads or rewrites it.
+
+           KEEP BUMPING IT: every shipped change takes the next hundredth.
+           v1.02 = the garage update (6pm hangar, hangar camera, fog volumes).
+           v1.03 = the Town map (gladiator / knockout / capture the flag,
+                   morning light) and Steal the Flag's 10-second respawn.
+           Next change takes v1.04. This is the one place to edit; nothing else
+           in the project prints a version. -->
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v1.03</div>
 
     </div>
 
@@ -530,7 +559,7 @@
             <div class="gm-card-overlay"></div>
             <div class="gm-card-sheen"></div>
             <div class="gm-card-content">
-              <div class="gm-card-kicker">KNOCKOUT 5v5</div>
+              <div class="gm-card-kicker">KNOCKOUT / 3 ROUNDS</div>
               <div class="gm-card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12.5 17-.5-1-.5 1h1z"/><path d="M15 22a1 1 0 0 0 1-1v-1a2 2 0 0 0 1.56-3.25 8 8 0 1 0-11.12 0A2 2 0 0 0 8 20v1a1 1 0 0 0 1 1z"/><circle cx="15" cy="12" r="1"/><circle cx="9" cy="12" r="1"/></svg></div>
               <div class="gm-card-name">TEAM DEATHMATCH</div>
               <div class="gm-card-desc">One life a round, 2 minutes a round. First to two of three wins.</div>
@@ -599,9 +628,32 @@
               <div class="gm-card-kicker">CAPTURE THE FLAG</div>
               <div class="gm-card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22V2"/><path d="M12 3h9l-2.5 3.5L21 10h-9z"/><path d="M12 13H4l2-3-2-3h8"/></svg></div>
               <div class="gm-card-name">STEAL THE FLAG</div>
-              <div class="gm-card-desc">Steal the enemy flag and bring it to yours. Your own flag must be safe to score. First to 5.</div>
+              <div class="gm-card-desc">Steal the enemy flag and carry it to your base. Highest score when the clock runs out wins; a tie goes to overtime.</div>
             </div>
             <div class="gm-card-cta">ENTER ▸</div>
+          </div>
+
+          <!-- TRAINING - the tall right-hand panel of layout2.svg.
+
+               It is NOT a battle mode, so it carries no data-gamemode: the mode
+               selector validates every selection against a card's data-gamemode
+               and PLAY would try to queue it. Clicking the card opens two white
+               buttons instead — the lesson (js/tutorial.js, the course) and free
+               practice (the same Testgrounds range with no objectives), which is
+               exactly what the old sidebar Training button did, moved in here. -->
+          <div class="gm-card gm-card-training" id="gm-card-training">
+            <div class="gm-card-overlay"></div>
+            <div class="gm-card-sheen"></div>
+            <div class="gm-card-content">
+              <div class="gm-card-kicker">PRACTICE RANGE</div>
+              <div class="gm-card-icon"><svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></div>
+              <div class="gm-card-name">TRAINING</div>
+              <div class="gm-card-desc">Learn the controls, then free-run the range in any tank.</div>
+            </div>
+            <div class="gm-train-actions">
+              <button type="button" class="gm-train-btn" id="gm-train-tutorial">PLAY TUTORIAL</button>
+              <button type="button" class="gm-train-btn" id="gm-train-test">TEST TANKS</button>
+            </div>
           </div>
 
         </div>
@@ -1713,6 +1765,82 @@
 
       <canvas id="reload-indicator" width="208" height="208"></canvas>
 
+      <!-- AUTO-RELOADER MAGAZINE HUD — the SVG ring that replaces the canvas
+           reload indicator on magazine tanks. js/autoreload-hud.js owns it and
+           game.js drives it from the local tank's reloadInfo(), hiding the
+           canvas while it is up; single-shot and flamethrower tanks keep the
+           canvas untouched. Geometry is the approved prototype
+           (prototypes/autoreloader-hud.html): R=95 stack in the bottom-left
+           quadrant, nose to centre, R=115 reload arc beside it. Ids are
+           ar-* so they cannot collide with the canvas or other HUD defs. -->
+      <svg id="autoreload-hud" viewBox="-160 -160 320 320"
+           shape-rendering="geometricPrecision" xmlns="http://www.w3.org/2000/svg"
+           aria-hidden="true">
+        <defs>
+          <!-- ONE GREEN, NOT THREE BANDS.
+
+               This was a toon ramp: a dark base, a hard-edged mid band and a
+               pale cap, meant to read as a lit cylinder. On a shell this small
+               those two hard stops looked like three separate pieces stacked on
+               top of each other -- the middle band especially, which is why a
+               loading round did not read as one object.
+
+               It is now the middle band's own colour (#31a34c) end to end. The
+               ready shells keep their brighter ramp (ar-ready-grad), so a
+               loading round is still visibly duller than a seated one; the
+               difference is now brightness, not layers. -->
+          <linearGradient id="ar-load-grad" x1="0" y1="1" x2="0" y2="0">
+            <stop offset="0%" stop-color="#31a34c"/>
+            <stop offset="100%" stop-color="#31a34c"/>
+          </linearGradient>
+          <!-- SEATED SHELLS: one green, #46cf63, end to end.
+
+               These were the same three-band cel ramp as the loading colour --
+               a dark base, a mid band and a pale cap -- and on a shell this
+               small the bands read as three strips laid on top of each other
+               rather than as one round. The panels are now a single colour; the
+               only difference between a loading round and a seated one is the
+               shade (mid green vs bright green), which is a brightness cue and
+               not a change of shape. -->
+          <linearGradient id="ar-ready-grad" x1="0" y1="1" x2="0" y2="0">
+            <stop offset="0%" stop-color="#46cf63"/>
+            <stop offset="100%" stop-color="#46cf63"/>
+          </linearGradient>
+          <!-- Twin-barrel loaded colour: the same flat green, sized for the
+               shells' own coordinate space. -->
+          <linearGradient id="ar-twin-grad" x1="0" y1="1" x2="0" y2="0">
+            <stop offset="0%" stop-color="#46cf63"/>
+            <stop offset="100%" stop-color="#46cf63"/>
+          </linearGradient>
+          <!-- MUST MATCH SHELL_TX in js/autoreload-hud.js. This clip is
+               userSpaceOnUse, so it is applied in the shell group's own
+               coordinates: a different transform here would fill a shell of the
+               old size while the outline was drawn at the new one. -->
+          <clipPath id="ar-shell-clip" clipPathUnits="userSpaceOnUse">
+            <path d="M250.181 353.239 L290.698 283.209 C292.93 279.352 298.476 279.289 300.795 283.094 L343.43 353.063 C345.729 356.836 346.945 361.169 346.945 365.587 L346.945 543.487 C346.945 549.976 341.685 555.237 335.195 555.237 L258.695 555.237 C252.206 555.237 246.945 549.976 246.945 543.487 L246.945 365.292 C246.945 361.06 248.062 356.902 250.181 353.239 Z"
+                  transform="translate(-53.2665,-74.8483) scale(0.17938148)"/>
+          </clipPath>
+        </defs>
+
+        <path id="ar-track" d="M -25.9 112.1 A 115 115 0 0 1 -112.1 25.9"
+              fill="none" stroke="rgba(255,255,255,0.12)" stroke-width="2"
+              stroke-linecap="round"/>
+        <!-- A STATIC GUIDE, NOT A PROGRESS RING. The shells carry the reload
+             state; this quarter arc is only there so the eye finds the plate.
+             Near-white and mostly transparent, drawn once and never animated
+             (js/autoreload-hud.js no longer writes dashoffset). -->
+        <path id="ar-arc" d="M -25.9 112.1 A 115 115 0 0 1 -112.1 25.9"
+              fill="none" stroke="rgba(255,255,255,0.45)" stroke-width="2.4"
+              stroke-linecap="round" stroke-dasharray="128" stroke-dashoffset="0"/>
+
+        <text id="ar-timer" x="-112" y="16" fill="#9dff9a" font-size="13"
+              font-family="'Lilita One', system-ui, sans-serif"
+              text-anchor="middle"></text>
+
+        <g id="ar-shells"></g>
+        <g id="ar-fx"></g>
+      </svg>
+
 
       <!-- Fullscreen TAB scoreboard overlay -->
       <div id="scoreboard-overlay" class="hidden">
@@ -1851,29 +1979,21 @@
 
       <!-- SPECTATOR BAR (WoT-style bottom tank switch, shown after you die) -->
 
+      <!-- TEAMMATE CARDS ONLY. The old bar carried a SPECTATING label, a
+           pair of arrows in a pill above the cards and an EXIT TO MENU button
+           under them: three pieces of chrome around the one thing you need.
+           The label is gone (being dead is not news), the exit lives in the
+           pause menu, and the arrows now sit ONE ON EACH SIDE of the card row,
+           pointing at the direction they move through it. The whole strip is
+           raised well above the bottom edge so it does not sit on the tank you
+           are watching. -->
       <div id="spectate-bar" class="hidden">
 
-        <div class="spectate-top">
-
-          <span class="spectate-label">SPECTATING</span>
-
-          <div class="spectate-nav">
-
-            <button id="spec-prev" class="spec-nav-btn" title="Previous tank">&lt;</button>
-
-            <button id="spec-next" class="spec-nav-btn" title="Next tank">&gt;</button>
-
-          </div>
-
-        </div>
+        <button id="spec-prev" class="spec-side-arrow spec-arrow-left" title="Previous teammate (Q / Left arrow / Z)" aria-label="Previous teammate">&#x2039;</button>
 
         <div id="spectate-chips" class="spectate-chips"></div>
 
-        <div class="spectate-exit">
-
-          <button id="spec-exit" class="spec-exit-btn">EXIT TO MENU</button>
-
-        </div>
+        <button id="spec-next" class="spec-side-arrow spec-arrow-right" title="Next teammate (E / Right arrow / C)" aria-label="Next teammate">&#x203A;</button>
 
       </div>
 
@@ -1969,7 +2089,7 @@
             <input type="text" id="codes-input" placeholder="PASTE CODE HERE" maxlength="64" autocomplete="off" spellcheck="false">
             <button class="codes-redeem" id="btn-redeem-code" type="button">REDEEM</button>
           </div>
-          <div class="codes-help"><span class="codes-help-ico">⚡</span> Codes are not case sensitive. Each code can only be used once.</div>
+          <div class="codes-help"><span class="codes-help-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11l-1 8.5L19.5 10H13z"/></svg></span> Codes are not case sensitive. Each code can only be used once.</div>
         </div>
 
         <div class="codes-tips">
@@ -2028,6 +2148,10 @@
           <div class="clans-kicker">// SOCIAL</div>
           <h2 class="clans-title">CLANS</h2>
           <p class="clans-sub">Clans share weekly XP, a private chat and a tag next to your name.</p>
+          <button type="button" class="clans-help" id="clan-intro-help" title="How clans work">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.2a2.7 2.7 0 1 1 3.4 2.6c-.6.2-.9.7-.9 1.3v.4"/><path d="M11.9 16.6h.01"/></svg>
+            How clans work
+          </button>
         </div>
 
         <div class="clans-grid">
@@ -2036,8 +2160,8 @@
             <div class="hint clan-hint" id="clan-current-hint" style="display:none"></div>
             <div id="clan-you-body" class="clan-you-body"></div>
             <div class="clan-menu-buttons">
-              <div class="btn btn-primary clan-3d-btn clan-ico" id="btn-create-clan-menu"><span class="clan-ico-ani">&#x1F6E1;</span> Create Clan</div>
-              <div class="btn clan-3d-btn clan-ico" id="btn-search-clans-menu"><span class="clan-ico-ani">&#x1F6E1;</span> Search Clans</div>
+              <div class="btn btn-primary clan-3d-btn clan-ico" id="btn-create-clan-menu"><span class="clan-ico-ani"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.6 4.5 5.4v6.1c0 4.6 3.1 8.4 7.5 9.9 4.4-1.5 7.5-5.3 7.5-9.9V5.4z"/><path d="m9.2 12 2.1 2.1 3.9-4"/></svg></span> Create Clan</div>
+              <div class="btn clan-3d-btn clan-ico" id="btn-search-clans-menu"><span class="clan-ico-ani"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.6 4.5 5.4v6.1c0 4.6 3.1 8.4 7.5 9.9 4.4-1.5 7.5-5.3 7.5-9.9V5.4z"/><path d="m9.2 12 2.1 2.1 3.9-4"/></svg></span> Search Clans</div>
               <div class="btn btn-primary clan-3d-btn clan-ico" id="btn-open-clan-menu" style="display:none">Open Clan</div>
             </div>
           </section>
@@ -2046,19 +2170,19 @@
             <div class="clans-panel-head"><span class="clans-dot"></span> WHAT CLANS DO</div>
             <ul class="clans-features">
               <li>
-                <span class="clans-feat-ico">&#x26A1;</span>
+                <span class="clans-feat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11l-1 8.5L19.5 10H13z"/></svg></span>
                 <div><b>Weekly XP</b><span>Every member's battles feed one clan total, reset every week.</span></div>
               </li>
               <li>
-                <span class="clans-feat-ico">&#x1F4AC;</span>
+                <span class="clans-feat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H8l-4 3v-4.6A8 8 0 1 1 21 12z"/><path d="M8.5 11h7M8.5 14.5h4"/></svg></span>
                 <div><b>Clan chat</b><span>A private room that follows you into every match.</span></div>
               </li>
               <li>
-                <span class="clans-feat-ico">&#x1F3F7;</span>
+                <span class="clans-feat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0l-7.2-7.2A2 2 0 0 1 3 12V4a1 1 0 0 1 1-1h8a2 2 0 0 1 1.4.6l7.2 7.2a2 2 0 0 1 0 2.6z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg></span>
                 <div><b>A tag</b><span>Your clan shows next to your nickname on the main menu.</span></div>
               </li>
               <li>
-                <span class="clans-feat-ico">&#x1F510;</span>
+                <span class="clans-feat-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2.4"/><path d="M8 10V7.2A4 4 0 0 1 16 7.2V10"/><path d="M12 14.5v2.5"/></svg></span>
                 <div><b>Hidden clans</b><span>Create a private clan and share its code instead of a name.</span></div>
               </li>
             </ul>
@@ -2075,6 +2199,97 @@
     </div>
 
 
+
+    <!-- ====================================================================
+         CLAN BRIEFING — the first-visit explainer.
+
+         Opens once, the first time the clan screen is entered (localStorage
+         mtl_clan_intro_v1), and again from the "How clans work" button in the
+         clans header. Everything on it is the game's own truth, with the
+         game's own art: the crate is assets/ui/mystery-crate.webp, and the
+         four drops and their percentages are BOX_DROP_TABLE (js/menu.js) —
+         the same table the ⓘ panel in Storage renders from. No drawn icons,
+         no invented rewards.
+         ==================================================================== -->
+    <div class="fullscreen-overlay hidden" id="clan-intro" role="dialog" aria-modal="true" aria-labelledby="clan-intro-title">
+      <div class="ci-shell">
+        <div class="ci-scan" aria-hidden="true"></div>
+
+        <header class="ci-head">
+          <div class="ci-kicker"><i class="ci-live"></i> SQUAD BRIEFING</div>
+          <h2 class="ci-title" id="clan-intro-title">WHAT A <em>CLAN</em> IS</h2>
+          <p class="ci-sub">One squad, one weekly XP pool, one tag. Every member's battles feed the same total &mdash; and the total pays out.</p>
+        </header>
+
+        <ol class="ci-flow">
+          <li class="ci-step">
+            <span class="ci-step-no">01</span>
+            <b>Play</b>
+            <span>Every battle you finish adds Clan XP to your squad's week.</span>
+          </li>
+          <li class="ci-step">
+            <span class="ci-step-no">02</span>
+            <b>Fill the pool</b>
+            <span>Members' XP stacks up to the 10,000 weekly Clan XP goal.</span>
+          </li>
+          <li class="ci-step">
+            <span class="ci-step-no">03</span>
+            <b>Claim the crate</b>
+            <span>Reach the goal and every member can claim one box for that week.</span>
+          </li>
+        </ol>
+
+        <div class="ci-panels">
+          <section class="ci-panel ci-panel-xp">
+            <div class="ci-panel-head">
+              <span class="ci-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11l-1 8.5L19.5 10H13z"/></svg>
+              </span>
+              <div><b>Weekly Clan XP</b><span>10,000 XP goal &middot; resets every week</span></div>
+            </div>
+            <div class="ci-bar"><i class="ci-bar-fill"></i><span class="ci-bar-tag">10,000</span></div>
+            <ul class="ci-facts">
+              <li><span>Finished battles</span><b>feed the pool</b></li>
+              <li><span>Daily login</span><b>+100 XP</b></li>
+              <li><span>10&times; first place in a week</span><b>+2,000 XP</b></li>
+            </ul>
+          </section>
+
+          <section class="ci-panel ci-panel-crate">
+            <div class="ci-panel-head">
+              <span class="ci-ico">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.2 12 3.5l9 4.7v9.6L12 22.5 3 17.8z"/><path d="M3 8.2 12 13l9-4.8M12 13v9.5"/></svg>
+              </span>
+              <div><b>The weekly crate</b><span>Lands in Storage &mdash; open it whenever</span></div>
+            </div>
+            <div class="ci-crate-stage">
+              <div class="ci-crate-glow" aria-hidden="true"></div>
+              <img class="ci-crate" src="assets/ui/mystery-crate.webp" alt="Weekly clan crate">
+            </div>
+            <ul class="ci-drops" id="ci-drops">
+              <li data-drop="up"><img src="assets/rewards/upgradepoints.webp" alt=""><span>Upgrade Points</span><b>45%</b></li>
+              <li data-drop="coins"><img src="assets/currency/coin.webp" alt=""><span>Coins</span><b>30%</b></li>
+              <li data-drop="cash"><img src="assets/currency/cash.webp" alt=""><span>Cash</span><b>18%</b></li>
+              <li data-drop="gold"><img src="assets/currency/gold.webp" alt=""><span>Gold</span><b>7%</b></li>
+            </ul>
+            <p class="ci-note">The same box and the same odds as Storage &mdash; the chances above are the game's own drop table.</p>
+          </section>
+        </div>
+
+        <div class="ci-chips">
+          <span class="ci-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-8 8H8l-4 3v-4.6A8 8 0 1 1 21 12z"/></svg> Clan chat</span>
+          <span class="ci-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.6 13.4 13.4 20.6a2 2 0 0 1-2.8 0l-7.2-7.2A2 2 0 0 1 3 12V4a1 1 0 0 1 1-1h8a2 2 0 0 1 1.4.6l7.2 7.2a2 2 0 0 1 0 2.6z"/><circle cx="7.5" cy="7.5" r="1.4"/></svg> Tag next to your name</span>
+          <span class="ci-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="11" rx="2.4"/><path d="M8 10V7.2A4 4 0 0 1 16 7.2V10"/></svg> Hidden clans by code</span>
+          <span class="ci-chip"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 8.2 12 3.5l9 4.7v9.6L12 22.5 3 17.8z"/><path d="M3 8.2 12 13l9-4.8M12 13v9.5"/></svg> Shared Storage</span>
+        </div>
+
+        <footer class="ci-foot">
+          <button type="button" class="btn btn-primary ci-go" id="clan-intro-go">Got it &mdash; open the clan screen</button>
+          <button type="button" class="btn ci-alt" id="clan-intro-create">Create a clan</button>
+          <button type="button" class="btn ci-alt" id="clan-intro-search">Search clans</button>
+        </footer>
+      </div>
+    </div>
 
     <!-- CREATE CLAN MENU -->
 
@@ -2100,7 +2315,7 @@
 
         <div class="hint clan-hint">?? Attention! If you choose hidden, a code will be copied to your clipboard. You can also get it writing /code in codes menu.</div>
 
-        <div class="btn btn-primary clan-3d-btn clan-ico" id="btn-create-clan-submit"><span class="clan-ico-ani">&#x1F6E1;</span> CREATE CLAN</div>
+        <div class="btn btn-primary clan-3d-btn clan-ico" id="btn-create-clan-submit"><span class="clan-ico-ani"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.6 4.5 5.4v6.1c0 4.6 3.1 8.4 7.5 9.9 4.4-1.5 7.5-5.3 7.5-9.9V5.4z"/><path d="m9.2 12 2.1 2.1 3.9-4"/></svg></span> CREATE CLAN</div>
 
         <div class="btn btn-back" data-back="menu-clans"><img class="back-ico" src="assets/icons/left-arrow.webp" alt=""> Back</div>
 
@@ -2140,9 +2355,9 @@
 
           </div>
 
-          <div class="btn btn-primary clan-3d-btn clan-ico" id="btn-search-public-clans"><span class="clan-ico-ani">&#x1F6E1;</span> Search</div>
+          <div class="btn btn-primary clan-3d-btn clan-ico" id="btn-search-public-clans"><span class="clan-ico-ani"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.6 4.5 5.4v6.1c0 4.6 3.1 8.4 7.5 9.9 4.4-1.5 7.5-5.3 7.5-9.9V5.4z"/><path d="m9.2 12 2.1 2.1 3.9-4"/></svg></span> Search</div>
 
-          <div class="btn clan-3d-btn clan-ico" id="btn-join-hidden-clan"><span class="clan-ico-ani">&#x1F6E1;</span> Join Hidden Clan</div>
+          <div class="btn clan-3d-btn clan-ico" id="btn-join-hidden-clan"><span class="clan-ico-ani"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 2.6 4.5 5.4v6.1c0 4.6 3.1 8.4 7.5 9.9 4.4-1.5 7.5-5.3 7.5-9.9V5.4z"/><path d="m9.2 12 2.1 2.1 3.9-4"/></svg></span> Join Hidden Clan</div>
 
         </div>
 
@@ -2167,7 +2382,7 @@
     <div class="menu hidden" id="menu-clan-ui">
 
       <div id="clan-sync-tip" class="hidden">
-        <span class="clan-sync-tip-icon">&#x1F504;</span>
+        <span class="clan-sync-tip-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14-4.5L4 9"/><path d="M4 4.5V9h4.5"/><path d="M4 13a8 8 0 0 0 14 4.5L20 15"/><path d="M20 19.5V15h-4.5"/></svg></span>
         <span>Messages from other players can take up to 2 minutes to arrive.</span>
       </div>
 
@@ -2403,7 +2618,7 @@
         "three": "./vendor/three/three.module.js",
         "three/webgpu": "./vendor/three/three.webgpu.js",
         "three/tsl": "./vendor/three/three.tsl.min.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.185.1/examples/jsm/"
+        "three/addons/": "./vendor/three/addons/"
       }
     }
   </script>
@@ -2411,6 +2626,25 @@
   <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js?v=1784317672"></script>
 
   <script src="https://unpkg.com/@heroiclabs/nakama-js@2.5.0/dist/nakama-js.umd.js?v=1784317672"></script>
+
+  <!-- THE ADDONS ARE SERVED FROM OUR OWN ORIGIN TOO (tools/vendor-three-addons.js
+       copies them out of node_modules). They used to come from jsdelivr, which
+       made the module that boots the entire game depend on a CDN: with no
+       internet, nothing below this line ever ran, so a machine holding the
+       full offline pack still could not start the game. Offline play depends
+       on this line being local. -->
+
+  <!-- CRASH GUARD — FIRST, AND OUTSIDE THE MODULE.
+
+       It has to be a classic script that runs before the boot module below,
+       because the failure it exists to cover is that module never running at
+       all (a stale cached script, a 404, a browser refusing to load it). In
+       that case nothing inside the module can report anything, and the page
+       sits on "Initializing..." forever. It also replaces every wide text
+       panel the game used to pin over the bottom of the screen: one blurred
+       overlay, a small spinner and one line of white bold black-outlined text,
+       always dismissible. -->
+  <script src="js/crash-guard.js?v=20261127a"></script>
 
   <!-- three.js bootstrap: expose THREE (with the addon classes the game
        expects on it) and then load the game scripts in their original order.
@@ -2431,6 +2665,11 @@
     import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
     import { TransformControls } from 'three/addons/controls/TransformControls.js';
     import { DecalGeometry } from 'three/addons/geometries/DecalGeometry.js';
+    import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
+    import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
+    import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
+    import { Line2 } from 'three/addons/lines/Line2.js';
+    import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 
     // three r152 switched colour management on by default, which re-interprets
     // every hex colour and would change the whole look. Off = r128's colours.
@@ -2485,7 +2724,12 @@
       FBXLoader: FBXLoader,
       OrbitControls: OrbitControls,
       TransformControls: TransformControls,
-      DecalGeometry: DecalGeometry
+      DecalGeometry: DecalGeometry,
+      LineSegments2: LineSegments2,
+      LineSegmentsGeometry: LineSegmentsGeometry,
+      LineMaterial: LineMaterial,
+      Line2: Line2,
+      LineGeometry: LineGeometry
     });
     window.THREE = THREE;
     window.GLTFLoader = GLTFLoader;
@@ -2496,6 +2740,11 @@
     window.OrbitControls = OrbitControls;
     window.TransformControls = TransformControls;
     window.DecalGeometry = DecalGeometry;
+    window.LineSegments2 = LineSegments2;
+    window.LineSegmentsGeometry = LineSegmentsGeometry;
+    window.LineMaterial = LineMaterial;
+    window.Line2 = Line2;
+    window.LineGeometry = LineGeometry;
 
     // The game injects small chroma-key / luminance tests into MeshBasicMaterial
     // by string-replacing three's final output line:
@@ -2554,47 +2803,51 @@
 
     // Game scripts, in exactly the order this page used to list them.
     const GAME_SCRIPTS = [
-      'js/toon.js?v=20261107i',
-      'js/xray.js?v=20261115g',
-      'js/config.js?v=20261115g',
+      'js/toon.js?v=20261121b',
+      'js/xray.js?v=20261008p',
+      'js/config.js?v=20261124c',
       'js/vfx.js?v=1787330007',
       'js/fireball.js?v=20260929m',
       'js/mortar-blast.js?v=20261006a',
       'js/muzzle-pop.js?v=20261112b',
       'js/spark-lines.js?v=20261104b',
-      'js/cartoon-fx.js?v=20261115g',
+      'js/cartoon-fx.js?v=20261121a',
       'js/shaders.js?v=1787330007',
       'js/video-vfx.js?v=20260926b',
       'js/decal.js?v=20260927e',
       
       'js/obj_data.js?v=1787330007',
-      'js/models.js?v=20261111a',
+      'js/models.js?v=20261125a',
       /* The pre-battle picker's card art: real model renders drawn from the
          roster angle, cached as data URLs. Needs THREE and Models, so it
          sits right after models.js. game.js reads window.TankPick. */
-      'js/tank-pick.js?v=20261114a',
+      'js/tank-pick.js?v=20261127a',
       'js/water-shader.js?v=20260929a',
       'js/water-tsl.js?v=20260926a',
-      'js/world.js?v=20261114c',
+      'js/world.js?v=20261121b',
       /* BEFORE tank.js: Tank._drawHp calls HPBarStyles.draw for the nameplate,
          and falls back to a plain solid bar if the module is not there yet. The
          style preview page loads this same file to render the five options. */
-      'js/hpbar-styles.js?v=20261103a',
-      'js/tank.js?v=20261115g',
-      'js/tank-sprays.js?v=20261104b',
+      'js/hpbar-styles.js?v=20261119b',
+      /* Camera motion blur (Settings > Camera). Loaded before game.js so the
+         frame loop can call it from the first battle of a fresh install; every
+         call site is guarded, so a stale cache without it still plays. */
+      'js/motion-blur.js?v=20261119f',
+      'js/tank.js?v=20261127d',
+      'js/tank-sprays.js?v=20261121a',
       /* Styles (cosmetics): tank.js calls TankStyles.apply once the model is
          on, so the module has to exist by the tank build — place it with the
          other cosmetic modules, before the menus that show it. */
-      'js/tank-styles.js?v=20261113b',
+      'js/tank-styles.js?v=20261121c',
       /* PAINTS: per-part paint over the hull or the turret, beside the whole-
          tank styles above. It must exist before tank.js builds a tank (the
          battle hook reads it) and before tank-menu.js renders the Paint tab. */
       'js/tank-paints.js?v=20261113b',
-      'js/projectile.js?v=20261114b',
+      'js/projectile.js?v=20261121b',
       'js/bullet-trail.js?v=20260929a',
-      'js/input.js?v=20261101a',
+      'js/input.js?v=20261119c',
       'js/bot-nav.js?v=20261026f',
-      'js/bot.js?v=20261105a',
+      'js/bot.js?v=20261124b',
       /* net.js BEFORE matchmaking.js. matchmaking.js binds itself to Net's
          callbacks, and it used to be listed first, so at load time Net did not
          exist and the binding silently never happened. matchmaking.js also
@@ -2611,23 +2864,52 @@
       'js/audio.js?v=20261030a',
       'js/shopdata.js?v=20261113a',
       'js/clan-default-layout.js?v=1787330007',
-      'js/menu.js?v=20261115g',
+      /* Offline pack. Before menu.js because the Settings -> Other panel reads
+         window.OfflinePack to draw its button and progress bar; without this
+         file the row says "not available" and everything else is unchanged. */
+      'js/offline-pack.js?v=20261127a',
+      /* Mouse drag-to-scroll for every menu panel. UI-only and independent of
+         every game module (it only reads the DOM), so it sits beside the menus
+         that rely on it rather than in the gameplay block above. */
+      'js/drag-scroll.js?v=20261121b',
+      'js/menu.js?v=20261127b',
       'js/trophy-roadmap.js?v=20261101a',
       /* Tank Research. After menu.js because it walks Menu._COLLECTIONS and
          after config.js/TANKS for the roster; it wires itself on boot. */
-      'js/research.js?v=20261115g',
-      'js/garage.js?v=20261115g',
+      'js/research.js?v=20261127a',
+      /* INK + ICONS.
+
+         ink-outline.js must exist before garage.js and game.js: both ask
+         window.InkOutline for a depth-edge outline chain and fall back to the
+         old inverted-hull outlines if it is missing, which is the safe order
+         and also means a stale cached copy only costs a fallback, never a
+         black screen.
+
+         svg-icon.js is the runtime parser behind the HUD's ammo bullet, so the
+         icon comes from assets/icons/bullet-frame.svg with every vector in it
+         instead of a hand-copied path. */
+      'js/ink-outline.js?v=20261119a',
+      'js/svg-icon.js?v=20261117a',
+      /* Vector nameplates: the plate above every tank as DOM boxes and real text
+         instead of a 360x100 canvas sprite. game.js calls enable() when a match
+         begins and sync() after every draw; without this file the canvas plate
+         is used unchanged, so a stale cache only costs the old behaviour. */
+      'js/nameplate-dom.js?v=20261121a',
+      /* The garage: 6pm hangar, WoT-style orbit camera, fog volumes, bloom.
+         assets/garage/TL_garage_6pm.glb is Draco + WebP; garage.js wires its
+         own DRACOLoader (assets/draco/) so the loader cannot throw. */
+      'js/garage.js?v=20261127a',
       'js/missions.js?v=20261107a',
       /* PROGRESSION 2.0 — per-tank XP/levels/tree/currencies. Must precede
          tank-menu.js because the reworked tank window reads window.Progression
          at render time. */
-      'js/upgrade-tree.js?v=20261030g',
-      'js/tank-menu.js?v=20261115g',
+      'js/upgrade-tree.js?v=20261122a',
+      'js/tank-menu.js?v=20261127b',
       'js/menu-editor.js?v=1787330007',
       'js/editor123.js?v=20260926a',
-      'js/tank-editor.js?v=20261115g',
+      'js/tank-editor.js?v=20261127a',
       'js/map-importer.js?v=20260908a',
-      'js/graphics-settings.js?v=20260915a',
+      'js/graphics-settings.js?v=20261120a',
       'js/capture-circle.js?v=20261112a',
       /* Base Defend. Must load BEFORE game.js: the mode starter calls
          BaseDefend.init(), and every file here is a plain script tag with no
@@ -2638,19 +2920,25 @@
          module must exist BEFORE game.js, because startStealFlag() calls
          StealFlag.init() inside the GLB-load callback and plain script tags
          have no other dependency ordering to rely on. */
-      'js/steal-flag.js?v=20261105a',
+      'js/steal-flag.js?v=20261121a',
       'js/base-defend.js?v=20261027e',
-      'js/map-voting.js?v=20261111a',
+      'js/map-voting.js?v=20261115a',
       'js/default-map.js?v=1787330007',
       'js/gladiator-map.js?v=1787330007',
-      'js/boot-watchdog.js?v=20261008a',
+      'js/boot-watchdog.js?v=20261127a',
       'js/bruno-explosion.js?v=20261102a',
-      'js/fog.js?v=20261104b',
-      'js/game.js?v=20261115g',
+      'js/fog.js?v=20261126a',
+      /* The autoreloader magazine HUD (SVG ring) that replaces the canvas
+         reload indicator on magazine tanks. Before game.js because
+         Game._updateHUD calls window.AutoReloadHud.update() every frame and
+         falls back to the canvas when the module is missing, so a stale
+         cached copy only costs the old indicator. */
+      'js/autoreload-hud.js?v=20261119a',
+      'js/game.js?v=20261127c',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
-      'js/tutorial.js?v=20261113e',
-      'js/results.js?v=20261115g',
+      'js/tutorial.js?v=20261118a',
+      'js/results.js?v=20261127a',
       'js/auth.js?v=1787330007',
       '/js/login-gate.js?v=20261113a',
       /* Real-money store. After auth.js because the return trip calls into Auth,
@@ -2662,7 +2950,19 @@
          keydown listener and calls into Game (for the skip, the perf overlay and
          the scoreboard), so it needs Game to already exist. Nothing depends on
          it, so a failure here costs the panel and nothing else. */
-      'js/dev-commands.js?v=20261011c'
+      'js/dev-commands.js?v=20261011c',
+      /* PROTOTYPE PARK + PHYSICS TUNER. After game.js because the park drops
+         colliders into the running physics world and the tuner edits live
+         tanks; both only do anything once typed/opened. */
+      /* ONE DRAW CALL FOR EVERY TANK'S TREAD MARKS. Before tank.js uses it at
+         runtime (Tank._updateTrails asks window.TrackTrails), and after
+         three.js, which it needs only when the first mark is stamped. */
+      'js/track-trails.js?v=20261123a',
+      'js/physics-tuner.js?v=20261123a',
+      'js/prototype-park.js?v=20261124a',
+      /* Live render test window (Settings -> Other). Needs three.js + Models
+         + Menu, all of which are defined by the time the load list finishes. */
+      'js/render-live-test.js?v=20261116a'
     ];
 
     const loadScript = (src) => new Promise((resolve, reject) => {
@@ -2973,8 +3273,8 @@
         <p class="lg-form-sub">Takes about twenty seconds.</p>
 
         <div class="login-gate-field">
-          <input id="gate-reg-user" type="text" placeholder="Username (3-20 letters, numbers, _ -)"
-                 autocomplete="username" spellcheck="false">
+          <input id="gate-reg-user" type="text" placeholder="Username (3-12 letters, numbers, _ -)"
+                 autocomplete="username" spellcheck="false" maxlength="12">
         </div>
         <div class="login-gate-field">
           <input id="gate-reg-email" type="email" placeholder="Email" autocomplete="email">
@@ -3075,6 +3375,70 @@
     <p class="rotate-lock-text">Tank Legends is played sideways. Rotate your device to landscape and the battle carries on.</p>
   </div>
 </div>
+
+<!-- OFFLINE BOOT GUARD.
+
+     The offline pack can be partly deleted by the browser (iOS Safari, or any
+     browser under real disk pressure). When that happens index.html still
+     loads, js/game.js does not, and the player gets a black page with nothing
+     to read anywhere. This runs AFTER every game script, so a failed one
+     cannot stop it, and it only acts when the device itself reports offline --
+     online, a missing cache entry is simply a cache miss.
+
+     It is a claim about the CACHE, not about this page: if the game did boot
+     anyway (the browser's HTTP cache often outlives Cache Storage), the guard
+     stays out of the way. Hence the probe for the game instance before showing
+     anything, and the dismiss button afterwards.
+
+     CACHE must match OfflinePack.CACHE_NAME, CORE must match its CORE_FILES. -->
+<div id="offline-boot-guard" style="display:none;position:fixed;inset:0;z-index:2147483600;background:#0b0c0e;color:#fff;font-family:'Nunito',system-ui,sans-serif;align-items:center;justify-content:center;padding:24px">
+  <div style="max-width:560px;text-align:center">
+    <div style="font-size:22px;font-weight:900;margin-bottom:10px">Offline files are incomplete</div>
+    <div id="offline-boot-guard-msg" style="font-size:15px;line-height:1.5;opacity:.85"></div>
+    <div style="margin-top:16px;font-size:13px;line-height:1.5;opacity:.6">Reconnect to the internet, open the game, then Settings &#8594; Other &#8594; Download offline pack.</div>
+    <button id="offline-boot-guard-hide" style="margin-top:18px;padding:10px 18px;border:0;border-radius:10px;background:#ffb12b;color:#101216;font-weight:800;cursor:pointer">Try to continue</button>
+  </div>
+</div>
+<script>
+(function () {
+  var CACHE = 'mtl-offline-v1';
+  var CORE = ['index.html', 'css/style.css', 'js/config.js', 'js/tank.js', 'js/game.js', 'js/menu.js'];
+  if (!('caches' in window) || navigator.onLine !== false) return;
+  function show(missing) {
+    /* Give the page a moment to boot first: this is the check that keeps the
+       guard off a game that is running perfectly well out of the HTTP cache. */
+    setTimeout(function () {
+      if (window.__game || window._game) return;
+      var g = document.getElementById('offline-boot-guard');
+      if (!g) return;
+      var m = document.getElementById('offline-boot-guard-msg');
+      if (m) m.textContent = (missing === null)
+        ? 'This device has no offline copy of the game stored.'
+        : missing.length + ' file' + (missing.length === 1 ? '' : 's') +
+          ' the game needs to start ' + (missing.length === 1 ? 'is' : 'are') + ' missing from the offline copy.';
+      g.style.display = 'flex';
+    }, 1200);
+  }
+  caches.has(CACHE).then(function (has) {
+    if (!has) { show(null); return; }
+    return caches.open(CACHE).then(function (c) {
+      return Promise.all(CORE.map(function (u) {
+        return c.match(new URL(u, location.href).href, { ignoreSearch: true })
+          .then(function (r) { return r ? null : u; })
+          .catch(function () { return u; });
+      })).then(function (list) {
+        var miss = list.filter(Boolean);
+        if (miss.length) show(miss);
+      });
+    });
+  }).catch(function () {});
+  var b = document.getElementById('offline-boot-guard-hide');
+  if (b) b.onclick = function () {
+    var g = document.getElementById('offline-boot-guard');
+    if (g) g.style.display = 'none';
+  };
+})();
+</script>
 
 <!-- PWA service worker registration (Android install support). Registered on
      window load so it never competes with the game's boot downloads. Any

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  THE BUILT-IN-AMMO ICON, AS AUTHORED.
+
+  This is the source of truth for the reload/ammo bullet in the HUD. It used to
+  be hand-transcribed into a Path2D d-string inside game.js, which meant every
+  vector the designer added to the file after that transcription silently did
+  not exist in the game. js/svg-icon.js now parses THIS file at load time and
+  bakes every path, line, polygon, rect, circle and ellipse it finds, with any
+  per-element transform honoured.
+
+  class="ink-fill"  -> shape is filled and stroked (the outline silhouette)
+  class="ink-line"  -> shape is stroked only (the panel lines on the shell)
+  Everything else is included too; the class names only decide fill vs stroke.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 595.276 841.89">
+  <defs>
+    <style>
+      .cls-1{fill:#ffffff;stroke:#000000;stroke-width:3;stroke-miterlimit:10}
+      .cls-2{fill:#ffffff;stroke:#000000;stroke-miterlimit:10}
+    </style>
+  </defs>
+  <title>Artboard 1</title>
+  <g id="Layer_1" data-name="Layer 1">
+    <path d="M250.181 353.239 L290.698 283.209 C292.93 279.352 298.476 279.289 300.795 283.094 L343.43 353.063 C345.729 356.836 346.945 361.169 346.945 365.587 L346.945 543.487 C346.945 549.976 341.685 555.237 335.195 555.237 L258.695 555.237 C252.206 555.237 246.945 549.976 246.945 543.487 L246.945 365.292 C246.945 361.06 248.062 356.902 250.181 353.239 Z" class="cls-1"/>
+    <path d="M246.945 358.831" class="cls-2"/>
+    <path d="M295.65 256.443" class="cls-2"/>
+    <line x1="258.695" y1="546.153" x2="335.195" y2="546.153" class="cls-1"/>
+    <line x1="296.113" y1="286.487" x2="259.159" y2="353.239" class="cls-1"/>
+    <line x1="273.518" y1="560.82" x2="322.615" y2="560.82" class="cls-1"/>
+    <line x1="322.615" y1="331.555" x2="303.862" y2="301.882" class="cls-1"/>
+  </g>
+</svg>

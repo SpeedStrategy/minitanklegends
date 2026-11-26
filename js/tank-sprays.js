@@ -440,11 +440,15 @@ window.TankSprays = (function(){
   }
 
   /* opts.preview: a menu tank that is not the player's battle tank. */
+  /* Resolves when the stamps are on the model (or at once when the tank wears
+     none). The picker's icon renderer has to wait for that before it draws, or
+     it photographs the tank a frame before its sprays land; the battle and the
+     menu preview ignore the promise, exactly as they did before. */
   function apply(tank, opts){
     try{
-      if(!tank || !tank.root || !(tank.isLocal || (opts && opts.preview))) return;
-      if(tank.root.userData.spraysApplied) return;
-      if(!tank.def || !tank.def.id) return;
+      if(!tank || !tank.root || !(tank.isLocal || (opts && opts.preview))) return Promise.resolve();
+      if(tank.root.userData.spraysApplied) return Promise.resolve();
+      if(!tank.def || !tank.def.id) return Promise.resolve();
 
       var data = readData();
       /* A tank wears a LIST of sprays now; saves written before that hold a
@@ -452,17 +456,17 @@ window.TankSprays = (function(){
       var raw = data.equipped && data.equipped[tank.def.id];
       var worn = (Array.isArray(raw) ? raw.slice() : (raw ? [raw] : []))
         .filter(function(id){ return owns(id, data); });
-      if(!worn.length) return;
+      if(!worn.length) return Promise.resolve();
       var placement = data.placements && data.placements[tank.def.id];
-      if(!placement || !placement.stamps || !placement.stamps.length) return;
+      if(!placement || !placement.stamps || !placement.stamps.length) return Promise.resolve();
       /* Authored against a frame that no longer exists. The menu drops these
          (with a backup) the first time the tank is opened; anything that
          reaches a match without that never drew correctly anyway. */
-      if(placement.v !== PLACEMENT_V) return;
+      if(placement.v !== PLACEMENT_V) return Promise.resolve();
 
       tank.root.userData.spraysApplied = true;
 
-      Promise.all(placement.stamps.map(function(st){ return texture(st.texture); }))
+      return Promise.all(placement.stamps.map(function(st){ return texture(st.texture); }))
         .then(function(textures){
           if(!tank.root) return;
           placement.stamps.forEach(function(rec, i){
@@ -474,6 +478,7 @@ window.TankSprays = (function(){
         });
     }catch(e){
       console.warn('TankSprays failed:', e);
+      return Promise.resolve();
     }
   }
 
