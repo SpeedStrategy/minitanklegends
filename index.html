@@ -2814,7 +2814,7 @@
       'js/cartoon-fx.js?v=20261121a',
       'js/shaders.js?v=1787330007',
       'js/video-vfx.js?v=20260926b',
-      'js/decal.js?v=20260927e',
+      'js/decal.js?v=20261127d',
       
       'js/obj_data.js?v=1787330007',
       'js/models.js?v=20261125a',
@@ -2861,7 +2861,7 @@
       'js/net-cursors.js?v=20261003a',
       'js/matchmaking.js?v=20261027b',
       'js/nakama-net.js?v=1787330007',
-      'js/audio.js?v=20261030a',
+      'js/audio.js?v=20261127d',
       'js/shopdata.js?v=20261113a',
       'js/clan-default-layout.js?v=1787330007',
       /* Offline pack. Before menu.js because the Settings -> Other panel reads
@@ -2872,7 +2872,7 @@
          every game module (it only reads the DOM), so it sits beside the menus
          that rely on it rather than in the gameplay block above. */
       'js/drag-scroll.js?v=20261121b',
-      'js/menu.js?v=20261127b',
+      'js/menu.js?v=20261127d',
       'js/trophy-roadmap.js?v=20261101a',
       /* Tank Research. After menu.js because it walks Menu._COLLECTIONS and
          after config.js/TANKS for the roster; it wires itself on boot. */
@@ -2934,7 +2934,7 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261127c',
+      'js/game.js?v=20261127d',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',
@@ -2998,7 +2998,7 @@
     await Promise.all(GAME_SCRIPTS.map(loadScript));
 
     /* ------------------------------------------------------------------
-       js/glb_data.js IS NO LONGER LOADED AT ALL.
+       THE OLD EMBEDDED-MODEL BLOB SCRIPT IS NO LONGER LOADED AT ALL.
 
        It held exactly ONE embedded model, "tankdisplay" -- a single tank used
        as scenery beside the sandbox dummy target -- as 10.3 MB of base64. That

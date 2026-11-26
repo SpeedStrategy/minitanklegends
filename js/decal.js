@@ -6,11 +6,11 @@
 
    Usage:
      // 1. Load a spray texture
-     SpraySystem.loadTexture('spray_skull', 'assets/sprays/skull.png');
+     SpraySystem.loadTexture('first_spray', 'assets/sprays/first_spray.webp');
 
      // 2. Place a spray via raycast
      SpraySystem.place({
-       textureKey: 'spray_skull',
+       textureKey: 'first_spray',
        scene: scene,
        raycaster: raycaster,
        size: { w: 2, h: 2 },

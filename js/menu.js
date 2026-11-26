@@ -845,7 +845,6 @@ const Menu = {
     if(id === 'menu-main'){
       try { if(window.__mtlMark) window.__mtlMark('menu:main:preview'); } catch(e){}
       try { this._renderWinBoxes(); } catch(e){}
-      Audio.playMusic('assets/menu.mp3');
       if(!this._customMenuActive()){
         /* `active` is not the same question as "is the preview already in this
            menu". A WARM instance is active during boot, parked in the loading
@@ -889,7 +888,6 @@ const Menu = {
       this._decorateSettings();
     }
     if(id === 'menu-store'){
-      Audio.playMusic('assets/shop/shop.mp3');
       this._renderShop();
     }
     if(id === 'menu-collections'){
@@ -1351,7 +1349,6 @@ const Menu = {
     if(overlay){ overlay.classList.remove('cinematic-fade-in','cinematic-fade-out','flash'); overlay.style.display = 'none'; }
     document.getElementById('hud').classList.remove('hidden');
     document.getElementById('ui-layer').classList.add('game-active');
-    Audio.playMusic('assets/1.mp3');
   },
 
   toast(msg){
@@ -5456,7 +5453,6 @@ const Menu = {
       setTimeout(() => { wrap.classList.add('flash'); }, 40),
       setTimeout(() => {
         wrap.classList.add('lit');
-        Audio.playMusic && Audio.playMusic('assets/shop/shop.mp3');
       }, 260),
       setTimeout(() => { wrap.classList.add('finished'); }, 1900),
     ];

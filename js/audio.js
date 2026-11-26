@@ -423,11 +423,10 @@ const Audio = {
         UNHANDLED REJECTION in the console, several times a minute, for the
         whole life of the page.
 
-     Three music tracks referenced by menu.js do not exist on disk
-     (assets/menu.mp3, assets/shop/shop.mp3, assets/1.mp3), so this fired every
-     time the menu, the store or the shop was opened. A missing music track is
-     not a reason to spam the console or to leave a rejected promise dangling,
-     so it is now simply reported once and skipped.
+     Menu and shop music used to be requested from paths that never existed,
+     so this fired on every visit. Those calls are gone; a missing or
+     unreadable file is still not a reason to spam the console or leave a
+     rejected promise dangling, so it is reported once and skipped.
      Returns null on any failure. */
   async _decode(ctx, url){
     let res;

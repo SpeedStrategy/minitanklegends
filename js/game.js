@@ -457,7 +457,6 @@ class Game {
     // Get the muzzle-flash picture downloading now, so the very first shot of
     // the session already has its art instead of a blank square.
     this._muzzlePictureTex();
-    if(typeof this._muzzleFlashImgTex === 'function') this._muzzleFlashImgTex();
     this._nozzleFlashTex();
     // far used to be 1000, but at full zoom-out the camera climbs to ~900
     // units up, so the far edge of the frame landed past the far plane and the
@@ -8734,12 +8733,6 @@ Net.sendJoinInfo(
         c.mesh.material.opacity = 0;
       }
     }
-    /* Same shape one level up: the picture-flash meshes are removed only when
-       their own timer expires, and that timer stops with the match. */
-    if(this._muzzleFlashImgs){
-      for(const e of this._muzzleFlashImgs){ try { sc.remove(e.mesh); } catch(err){} }
-      this._muzzleFlashImgs.length = 0;
-    }
     const cleanArr = (arr) => {
       if(!arr) return;
       for(let i=0;i<arr.length;i++){
@@ -12454,7 +12447,6 @@ Net.sendJoinInfo(
     if(typeof VideoVFX !== 'undefined') VideoVFX.update();
     if(typeof SpraySystem !== 'undefined') SpraySystem.update();
     this._updateVideoVFX(dt);
-    if(typeof this._updateMuzzleFlashImg === 'function') this._updateMuzzleFlashImg(dt);
     this._updateNozzleFlashes(dt);
     // Ricochet labels
     if(this._ricoLabels){
@@ -18968,61 +18960,6 @@ _initMortarMarker(){
     this._picFlashes.push({mesh: m, life: FLASH_LIFE, maxLife: FLASH_LIFE, w: W, h: H});
   }
 
-  _muzzleFlashImgTex(){
-    /* Its own field: storing the texture under the method's name meant the method
-       always returned itself and the image never showed. */
-    if(!this._muzzleFlashTexture){
-      this._muzzleFlashTexture = new THREE.TextureLoader().load('assets/muzzle-flash-img.png',
-        () => { this._muzzleFlashReady = true; }, undefined, () => { this._muzzleFlashReady = false; });
-      this._muzzleFlashTexture.colorSpace = THREE.SRGBColorSpace;
-    }
-    return this._muzzleFlashTexture;
-  }
-
-  _muzzleFlashImg(pos, dir){
-    if(this.settings && this.settings.muzzleFx === false) return;
-    const tex = this._muzzleFlashImgTex();
-    if(!tex.image) return;
-    if(!this._muzzleFlashImgGeo) this._muzzleFlashImgGeo = new THREE.PlaneGeometry(1, 1);
-    if(!this._muzzleFlashImgs) this._muzzleFlashImgs = [];
-    const LIFE = 0.3;
-    const W0 = 2.0;   // initial width (wide)
-    const H0 = 1.0;   // initial height (short)
-    const W1 = 0.6;   // final width (narrow)
-    const H1 = 3.0;   // final height (long)
-
-    let m = null;
-    // recycle oldest if too many
-    if(this._muzzleFlashImgs.length >= 8){
-      const oldest = this._muzzleFlashImgs[0];
-      oldest.life = LIFE; oldest.maxLife = LIFE;
-      m = oldest.mesh;
-    }
-    if(!m){
-      m = new THREE.Mesh(this._muzzleFlashImgGeo, new THREE.MeshBasicMaterial({
-        map: tex, transparent: true, opacity: 1, depthWrite: false,
-        side: THREE.DoubleSide, toneMapped: false
-      }));
-      m.frustumCulled = false;
-      m.renderOrder = 999;
-    }
-    this.scene.add(m);
-
-    const rawX = dir ? (dir.x || 0) : 0;
-    const rawZ = dir ? (dir.z || 0) : 1;
-    const len = Math.hypot(rawX, rawZ) || 1;
-    const fx = rawX / len, fz = rawZ / len;
-
-    m.rotation.order = 'YXZ';
-    m.rotation.set(-Math.PI / 2, Math.atan2(-fz, fx), 0);
-    m.position.set(pos.x + fx * W0 * 0.35, pos.y + 0.1, pos.z + fz * W0 * 0.35);
-    m.scale.set(W0, H0, 1);
-    m.material.opacity = 1;
-    m.visible = true;
-
-    this._muzzleFlashImgs.push({mesh: m, life: LIFE, maxLife: LIFE, w0: W0, h0: H0, w1: W1, h1: H1});
-  }
-
   /* ---- NOZZLE FLASH -----------------------------------------------------
 
      The artwork (assets/nozzle-flash.webp) is a 2D teardrop flame. Drawn as a
@@ -19177,25 +19114,6 @@ _initMortarMarker(){
     }
   }
 
-  _updateMuzzleFlashImg(dt){
-    if(!this._muzzleFlashImgs) return;
-    for(let i = this._muzzleFlashImgs.length - 1; i >= 0; i--){
-      const e = this._muzzleFlashImgs[i];
-      e.life -= dt;
-      if(e.life <= 0){
-        this.scene.remove(e.mesh);
-        this._muzzleFlashImgs.splice(i, 1);
-        continue;
-      }
-      const t = 1 - (e.life / e.maxLife); // 0..1
-      // scale: wide/short -> narrow/long
-      const w = e.w0 + (e.w1 - e.w0) * t;
-      const h = e.h0 + (e.h1 - e.h0) * t;
-      e.mesh.scale.set(w, h, 1);
-      // fade out in last half
-      e.mesh.material.opacity = t < 0.5 ? 1 : (1 - (t - 0.5) * 2);
-    }
-  }
 
 
   /* Material for a video VFX plane.
