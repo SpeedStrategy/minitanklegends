@@ -73,7 +73,7 @@ myself are marked *(mine)*.
 | 40 | Errors thrown inside the match update are swallowed (logged at most 5 times as `FREEZE-GUARD`), which hid bug 3 completely. | `js/game.js` | Open — kept as a safety net; watch the console for `[FREEZE-GUARD]` |
 | 41 | 18 harmless 404s on every boot from probing model files that never exist. | `js/game.js` | Fixed |
 | 42 | `THREE.Sprite` raycast errors when placing Base Defend bases. | `js/base-defend.js` | Fixed |
-| 43 | `assets/menu.mp3` is requested but has never existed (one 404 per menu visit). | `js/menu.js` | Open (harmless) |
+| 43 | Music tracks (`menu.mp3`, `shop.mp3`, `1.mp3`) and a muzzle-flash picture were requested but never existed (a 404 per menu, store and shop visit). All the calls and the dead picture path are removed. | `js/menu.js`, `js/game.js` | Fixed |
 
 ## Multiplayer
 
@@ -136,6 +136,13 @@ myself are marked *(mine)*.
 |---|-----|-------|--------|
 | 62 | Upgrades bought for a tank were applied to EVERY tank of that type, so upgrading Cool Buddy also upgraded every bot Cool Buddy. Now only your own tank wears your tree. | `js/tank.js` constructor | Fixed |
 | 63 | Three tree nodes (Regen time, Regen strength, Gadget cool) cost tech points but did nothing in battle ("HOLD: UNUSED YET"). Regen is now Field repairs, Gadget cool is now Shell velocity, all three work. | `js/upgrade-tree.js`, `js/tank.js` | Fixed |
+
+## Found Nov 26
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 101 | The map/object editor's model parser was defined **twice** in the same object literal, so the second copy silently won — and that copy had dropped the "parse produced no scene" guard (a model with no scene got cached as `undefined`) and the parse-error log. The duplicate is gone; the guarded version is the only one. | `js/editor123.js` `_parseModelData` | Fixed |
+| 102 | The garage editor's **Time of day** panel never opened: the `state.mode === 'time'` branch had been pasted twice, and the first copy rendered the lights panel, so the real branch was unreachable. | `js/garage-editor.js` `renderModeContent` | Fixed |
 
 ## Found Nov 1
 

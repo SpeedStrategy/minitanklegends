@@ -1000,21 +1000,7 @@ window.GarageEditor = (function(){
         '<div id="ge-light-list" class="ge-list" style="margin-top:10px"></div>';
       wireLightMode();
       renderLightList();
-    } else if(state.mode === 'time'){
-      el.innerHTML =
-        '<div class="ge-mc-title">Lights + light cones</div>' +
-        '<div class="te-note" style="font-size:11px">The yellow translucent figures are light cones. Add lights, pick the cone toggle, move them with the gizmo. "Detect from model" turns the hangar&#8217;s Empty lamp markers + a sun into real lights.</div>' +
-        '<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:8px">' +
-          '<span class="te-btn" data-ge-addlight="point">● Point</span>' +
-          '<span class="te-btn" data-ge-addlight="spot">🔦 Spot</span>' +
-          '<span class="te-btn" data-ge-addlight="sun">☀ Sun</span>' +
-          '<span class="te-btn" data-ge-addlight="cone">▽ Cone only</span>' +
-        '</div>' +
-        '<span class="te-btn te-btn-primary" id="ge-detect" style="display:block;text-align:center;margin-top:8px">🔍 Detect lamps + sun from model</span>' +
-        '<div id="ge-light-list" class="ge-list" style="margin-top:10px"></div>';
-      wireLightMode();
-      renderLightList();
-    } else if(state.mode === 'time'){
+} else if(state.mode === 'time'){
       var t = window.GARAGE_CONFIG.time;
       el.innerHTML =
         '<div class="ge-mc-title">Time of day</div>' +
