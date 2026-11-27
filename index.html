@@ -63,7 +63,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
 <link rel="stylesheet" href="css/style.css?v=20261127c">
-<link rel="stylesheet" href="css/ui-pro.css?v=20261127a">
+<link rel="stylesheet" href="css/ui-pro.css?v=20261127d">
   <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261121d">
   <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
 <link rel="stylesheet" href="css/results.css?v=20261121a">
@@ -824,6 +824,11 @@
 
           <div class="btn btn-back" id="collections-back" data-back="menu-main"><img class="back-ico" src="assets/icons/left-arrow.webp" alt=""> Back</div>
 
+          <button type="button" class="clans-help menu-guide-btn" data-guide="collections" title="How collections work">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.2a2.7 2.7 0 1 1 3.4 2.6c-.6.2-.9.7-.9 1.3v.4"/><path d="M11.9 16.6h.01"/></svg>
+            How collections work
+          </button>
+
         </div>
 
       </div>
@@ -839,6 +844,14 @@
       <div class="shop-overlay" id="shop-overlay">
 
         <div class="shop-header">
+
+          <!-- The guide pill lives at the START of the store header: the
+               currencies own the right end, and a floating pill would have sat
+               on top of the last row of deals. -->
+          <button type="button" class="clans-help menu-guide-btn" data-guide="store" title="How the store works">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.2a2.7 2.7 0 1 1 3.4 2.6c-.6.2-.9.7-.9 1.3v.4"/><path d="M11.9 16.6h.01"/></svg>
+            How the store works
+          </button>
 
           <div class="shop-currencies">
 
@@ -2081,6 +2094,10 @@
           <div class="codes-kicker">// ACCESS TERMINAL</div>
           <h2 class="codes-title">REDEEM <span>CODE</span></h2>
           <p class="codes-sub">Codes are handed out by the devs in streams, on the Discord and in patch notes. Paste one below.</p>
+          <button type="button" class="clans-help menu-guide-btn" data-guide="codes" title="How codes work">
+            <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.2a2.7 2.7 0 1 1 3.4 2.6c-.6.2-.9.7-.9 1.3v.4"/><path d="M11.9 16.6h.01"/></svg>
+            How codes work
+          </button>
         </div>
 
         <div class="codes-console">
@@ -2289,6 +2306,21 @@
           <button type="button" class="btn ci-alt" id="clan-intro-search">Search clans</button>
         </footer>
       </div>
+    </div>
+
+    <!-- ====================================================================
+         MENU GUIDES - the shared first-visit briefing.
+
+         One overlay serves Store, Collections, Missions and Codes (js/menu-guides.js
+         fills #mg-shell from its GUIDES table). It opens by itself the first time
+         each of those menus is entered and never again unless asked, and every
+         one of those screens carries a [data-guide] pill - the same
+         "How clans work" control - to bring it back. Clans keeps its own richer
+         briefing and the Workshop keeps its own help card; neither is wired to
+         this overlay on purpose.
+         ==================================================================== -->
+    <div class="fullscreen-overlay hidden" id="menu-guide" role="dialog" aria-modal="true" aria-labelledby="mg-title">
+      <div class="mg-shell" id="mg-shell"></div>
     </div>
 
     <!-- CREATE CLAN MENU -->
@@ -2872,11 +2904,15 @@
          every game module (it only reads the DOM), so it sits beside the menus
          that rely on it rather than in the gameplay block above. */
       'js/drag-scroll.js?v=20261121b',
-      'js/menu.js?v=20261127d',
+      /* Menu guides: the first-visit briefings for the side menus. Before
+         menu.js because _postMenuShow asks it whether this screen has an
+         unseen guide. */
+      'js/menu-guides.js?v=20261127b',
+      'js/menu.js?v=20261127e',
       'js/trophy-roadmap.js?v=20261101a',
       /* Tank Research. After menu.js because it walks Menu._COLLECTIONS and
          after config.js/TANKS for the roster; it wires itself on boot. */
-      'js/research.js?v=20261127a',
+      'js/research.js?v=20261127b',
       /* INK + ICONS.
 
          ink-outline.js must exist before garage.js and game.js: both ask
@@ -2899,7 +2935,7 @@
          assets/garage/TL_garage_6pm.glb is Draco + WebP; garage.js wires its
          own DRACOLoader (assets/draco/) so the loader cannot throw. */
       'js/garage.js?v=20261127a',
-      'js/missions.js?v=20261107a',
+      'js/missions.js?v=20261127a',
       /* PROGRESSION 2.0 — per-tank XP/levels/tree/currencies. Must precede
          tank-menu.js because the reworked tank window reads window.Progression
          at render time. */

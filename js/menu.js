@@ -796,6 +796,9 @@ const Menu = {
         const _ci = document.getElementById('clan-intro');
         if(_ci) _ci.classList.add('hidden');
       }
+      /* Same rule for the shared menu guides (js/menu-guides.js): they are
+         overlays over one screen, so navigating away takes them down. */
+      if(window.MenuGuides) MenuGuides.hide();
       if(this._collectionsKeyHandler){
         window.removeEventListener('keydown', this._collectionsKeyHandler);
         this._collectionsKeyHandler = null;
@@ -909,6 +912,9 @@ const Menu = {
     if(id !== 'menu-tank'){
       if(window.TankMenu) TankMenu.destroy();
     }
+    /* FIRST VISIT: Store, Collections, Missions and Codes each explain
+       themselves once (js/menu-guides.js). Already-seen screens no-op. */
+    if(window.MenuGuides) MenuGuides.maybeShow(id);
     this._transitionBusy = false;
   },
   _customMenuActive(){ return localStorage.getItem('tankparty_custommainmenu') === '1'; },

@@ -1060,6 +1060,16 @@
           }
           render();
           startShadowTicker();
+          /* FIRST VISIT: the workshop explains itself once. The flag is set
+             when the guide opens (not when it is read), the ? in the header
+             and the HOW IT WORKS link still bring it back, and a short beat
+             lets the entry wipe finish before the card lands on top. */
+          try {
+            if (localStorage.getItem('mtl_guide_v1_workshop') !== '1') {
+              localStorage.setItem('mtl_guide_v1_workshop', '1');
+              setTimeout(function () { if (Research.open) openHelp(); }, 620);
+            }
+          } catch (e) {}
         };
       })(this);
       try { if (typeof Audio !== 'undefined' && Audio.click) Audio.click(); } catch (e) {}

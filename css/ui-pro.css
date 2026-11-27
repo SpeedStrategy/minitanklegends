@@ -796,3 +796,310 @@
   #clan-intro .ci-panel{ padding: 12px; gap: 9px; }
   #clan-intro .ci-foot{ padding-top: 10px; }
 }
+
+/* ==========================================================================
+   MENU GUIDES — first-visit briefings for the side menus
+   (js/menu-guides.js; the shared overlay, its animation and the ? pills)
+
+   Same cartoon language as the clan briefing: 3px black outline, hard offset
+   shadow, Lilita One headings, amber for the one accent. Animated but cheap —
+   the whole entrance is transform/opacity, the scan band is one composited
+   layer, and every moving part stops under prefers-reduced-motion.
+   ========================================================================== */
+
+#menu-guide{
+  position: fixed;
+  inset: 0;
+  z-index: 9600;
+  display: grid;
+  place-items: center;
+  padding: 22px;
+  pointer-events: auto;
+  background: rgba(6,7,9,.88);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+}
+#menu-guide.hidden{ display: none; }
+
+.mg-shell{
+  position: relative;
+  width: min(940px, 96vw);
+  max-height: 92vh;
+  overflow: hidden auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 22px 16px;
+  border: 3px solid #000;
+  border-radius: 18px;
+  background:
+    radial-gradient(120% 70% at 50% -10%, rgba(255,171,46,.18), rgba(0,0,0,0) 62%),
+    linear-gradient(180deg, #2b2b30 0%, #17171a 100%);
+  box-shadow: 0 12px 0 rgba(0,0,0,.85), 0 40px 90px rgba(0,0,0,.62);
+  opacity: 0;
+  transform: translateY(18px) scale(.98);
+}
+#menu-guide.mg-in .mg-shell{
+  animation: mgIn .42s cubic-bezier(.2,.9,.25,1) forwards;
+}
+@keyframes mgIn{
+  from{ opacity: 0; transform: translateY(18px) scale(.98); }
+  to  { opacity: 1; transform: none; }
+}
+
+.mg-scan{
+  position: absolute;
+  left: -10%;
+  right: -10%;
+  top: 0;
+  height: 42%;
+  pointer-events: none;
+  background: linear-gradient(180deg, rgba(255,171,46,0), rgba(255,171,46,.10) 55%, rgba(255,171,46,0));
+  animation: mgScan 5.2s linear infinite;
+}
+@keyframes mgScan{
+  0%  { transform: translateY(-130%); }
+  100%{ transform: translateY(300%); }
+}
+
+.mg-head{ position: relative; display: flex; flex-direction: column; gap: 4px; }
+.mg-kicker{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 10.5px;
+  letter-spacing: 2.4px;
+  color: #ffd24a;
+  text-transform: uppercase;
+  text-shadow: 0 2px 0 #000;
+}
+.mg-live{
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffab2e;
+  box-shadow: 0 0 9px rgba(255,171,46,.85);
+  animation: mgBlink 1.6s ease-in-out infinite;
+}
+@keyframes mgBlink{ 0%,100%{ opacity: 1; } 50%{ opacity: .25; } }
+.mg-title{
+  margin: 4px 0 2px;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: clamp(22px, 3vw, 30px);
+  line-height: 1.05;
+  letter-spacing: 2.4px;
+  text-transform: uppercase;
+  color: #fff;
+  text-shadow: 0 3px 0 #000;
+}
+.mg-title em{ font-style: normal; color: #ffd24a; }
+.mg-sub{
+  margin: 0;
+  max-width: 70ch;
+  color: #b4b4bc;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 12.5px;
+  line-height: 1.55;
+}
+
+.mg-flow{ list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin: 0; padding: 0; }
+.mg-step{
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-height: 96px;
+  padding: 12px 34px 12px 56px;
+  border: 3px solid #000;
+  border-radius: 13px;
+  background: #2c2c31;
+  box-shadow: 0 4px 0 rgba(0,0,0,.85);
+  opacity: 0;
+  animation: mgPop .46s cubic-bezier(.2,.9,.25,1) forwards;
+  animation-delay: calc(var(--i) * 90ms);
+}
+@keyframes mgPop{
+  from{ opacity: 0; transform: translateY(10px) scale(.97); }
+  to  { opacity: 1; transform: none; }
+}
+.mg-step-ico{
+  position: absolute;
+  left: 12px;
+  top: 12px;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 2px solid #000;
+  border-radius: 10px;
+  background: #3a3a41;
+  color: #ffd24a;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.10);
+  animation: mgFloat 3.6s ease-in-out infinite;
+  animation-delay: calc(var(--i) * .35s);
+}
+.mg-step-ico svg{ width: 17px; height: 17px; }
+@keyframes mgFloat{ 0%,100%{ transform: translateY(0); } 50%{ transform: translateY(-3px); } }
+.mg-step b{
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 13px;
+  letter-spacing: 1px;
+  color: #fff;
+  text-shadow: 0 2px 0 #000;
+}
+.mg-step > span:not(.mg-step-ico){
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #b0b0b8;
+}
+.mg-step em{
+  position: absolute;
+  right: 10px;
+  top: 9px;
+  font-style: normal;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 10px;
+  letter-spacing: 1px;
+  color: rgba(255,210,74,.55);
+}
+
+.mg-panels{ display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.mg-panel{
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 3px solid #000;
+  border-radius: 13px;
+  background: #232327;
+  box-shadow: 0 4px 0 rgba(0,0,0,.85);
+  opacity: 0;
+  animation: mgPop .46s cubic-bezier(.2,.9,.25,1) forwards;
+  animation-delay: calc(var(--i) * 90ms);
+}
+.mg-panel-ico{
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 30px;
+  border: 2px solid #000;
+  border-radius: 9px;
+  background: #33333a;
+  color: #ffd24a;
+}
+.mg-panel-ico svg{ width: 15px; height: 15px; }
+.mg-panel b{
+  display: block;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 12px;
+  letter-spacing: .8px;
+  color: #fff;
+  text-shadow: 0 2px 0 #000;
+}
+.mg-panel span{
+  display: block;
+  margin-top: 2px;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 11px;
+  line-height: 1.45;
+  color: #a9a9b2;
+}
+
+.mg-chips{ display: flex; flex-wrap: wrap; gap: 7px; }
+.mg-chip{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border: 2px solid #000;
+  border-radius: 999px;
+  background: #1d1d21;
+  color: #d8d8de;
+  font-family: 'Fredoka', 'Nunito', sans-serif;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: .8px;
+  text-transform: uppercase;
+  text-shadow: 0 1px 0 #000;
+}
+.mg-chip svg{ width: 12px; height: 12px; color: #ffd24a; }
+
+.mg-foot{ display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 2px; }
+.mg-go{
+  border: 3px solid #000;
+  border-radius: 12px;
+  padding: 10px 20px;
+  background: linear-gradient(180deg, #ffd25a, #ffab2e);
+  color: #221405;
+  font-family: 'Lilita One', 'Fredoka', sans-serif;
+  font-size: 12.5px;
+  letter-spacing: 1.6px;
+  box-shadow: 0 4px 0 #000, inset 0 1px 0 rgba(255,255,255,.5);
+  cursor: pointer;
+  animation: mgPulse 2.1s ease-in-out infinite;
+}
+.mg-go:hover{ transform: translateY(-1px); }
+.mg-go:active{ transform: translateY(2px); box-shadow: 0 1px 0 #000; }
+@keyframes mgPulse{
+  0%,100%{ box-shadow: 0 4px 0 #000, inset 0 1px 0 rgba(255,255,255,.5), 0 0 0 rgba(255,171,46,0); }
+  50%    { box-shadow: 0 4px 0 #000, inset 0 1px 0 rgba(255,255,255,.5), 0 0 22px rgba(255,171,46,.45); }
+}
+.mg-hint{ font-family: 'Fredoka', 'Nunito', sans-serif; font-size: 10.5px; color: #8a8a92; }
+.mg-hint b{ color: #ffd24a; }
+
+@media (max-width: 820px){
+  #menu-guide{ padding: 12px; }
+  .mg-shell{ width: 100%; max-height: 94vh; padding: 16px 14px 14px; border-radius: 14px; }
+  .mg-flow{ grid-template-columns: 1fr; gap: 8px; }
+  .mg-step{ min-height: 0; padding: 10px 46px 10px 52px; }
+  .mg-step-ico{ width: 32px; height: 32px; top: 10px; left: 10px; }
+  .mg-panels{ grid-template-columns: 1fr; gap: 8px; }
+  .mg-title{ font-size: 22px; letter-spacing: 1.8px; }
+  .mg-go{ flex: 1; }
+}
+
+@media (prefers-reduced-motion: reduce){
+  .mg-scan, .mg-live, .mg-step-ico, .mg-go{ animation: none !important; }
+  .mg-step, .mg-panel{ opacity: 1; animation: none !important; }
+  #menu-guide.mg-in .mg-shell{ animation: none; opacity: 1; transform: none; }
+}
+
+/* The clan header's "How clans work" pill, reused by every other guideable
+   screen. It is placed IN each screen's own chrome — the store header, the
+   collections bottom bar, the codes header, the mission board's title block —
+   so it can never sit on top of a card. The look comes from .clans-help. */
+.menu-guide-btn{
+  position: static;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  align-self: flex-start;
+  margin: 0;
+  z-index: 9;
+}
+/* .shop-header is justify-content:flex-end (currencies own the right end).
+   The store is the one GOLD-backed screen, so the pale blue .clans-help pill
+   would vanish there: its copy gets the cartoon white-on-black treatment. */
+.shop-header .menu-guide-btn{
+  margin-right: auto;
+  background: #fff8e1;
+  border: 2px solid #0b0c0e;
+  color: #1b1a16;
+  box-shadow: 3px 3px 0 rgba(0,0,0,.25);
+}
+.shop-header .menu-guide-btn:hover{
+  background: #fffdf5;
+  border-color: #0b0c0e;
+  transform: translate(-1px,-1px);
+}
+.shop-header .menu-guide-btn:active{ transform: translate(1px,1px); }
+@media (max-width: 760px){
+  .menu-guide-btn{ padding: 7px 10px; font-size: 9px; }
+}
+
+/* The phone back chip rides above menus; a guide owns the screen while it is
+   open, so the chip steps out of the way with the rest of the UI. */
+body:has(#menu-guide:not(.hidden)) #mobile-back-btn{ display: none !important; }

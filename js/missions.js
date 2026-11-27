@@ -430,6 +430,13 @@ window.Missions = (function(){
             '<div class="ms-classification">CLASSIFIED // TACTICAL INTEL</div>' +
             '<h2 class="ms-main-title"><span class="ms-title-icon">📋</span>MISSION BOARD</h2>' +
             '<div class="ms-subtitle">Select operation category from the left panel</div>' +
+            /* The board is re-rendered on every claim/tab switch, so its guide
+               pill has to live in this markup. The click is delegated by
+               js/menu-guides.js, which is why the fresh copy needs no wiring. */
+            '<button type="button" class="clans-help menu-guide-btn" data-guide="missions" title="How missions work">' +
+              '<svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M9.4 9.2a2.7 2.7 0 1 1 3.4 2.6c-.6.2-.9.7-.9 1.3v.4"/><path d="M11.9 16.6h.01"/></svg>' +
+              'How missions work' +
+            '</button>' +
           '</div>' +
           '<div class="ms-stats-panel">' +
             '<div class="ms-stat"><span class="ms-stat-val" id="ms-total-completed">0</span><span class="ms-stat-label">COMPLETED</span></div>' +
