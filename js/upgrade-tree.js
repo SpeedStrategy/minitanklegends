@@ -1,23 +1,31 @@
 /* ============================================================
-   upgrade-tree.js — TANK PROGRESSION 2.0
-   Per-tank XP + manual level-ups (cash + upgrade points → +1
-   tech point) + the two-path upgrade tree._money lives per tank
-   so every tank in the collection progresses on its own curve.
+   upgrade-tree.js — TANK PROGRESSION 3.0
 
-   THE ECONOMY (from the design spec):
-     1 damage dealt        =  1 XP   for the tank that dealt it
-     1 kill                =  250 XP
-     1 HP healed (allies)  =  2 XP
-     1 minute battled      =  25 XP
-     participate           =  10 XP  (so a 30-second scrape still counts)
-     XP to next level      =  250 + 75 · level     (max level 25)
-     level-up price        =  cash 100 + 50·level  AND  upgrade points 25 + 25·level
-     each bought level     =  +1 tech point for that tank
-     battle ends           =  upgrade points = XP earned ÷ 10, win = +1 golden
-   Upgrade tree nodes cost TECH POINTS (25 over a maxed-out level curve,
-   the tree is deliberately deep enough that you can't buy everything).
+   ONE CURRENCY: THE GEAR.
+   A tank earns XP in battle, the XP line in the tank window fills,
+   and CLAIM! turns one completed line into one gear. 25 levels =
+   25 gears, and that is every gear a tank can ever earn.
 
-   window.Progression  — the system (currencies, xp, tree, stats)
+   Each of the four paths is a maze, not a queue: 12 tiers, forks
+   where two cards both open the next tier, and side cards that
+   hang off the chain and never lead anywhere.  Walking the chain
+   straight to the last card costs exactly 20 gears — the 20th
+   gear buys the final card — so the five gears left over are the
+   only budget the side cards get.
+
+   Side cards are also where the tree differs per hull class:
+   heavy-only plates, light-only tracks, medium-only drills.  The
+   same card is worth different amounts on a light / medium /
+   heavy hull (CLASS_MODS), so two tanks researching "Armour
+   plating" do not get the same thing.
+
+   CUSTOM CARDS: a handful of cards are not "+N% to a stat" but a
+   small rule that fires in battle (corruption, fracture,
+   slipstream, sunder). They are deliberately quiet — every one is
+   capped low enough that it decides a duel, never a match.
+   They are implemented in tank.js (takeDamage / _tickCorruption).
+
+   window.Progression  — the system (gears, xp, tree, stats)
    window.UpgradeTree  — compat shim: same names game.js and tank.js
                          already call (getRibbons, recordBattle).
    ============================================================ */
@@ -34,226 +42,235 @@ window.Progression = (function () {
     XP_HEAL: 2,
     XP_PARTICIPATE: 10,
     MAX_LEVEL: 25,
+    GEAR_PER_LEVEL: 1,
+    GEAR_CAP: 25,           /* 25 levels x 1 gear — nothing else pays gears */
+    PATH_TOTAL_GEARS: 20,   /* a straight walk down one path, final card included */
     GUP_PER_WIN: 1,
-    REGEN_DELAY: 8,         /* s without taking damage before regen starts */
-    REGEN_BASE_PCT: 3,      /* % max HP per second once regen is unlocked  */
-    ARMOR_PCT: 5,           /* Reinforced hull, % less damage taken        */
-    LASTSTAND_PCT: 15,      /* Last stand, % more damage below 35% HP      */
-    SCAVENGER_PCT: 20,      /* Scavenger, % max HP healed per kill         */
-    OVERDRIVE_S: 2.5,       /* Overdrive, seconds of +30% speed per kill   */
-    CRIT_PCT: 8,            /* Weak spot, % chance of a x1.75 hit          */
-    LIFESTEAL_PCT: 5,       /* Leech rounds, % of damage dealt healed      */
-    EXEC_PCT: 25,           /* Executioner, % more damage vs targets <30%  */
-    SHELL_VEL_PCT: 12,      /* Shell velocity, % faster shells             */
-    MAX_HP_BONUS: 7,        /* Health node         */
-    DEFENSE_HP: 6,          /* Armor plating node  */
-    BULWARK_PCT: 4,         /* Bulwark, % less damage taken */
-    REPAIR_PCT: 2,          /* Auto-repair, % max HP/s */
-    MEDKIT_PCT: 10,         /* Repair kit, % max HP per kill */
-    MAX_DMG_BONUS: 3,       /* Damage node         */
-    SPD_BONUS: 3,           /* Speed node, km/h    */
-    RICO_BONUS: 4,          /* Ricochet angle, deg */
-    REVERSE_BONUS: 3,       /* Reverse speed, km/h */
-    TURN_MULT: 0.10,        /* Turning speed       */
-    TURRET_MULT: 0.05,      /* Tower turning speed */
-    SUPER_CUT: 1,           /* Super cool, seconds */
-    CHARGE_MULT: 0.10,      /* Super charge rate   */
-    PASSIVE_RATE: 0.01,     /* Passive super charge, fraction of cd / s */
-    FIRE_CUT: 0.1,          /* Firerate, seconds   */
+    REGEN_DELAY: 10,        /* s without taking damage before regen starts */
     SUPER_CD_FLOOR: 8,      /* never make the super spammable */
     RELOAD_FLOOR: 0.05,
     MAG_RELOAD_FLOOR: 0.3,
     PEN_CAP_PRC: 60,
   };
 
-  /* ------------------------------------------ upgrade tree (the spec)--
-   * A forking tree, drawn on a 6-lane grid (gx = lane, half steps between
-   * lanes; gy = tier, 0 = start):
-   *   3 starts      Health · Speed · Damage
-   *   each forks    into two parallel upgrades (tier 1)
-   *   merges        Reverse|Turning -> Regen time, Turret|Pen -> Super cool
-   *   two lanes     climb in parallel (tiers 3-4)
-   *   capstone      Fire rate needs BOTH lanes.
-   *   outer lanes   combat perks: Reinforced hull -> Last stand -> Scavenger
-   *                 (left), Shell velocity -> Weak spot -> Leech rounds ->
-   *                 Executioner (right); Overdrive hangs off Turning.
-   * Perk effects are applied in tank.js (takeDamage, _tickFieldRepairs,
-   * the speed cap) and only on the local player's tank.
-   * Node ids are the save keys -- never rename one.
-   * Slot rows keep the three paths readable: each column stacks its
-   * chain top-down.  `req` is a list; entries are satisfied if the named
-   * node has AT LEAST that many levels bought.  When `orMode` is set the
-   * list is an OR (Super cool accepts gadget-cool×2 OR ricochet×3);
-   * otherwise every entry must be satisfied. `reserved` marks nodes whose
-   * mechanic does not exist in the game yet — buyable, marked in the UI. */
-  var TREE = {
-    /* ---- HEALTH PATH (left column) ---- */
-    health: {
-      name: 'Health', col: 'health', row: 0, gx: 0.5, gy: 0,
-      max: 3, cost: 1, desc: '+ 7 HP',
-      req: [], per: { hp: 7 },
-    },
-    ricoshet: {
-      name: 'Ricochet angle', col: 'health', row: 1, gx: 0, gy: 1,
-      max: 3, cost: 2, desc: 'Increases ricochet angle by 4 degrees',
-      req: [{ id: 'health', lvl: 2 }], per: { rico: 4 },
-    },
-    reverse: {
-      name: 'Reverse speed', col: 'health', row: 2, gx: 1, gy: 1,
-      max: 1, cost: 2, desc: '+ 3 km/h reverse speed',
-      req: [{ id: 'health', lvl: 2 }], per: { reverse: 3 },
-    },
-    armor: {
-      name: 'Reinforced hull', col: 'health', row: 3, gx: 0, gy: 2,
-      max: 3, cost: 2, desc: 'Take 5% less damage',
-      req: [{ id: 'ricoshet', lvl: 2 }], per: { armor: 5 },
-    },
-    laststand: {
-      name: 'Last stand', col: 'health', row: 4, gx: 0, gy: 3,
-      max: 2, cost: 2, desc: 'Below 35% HP: +15% damage',
-      req: [{ id: 'armor', lvl: 2 }], per: { lastStand: 15 },
-    },
-    scavenger: {
-      name: 'Scavenger', col: 'health', row: 5, gx: 0, gy: 4,
-      max: 1, cost: 3, desc: 'Each kill repairs 20% HP',
-      req: [{ id: 'laststand', lvl: 1 }], per: { scavenge: 20 },
-    },
-
-    /* ---- MOBILITY PATH (middle column) ---- */
-    speed: {
-      name: 'Speed', col: 'speed', row: 0, gx: 2.5, gy: 0,
-      max: 5, cost: 1, desc: '+ 3 km/h speed',
-      req: [], per: { speed: 3 },
-    },
-    turning: {
-      name: 'Turning speed', col: 'speed', row: 1, gx: 2, gy: 1,
-      max: 2, cost: 2, desc: 'Increases hull turning speed by 10%',
-      req: [{ id: 'speed', lvl: 1 }], per: { turn: 10 },
-    },
-    towerturn: {
-      name: 'Tower turning speed', col: 'speed', row: 2, gx: 3, gy: 1,
-      max: 2, cost: 2, desc: 'Increases tower turning speed by 5%',
-      req: [{ id: 'speed', lvl: 1 }], per: { turret: 5 },
-    },
-    regen: {
-      name: 'Field repairs', col: 'speed', row: 3, gx: 1.5, gy: 2,
-      max: 2, cost: 3, desc: 'Repair 3% HP/s after 8s out of fire (2nd level: 5.5s)',
-      req: [{ id: 'reverse', lvl: 1 }, { id: 'turning', lvl: 2 }], orMode: true, per: { regenS: 2.5 },
-    },
-    overdrive: {
-      name: 'Overdrive', col: 'speed', row: 3, gx: 2.5, gy: 2,
-      max: 2, cost: 2, desc: 'Each kill: +30% speed for 2.5s',
-      req: [{ id: 'turning', lvl: 1 }], per: { overdriveS: 2.5 },
-    },
-    towerturn2: {
-      name: 'Tower turning speed 2', col: 'speed', row: 4, gx: 1.5, gy: 3,
-      max: 2, cost: 2, desc: 'Increases tower turning speed by 5%',
-      req: [{ id: 'regen', lvl: 2 }], per: { turret: 5 },
-    },
-    regenstr: {
-      name: 'Regen strength', col: 'speed', row: 5, gx: 1.5, gy: 4,
-      max: 1, cost: 1, desc: 'Field repairs heal +3% HP/s',
-      req: [{ id: 'towerturn2', lvl: 2 }], per: { regenPct: 3 },
-    },
-
-    /* ---- DAMAGE PATH (right column) ---- */
-    damage: {
-      name: 'Damage', col: 'damage', row: 0, gx: 4.5, gy: 0,
-      max: 3, cost: 1, desc: '+ 3 dmg',
-      req: [], per: { dmg: 3 },
-    },
-    pen: {
-      name: 'Penetration', col: 'damage', row: 1, gx: 4, gy: 1,
-      max: 1, cost: 2, desc: '+ 1% penetration',
-      req: [{ id: 'damage', lvl: 3 }], per: { pen: 1 },
-    },
-    /* id kept from the old "Gadget cool" node (it did nothing) so saves keep
-       their levels; it is now a real upgrade. */
-    gadgetcool: {
-      name: 'Shell velocity', col: 'damage', row: 2, gx: 5, gy: 1,
-      max: 2, cost: 2, desc: '+ 12% shell speed',
-      req: [{ id: 'damage', lvl: 2 }], per: { shellVel: 12 },
-    },
-    critical: {
-      name: 'Weak spot', col: 'damage', row: 3, gx: 5, gy: 2,
-      max: 2, cost: 2, desc: '8% chance a hit deals x1.75',
-      req: [{ id: 'gadgetcool', lvl: 1 }], per: { crit: 8 },
-    },
-    lifesteal: {
-      name: 'Leech rounds', col: 'damage', row: 4, gx: 5, gy: 3,
-      max: 2, cost: 3, desc: 'Heal 5% of the damage you deal',
-      req: [{ id: 'critical', lvl: 1 }], per: { lifesteal: 5 },
-    },
-    executioner: {
-      name: 'Executioner', col: 'damage', row: 5, gx: 5, gy: 4,
-      max: 1, cost: 3, desc: '+25% damage to tanks under 30% HP',
-      req: [{ id: 'lifesteal', lvl: 1 }], per: { exec: 25 },
-    },
-    supercool: {
-      name: 'Super cool', col: 'damage', row: 3, gx: 3.5, gy: 2,
-      max: 5, cost: 1, desc: 'Super needs 5 less damage to charge',
-      /* towerturn×2 OR pen×1 — Mobility and Firepower merge here */
-      req: [
-        { id: 'towerturn', lvl: 2 },
-        { id: 'pen', lvl: 1 },
-      ], orMode: true, per: { superS: 1 },
-    },
-    supercharge: {
-      name: 'Super charge rate', col: 'damage', row: 4, gx: 3.5, gy: 3,
-      max: 2, cost: 3, desc: '+ 10% super charge rate',
-      req: [{ id: 'supercool', lvl: 5 }], per: { chargeMult: 10 },
-    },
-    passive: {
-      name: 'Passive super charge', col: 'damage', row: 5, gx: 3.5, gy: 4,
-      max: 2, cost: 2, desc: 'Charges +1% super/s',
-      req: [{ id: 'supercharge', lvl: 2 }], per: { passiveRate: 1 },
-    },
-    firerate: {
-      name: 'Firerate', col: 'damage', row: 6, gx: 2.5, gy: 5,
-      max: 1, cost: 1, desc: '- 0.1s fire cooldown',
-      req: [{ id: 'regenstr', lvl: 1 }, { id: 'passive', lvl: 2 }], per: { fireS: 0.1 },
-    },
-
-    /* ---- DEFENSE PATH (far-right column) ----
-       A survivability branch for the heavy hulls. It deliberately trades
-       tempo for staying power: no damage, no speed, and every number is
-       small enough that a light tank can still out-trade it from cover. */
-    defense: {
-      name: 'Armor plating', col: 'defense', row: 0, gx: 6.5, gy: 0,
-      max: 3, cost: 1, desc: '+ 6 HP',
-      req: [], per: { defHp: 6 },
-    },
-    bulwark: {
-      name: 'Bulwark', col: 'defense', row: 1, gx: 6.5, gy: 1,
-      max: 3, cost: 2, desc: 'Take 4% less damage',
-      req: [{ id: 'defense', lvl: 2 }], per: { bulwark: 4 },
-    },
-    repair: {
-      name: 'Auto-repair', col: 'defense', row: 2, gx: 6.5, gy: 2,
-      max: 2, cost: 3, desc: 'Repair 2% HP/s after 8s out of fire',
-      req: [{ id: 'defense', lvl: 2 }], per: { repairPct: 2 },
-    },
-    medkit: {
-      name: 'Repair kit', col: 'defense', row: 3, gx: 6.5, gy: 3,
-      max: 1, cost: 3, desc: 'Each kill repairs 10% HP',
-      req: [{ id: 'bulwark', lvl: 1 }], per: { medkit: 10 },
-    },
+  /* ------------------------------------------------ class scaling ----
+     The same card lands differently on a light, a medium and a heavy
+     hull. 1.0 is "as written". A light gets more out of speed and less
+     out of armour; a heavy gets the reverse. */
+  var CLASS_MODS = {
+    light:  { hp: 0.75, defHp: 0.75, armor: 0.85, speed: 1.15, reverse: 1.15, turn: 1.15, turret: 1.15, dmg: 0.90 },
+    medium: { hp: 1.00, defHp: 1.00, armor: 1.00, speed: 1.00, reverse: 1.00, turn: 1.00, turret: 1.00, dmg: 1.00 },
+    heavy:  { hp: 1.40, defHp: 1.40, armor: 1.25, speed: 0.75, reverse: 0.75, turn: 0.85, turret: 0.85, dmg: 1.10 },
   };
+  var CLASS_LABEL = { light: 'LIGHT HULL', medium: 'MEDIUM HULL', heavy: 'HEAVY HULL' };
+
+  /* ------------------------------------------------ card helpers ---- */
+  function c(id, name, icon, desc, per, max, extra) {
+    var o = { id: id, name: name, icon: icon, desc: desc, per: per || {}, max: max || 1 };
+    if (extra) Object.keys(extra).forEach(function (k) { o[k] = extra[k]; });
+    return o;
+  }
+  function fork(a, b) { return { fork: [a, b] }; }
+
+  /* ------------------------------------------------- the four paths --
+     slots[] is the chain, read top to bottom (vertical) or left to right
+     (horizontal). A slot is one card — or a fork, where either card opens
+     the next tier. Sum of every slot's max = 20 gears. */
+  var PATHS = [
+    {
+      col: 'health', gx: 1.0, title: 'SURVIVAL PATH',
+      slots: [
+        c('hp_rivets', 'Riveted plates', 'plate', '+5 max HP', { hp: 5 }, 1),
+        c('hp_layers', 'Layered hull', 'plate', '+5 max HP per level', { hp: 5 }, 2),
+        c('hp_spall', 'Spall liner', 'armor', 'Take 2% less damage', { armor: 2 }, 1),
+        c('hp_repairs', 'Field repairs', 'repair', 'Repair 1% HP/s after 10s out of fire, per level', { regen: 1 }, 2),
+        fork(
+          c('hp_ricochet', 'Ricochet plating', 'ricochet', '+2° ricochet angle', { rico: 2 }, 1),
+          c('hp_tracks', 'Track guards', 'armor', 'Take 2% less damage', { armor: 2 }, 1)
+        ),
+        c('hp_frame', 'Reinforced frame', 'plate', '+6 max HP per level', { hp: 6 }, 2),
+        c('hp_patch', 'Emergency patch', 'repair', 'Each kill repairs 4% HP, per level', { scavenge: 4 }, 2),
+        c('hp_laststand', 'Last stand', 'flag', 'Below 35% HP: +5% damage, per level', { lastStand: 5 }, 2),
+        fork(
+          c('hp_bulwark', 'Bulwark', 'armor', 'Take 2% less damage', { armor: 2 }, 1),
+          c('hp_drills', 'Repair drills', 'repair', 'Field repairs heal +0.5% HP/s', { regen: 0.5 }, 1)
+        ),
+        c('hp_scavenger', 'Scavenger plates', 'scav', 'Each kill repairs 3% HP, per level', { scavenge: 3 }, 2),
+        c('hp_ablative', 'Ablative armour', 'armor', 'Take 2% less damage per level', { armor: 2 }, 2),
+        c('hp_juggernaut', 'Juggernaut core', 'core', '+10 max HP, +1% HP/s repair and 2% less damage per level', { hp: 10, regen: 1, armor: 2 }, 2),
+      ],
+      sides: [
+        c('side_track_repair', 'Track repair', 'repair', '+6 max HP', { hp: 6 }, 1, { at: 2, dir: 1, classes: ['heavy'] }),
+        c('side_corruption', 'Corruption', 'corrupt', 'After a kill your next hit rots the target: 5s, 1% HP/s and 8% slower', { corrupt: 1 }, 1, { at: 5, dir: 1, custom: true }),
+        c('side_thick_oil', 'Thick oil', 'armor', 'Take 2% less damage', { armor: 2 }, 1, { at: 7, dir: 1, classes: ['heavy'] }),
+        c('side_adrenaline', 'Adrenaline', 'speed', '+1 km/h and +5% hull turn', { speed: 1, turn: 5 }, 1, { at: 10, dir: 1, classes: ['light'] }),
+      ],
+    },
+    {
+      col: 'speed', gx: 3.2, title: 'MOBILITY PATH',
+      slots: [
+        c('sp_tracks', 'Light tracks', 'track', '+1 km/h', { speed: 1 }, 1),
+        c('sp_gearbox', 'Gearbox tune', 'gears', '+1 km/h per level', { speed: 1 }, 2),
+        c('sp_steering', 'Steering rack', 'turn', '+10% hull turn', { turn: 10 }, 1),
+        c('sp_turretdrive', 'Turret drive', 'turret', '+8% turret turn per level', { turret: 8 }, 2),
+        fork(
+          c('sp_reverse', 'Reverse gear', 'reverse', '+2 km/h reverse speed', { reverse: 2 }, 1),
+          c('sp_grip', 'Track grip', 'grip', '+1 km/h and +4% hull turn', { speed: 1, turn: 4 }, 1)
+        ),
+        c('sp_overdrive', 'Overdrive', 'bolt', 'Each kill: +30% speed for 1.5s, per level', { overdrive: 1.5 }, 2),
+        c('sp_turbo', 'Turbo', 'turbo', '+1 km/h per level', { speed: 1 }, 2),
+        c('sp_pivot', 'Quick pivot', 'turn', '+8% hull turn per level', { turn: 8 }, 2),
+        fork(
+          c('sp_supercharger', 'Supercharger', 'charge', '+1 km/h and +4% turret turn', { speed: 1, turret: 4 }, 1),
+          c('sp_springs', 'Racing springs', 'spring', '+6% hull turn and +2 km/h reverse', { turn: 6, reverse: 2 }, 1)
+        ),
+        c('sp_suspension', 'Racing suspension', 'spring', '+6% hull turn per level', { turn: 6 }, 2),
+        c('sp_drills', 'Crew drills', 'crew', '+6% hull turn and +6% turret turn per level', { turn: 6, turret: 6 }, 2),
+        c('sp_blitz', 'Blitz drive', 'blitz', '+1 km/h and +10% hull turn per level', { speed: 1, turn: 10 }, 2),
+      ],
+      sides: [
+        c('side_feather', 'Featherweight', 'feather', '+1 km/h', { speed: 1 }, 1, { at: 1, dir: 1, classes: ['light'] }),
+        c('side_slipstream', 'Slipstream', 'wind', 'At 70%+ of top speed, take 3% less damage', { slip: 3 }, 1, { at: 6, dir: 1, custom: true }),
+        c('side_rally', 'Rally drills', 'crew', '+4% hull turn and +4% turret turn', { turn: 4, turret: 4 }, 1, { at: 9, dir: 1, classes: ['medium'] }),
+        c('side_fuel', 'Fuel injection', 'fuel', '+1 km/h', { speed: 1 }, 1, { at: 10, dir: 1, classes: ['heavy'] }),
+      ],
+    },
+    {
+      col: 'damage', gx: 5.4, title: 'FIREPOWER PATH',
+      slots: [
+        c('fp_rifled', 'Rifled barrel', 'barrel', '+1 damage', { dmg: 1 }, 1),
+        c('fp_powder', 'Powder charge', 'powder', '+1 damage per level', { dmg: 1 }, 2),
+        c('fp_sights', 'Gunner sights', 'sights', '-0.04s reload', { fire: 0.04 }, 1),
+        c('fp_ap', 'AP shells', 'shell', '+1 damage per level', { dmg: 1 }, 2),
+        fork(
+          c('fp_longbarrel', 'Long barrel', 'barrel', '+8% shell speed', { shellVel: 8 }, 1),
+          c('fp_muzzle', 'Muzzle brake', 'burst', '-0.05s reload', { fire: 0.05 }, 1)
+        ),
+        c('fp_pen', 'Penetrator', 'pen', '+1% penetration per level', { pen: 1 }, 2),
+        c('fp_weakspot', 'Weak spot', 'crit', '+4% chance of a x1.75 hit, per level', { crit: 4 }, 2),
+        c('fp_rammer', 'Rammer', 'reload', '-0.04s reload per level', { fire: 0.04 }, 2),
+        fork(
+          c('fp_leech', 'Leech rounds', 'leech', 'Heal 2% of the damage you deal', { lifesteal: 2 }, 1),
+          c('fp_exec', 'Executioner', 'exec', '+6% damage to tanks under 30% HP', { exec: 6 }, 1)
+        ),
+        c('fp_he', 'High explosive', 'he', '+2 damage per level', { dmg: 2 }, 2),
+        c('fp_supercool', 'Super cool', 'cool', '-1.5s super cooldown per level', { superCool: 1.5 }, 2),
+        c('fp_annihilator', 'Annihilator', 'skull', '+2 damage and +4% crit chance per level', { dmg: 2, crit: 4 }, 2),
+      ],
+      sides: [
+        c('side_sabot', 'Sabot core', 'pen', '+1% penetration', { pen: 1 }, 1, { at: 2, dir: 1, classes: ['heavy'] }),
+        c('side_fracture', 'Fracture', 'fracture', 'Hits on the same hull in a row: +2.5% damage each, up to 3 (4s window)', { fracture: 2.5 }, 1, { at: 6, dir: 1, custom: true }),
+        c('side_burstloader', 'Burst loader', 'reload', '-0.04s reload', { fire: 0.04 }, 1, { at: 7, dir: 1, classes: ['light'] }),
+        c('side_stabilizer', 'Stabilizer', 'sights', '+4% turret turn and -0.02s reload', { turret: 4, fire: 0.02 }, 1, { at: 10, dir: 1, classes: ['medium'] }),
+      ],
+    },
+    {
+      col: 'defense', gx: 7.6, title: 'DEFENSE PATH',
+      slots: [
+        c('df_plating', 'Armour plating', 'plate', '+6 max HP', { defHp: 6 }, 1),
+        c('df_spaced', 'Spaced armour', 'armor', 'Take 2% less damage per level', { armor: 2 }, 2),
+        c('df_autorepair', 'Auto-repair', 'repair', 'Repair 1% HP/s after 10s out of fire', { regen: 1 }, 1),
+        c('df_bracing', 'Hull bracing', 'frame', '+6 max HP per level', { defHp: 6 }, 2),
+        fork(
+          c('df_kit', 'Repair kit', 'kit', 'Each kill repairs 3% HP', { medkit: 3 }, 1),
+          c('df_bulwark', 'Bulwark', 'wall', 'Take 2% less damage', { armor: 2 }, 1)
+        ),
+        c('df_sandbags', 'Sandbags', 'sand', 'Take 2% less damage per level', { armor: 2 }, 2),
+        c('df_medkit', 'Crew medkit', 'medkit', 'Each kill repairs 2% HP per level', { medkit: 2 }, 2),
+        c('df_angle', 'Armour angle', 'ricochet', '+2° ricochet angle per level', { rico: 2 }, 2),
+        fork(
+          c('df_reactive', 'Reactive plates', 'layers', '+5 max HP', { defHp: 5 }, 1),
+          c('df_control', 'Damage control', 'repair', 'Repair +1% HP/s', { regen: 1 }, 1)
+        ),
+        c('df_spallshield', 'Spall shield', 'shield', 'Take 2% less damage per level', { armor: 2 }, 2),
+        c('df_fortress', 'Fortress', 'fort', '+8 max HP per level', { defHp: 8 }, 2),
+        c('df_bunker', 'Bunker core', 'bunker', '+12 max HP and 2% less damage per level', { defHp: 12, armor: 2 }, 2),
+      ],
+      sides: [
+        c('side_skirts', 'Heavy skirts', 'plate', 'Take 2% less damage', { armor: 2 }, 1, { at: 2, dir: -1, classes: ['heavy'] }),
+        c('side_sloped', 'Sloped hull', 'ricochet', '+1° ricochet angle', { rico: 1 }, 1, { at: 5, dir: -1, classes: ['light'] }),
+        c('side_sunder', 'Sunder', 'sunder', 'Your hits mark the target: +2% damage taken from everyone for 3s', { brittle: 2 }, 1, { at: 6, dir: -1, custom: true }),
+        c('side_standfast', 'Stand fast', 'stand', '+4 max HP', { defHp: 4 }, 1, { at: 10, dir: -1, classes: ['medium'] }),
+      ],
+    },
+  ];
 
   var COLS = ['health', 'speed', 'damage', 'defense'];
-  var COL_TITLES = { health: 'SURVIVAL PATH', speed: 'MOBILITY PATH', damage: 'FIREPOWER PATH', defense: 'DEFENSE PATH' };
-  /* Level that finally UNLOCKS the third upgrade tier on the 🌳 radio. */
+  var COL_TITLES = {};
+  var TREE = {};
+  var TIER_IDS = {};
+
+  PATHS.forEach(function (path) {
+    COL_TITLES[path.col] = path.title;
+    TIER_IDS[path.col] = [];
+    var prevIds = null;
+    var lastTier = 0;
+    path.slots.forEach(function (slot, tier) {
+      lastTier = tier;
+      var cards = slot.fork || [slot];
+      var req;
+      if (!prevIds) req = [];
+      else {
+        req = prevIds.map(function (id) { return { id: id, lvl: TREE[id].max }; });
+      }
+      var orMode = !!(prevIds && prevIds.length > 1);
+      var ids = [];
+      cards.forEach(function (card, i) {
+        var gx = path.gx + (cards.length > 1 ? (i ? 0.95 : -0.95) : 0);
+        TREE[card.id] = {
+          name: card.name, icon: card.icon, desc: card.desc,
+          col: path.col, gx: gx, gy: tier, tier: tier,
+          max: card.max || 1, cost: card.cost || 1,
+          req: req, orMode: orMode, per: card.per || {},
+          custom: !!card.custom, classes: card.classes || null,
+          final: tier === path.slots.length - 1,
+        };
+        ids.push(card.id);
+      });
+      TIER_IDS[path.col][tier] = ids;
+      prevIds = ids;
+    });
+    /* SIDE CARDS: hang off a chain card, open nothing, cost spare gears only. */
+    (path.sides || []).forEach(function (card) {
+      var anchor = TIER_IDS[path.col][card.at] && TIER_IDS[path.col][card.at][0];
+      if (!anchor) return;
+      TREE[card.id] = {
+        name: card.name, icon: card.icon, desc: card.desc,
+        col: path.col, gx: path.gx + (card.dir || 1) * 1.05, gy: card.at, tier: card.at,
+        max: card.max || 1, cost: card.cost || 1,
+        req: [{ id: anchor, lvl: 1 }], orMode: false, per: card.per || {},
+        custom: !!card.custom, classes: card.classes || null,
+        side: true, final: false,
+      };
+    });
+  });
+
+  /* Tabs kept for the older radios; the tree is the whole screen now. */
   var TABS = [
-    /* ---- tree opens with the window itself (a level-0 tank has no tech
-       points, so the tree is browsable but not buyable until you fight);
-       the other radios keep the spec's level gates ---- */
     { id: 'tree', label: 'UPGRADE TREE', unlock: 0 },
     { id: 'super', label: 'SUPER', unlock: 5 },
     { id: 'gadgets', label: 'GADGETS', unlock: 10 },
     { id: 'gears', label: 'GEARS', unlock: 15 },
-    { id: 'comingsoon', label: 'COMING SOON', unlock: 20 },
     { id: 'styles', label: 'STYLES', unlock: 25 },
   ];
+
+  /* ------------------------------------------------- tank class ----- */
+  function tankClass(tankId) {
+    try {
+      var d = (typeof TANKS !== 'undefined' && TANKS) ? TANKS[tankId] : null;
+      var hull = d && d.tankiHull;
+      if (hull === 'wasp') return 'light';
+      if (hull === 'mammoth') return 'heavy';
+      return 'medium';
+    } catch (e) { return 'medium'; }
+  }
+
+  function nodeVisible(tankId, id) {
+    var n = TREE[id];
+    if (!n) return false;
+    if (!n.classes) return true;
+    return n.classes.indexOf(tankClass(tankId)) >= 0;
+  }
 
   /* ------------------------------------------------- persistence */
   function loadState() {
@@ -275,7 +292,11 @@ window.Progression = (function () {
     } catch (e) {}
   }
 
-  function blank() { return { xp: 0, level: 0, tech: 0, nodes: {} }; }
+  function blank() {
+    /* `tech` is the gear wallet. The name is kept so old saves keep their
+       gears — a level 12 tank walks into 3.0 with 12 gears, not zero. */
+    return { xp: 0, level: 0, tech: 0, nodes: {} };
+  }
 
   function tankState(tankId) {
     var s = loadState();
@@ -288,14 +309,7 @@ window.Progression = (function () {
 
   /* ------------------------------------------------------- economy */
   function xpNeeded(level) {
-    return Math.round(250 + 75 * level);          /* 250 + 75·L per spec */
-  }
-
-  function levelUpPrice(level) {
-    return {
-      cash: 100 + 50 * level,
-      up: 25 + 25 * level,
-    };
+    return Math.round(250 + 75 * level);          /* 250 + 75·L */
   }
 
   function xpProgress(tankId) {
@@ -303,42 +317,40 @@ window.Progression = (function () {
     var st = t.tanks[tankId];
     var need = xpNeeded(st.level);
     var bank = st.xp;
+    var maxed = st.level >= KNOBS.MAX_LEVEL;
     return {
       level: st.level,
-      tech: st.tech,
+      gears: st.tech,
+      gearCap: KNOBS.GEAR_CAP,
+      earned: Math.min(KNOBS.GEAR_CAP, st.level * KNOBS.GEAR_PER_LEVEL),
       bank: bank,
       need: need,
       pct: Math.max(0, Math.min(100, bank / need * 100)),
-      price: levelUpPrice(st.level),
-      canLevel: st.level < KNOBS.MAX_LEVEL &&
-        bank >= need &&
-        (t.up || 0) >= levelUpPrice(st.level).up &&
-        (window.Menu && Menu.settings ? (Menu.settings.cash || 0) : 0) >= levelUpPrice(st.level).cash,
-      maxed: st.level >= KNOBS.MAX_LEVEL,
+      canClaim: !maxed && bank >= need,
+      canLevel: !maxed && bank >= need,     /* old name, same rule */
+      maxed: maxed,
       currencies: { up: t.up || 0, gup: t.gup || 0 },
     };
   }
 
-  function buyLevel(tankId) {
+  /* The XP line is full: spend it and take one gear. No cash, no upgrade
+     points — the gear is the only thing this button touches. */
+  function claimLevel(tankId) {
     var t = tankState(tankId);
     var st = t.tanks[tankId];
     if (st.level >= KNOBS.MAX_LEVEL) return { ok: false, why: 'Max level' };
     var need = xpNeeded(st.level);
-    if (st.xp < need) return { ok: false, why: 'Not enough tank XP' };
-    var price = levelUpPrice(st.level);
-    if ((t.up || 0) < price.up) return { ok: false, why: 'Not enough upgrade points' };
-    var cash = window.Menu && Menu.settings ? (Menu.settings.cash || 0) : 0;
-    if (cash < price.cash) return { ok: false, why: 'Not enough cash' };
-
-    st.xp -= need;                 /* bank carries the surplus */
+    if (st.xp < need) return { ok: false, why: 'Need ' + Math.ceil(need - st.xp) + ' more XP' };
+    st.xp -= need;                    /* bank carries the surplus */
     st.level += 1;
-    st.tech += 1;                  /* +1 tech point per level, per spec */
-    t.up -= price.up;
-    if (window.Menu && Menu.settings) Menu.settings.cash = cash - price.cash;
+    st.tech += KNOBS.GEAR_PER_LEVEL;  /* the gear */
     saveState(t);
-    if (window.Menu && Menu.toast) Menu.toast('Level ' + st.level + ' — +1 tech point');
-    return { ok: true, level: st.level, tech: st.tech };
+    if (window.Menu && Menu.toast) Menu.toast('Level ' + st.level + ' — +1 gear');
+    return { ok: true, level: st.level, gears: st.tech };
   }
+
+  /* Old name — other files still call buyLevel(). */
+  function buyLevel(tankId) { return claimLevel(tankId); }
 
   /* ------------------------------------------------- tree helpers */
   function nodeBought(tankId, id) {
@@ -368,29 +380,36 @@ window.Progression = (function () {
     var st = t.tanks[tankId];
     var bought = st.nodes[id] || 0;
     var req = reqSatisfied(tankId, node);
+    var visible = nodeVisible(tankId, id);
     return {
       id: id, node: node, bought: bought, max: node.max,
-      tech: st.tech,
+      gears: st.tech,
       maxed: bought >= node.max,
       reqOk: req.ok, reqText: req.text || '',
       affordable: st.tech >= node.cost,
-      canBuy: bought < node.max && req.ok && st.tech >= node.cost,
-      reserved: !!node.reserved,
+      canBuy: visible && bought < node.max && req.ok && st.tech >= node.cost,
+      visible: visible,
+      custom: !!node.custom,
+      classes: node.classes,
+      side: !!node.side,
+      final: !!node.final,
+      reserved: false,
     };
   }
 
   function buyNode(tankId, id) {
     var ns = nodeState(tankId, id);
+    if (!ns.visible) return { ok: false, why: 'Not for this hull' };
     if (ns.maxed) return { ok: false, why: 'Already maxed' };
     if (!ns.reqOk) return { ok: false, why: 'Requires ' + ns.reqText };
-    if (!ns.affordable) return { ok: false, why: 'Not enough tech points' };
+    if (!ns.affordable) return { ok: false, why: 'Not enough gears' };
     var t = tankState(tankId);
     var st = t.tanks[tankId];
     st.tech -= ns.node.cost;
     st.nodes[id] = (st.nodes[id] || 0) + 1;
     saveState(t);
     if (window.Menu && Menu.toast) Menu.toast(ns.node.name + ' → level ' + st.nodes[id]);
-    return { ok: true, newLevel: st.nodes[id], techLeft: st.tech };
+    return { ok: true, newLevel: st.nodes[id], gearsLeft: st.tech };
   }
 
   /* --------------------------------------------- merged battle stats --
@@ -400,55 +419,65 @@ window.Progression = (function () {
   function tankStats(tankId) {
     var t = tankState(tankId);
     var st = t.tanks[tankId];
-    var n = {};
-    Object.keys(TREE).forEach(function (id) { n[id] = st.nodes[id] || 0; });
+    var cls = tankClass(tankId);
+    var mod = CLASS_MODS[cls] || CLASS_MODS.medium;
+    var n = {}, acc = {};
+    Object.keys(TREE).forEach(function (id) {
+      var lv = st.nodes[id] || 0;
+      n[id] = lv;
+      if (!lv) return;
+      var per = TREE[id].per || {};
+      Object.keys(per).forEach(function (k) { acc[k] = (acc[k] || 0) + per[k] * lv; });
+    });
 
-    var hpBonus = n.health * KNOBS.MAX_HP_BONUS + n.defense * KNOBS.DEFENSE_HP;
-    var dmgBonus = n.damage * KNOBS.MAX_DMG_BONUS;
-    var speedBonus = n.speed * KNOBS.SPD_BONUS;
-    var reverseKmh = n.reverse * KNOBS.REVERSE_BONUS;
-    var ricoBonus = n.ricoshet * KNOBS.RICO_BONUS;
-    var turnMult = 1 + KNOBS.TURN_MULT * n.turning;
-    var turretMult = 1 + KNOBS.TURRET_MULT * (n.towerturn + n.towerturn2);
-    var penPct = Math.min(KNOBS.PEN_CAP_PRC, n.pen);
-    var superCoolS = n.supercool * KNOBS.SUPER_CUT;
-    var chargeMult = 1 + KNOBS.CHARGE_MULT * n.supercharge;
-    var passiveRate = KNOBS.PASSIVE_RATE * n.passive;   /* fraction of cd/s */
-    var fireCdS = n.firerate * KNOBS.FIRE_CUT;
-    /* Field repairs: unlocked by the first level, each level after it starts
-       repairing 2.5s sooner; Regen strength adds to the heal rate. */
-    var regenDelayS = n.regen > 0 ? KNOBS.REGEN_DELAY - 2.5 * (n.regen - 1) : 0;
-    var regenPctS = n.regen > 0 ? KNOBS.REGEN_BASE_PCT + 3 * n.regenstr : 0;
-    /* Auto-repair opens the regen mechanic on its own path, at the standard
-       8s delay; if Field repairs is already running it only adds its rate. */
-    if (n.repair > 0) {
-      if (!regenDelayS) regenDelayS = KNOBS.REGEN_DELAY;
-      regenPctS += n.repair * KNOBS.REPAIR_PCT;
-    }
+    var num = function (k, m) { return (acc[k] || 0) * (m == null ? 1 : m); };
+    var hpBonus = Math.round(num('hp', mod.hp) + num('defHp', mod.defHp));
+    var dmgBonus = Math.round(num('dmg', mod.dmg));
+    var speedBonus = Math.round(num('speed', mod.speed) * 10) / 10;
+    var reverseKmh = Math.round(num('reverse', mod.reverse) * 10) / 10;
+    var turnMult = 1 + num('turn', mod.turn) / 100;
+    var turretMult = 1 + num('turret', mod.turret) / 100;
+    var regenPctS = num('regen');
+    var regenDelayS = regenPctS > 0 ? KNOBS.REGEN_DELAY : 0;
 
     return {
-      levels: n, hpBonus: hpBonus, dmgBonus: dmgBonus, speedBonus: speedBonus,
-      reverseKmh: reverseKmh, ricoBonus: ricoBonus,
-      turnMult: turnMult, turretMult: turretMult,
-      penPct: penPct, superCoolS: superCoolS,
-      chargeMult: chargeMult, passiveRate: passiveRate,
-      fireCdS: fireCdS,
-      regenDelayS: regenDelayS, regenPctS: regenPctS,
-      armorPct: n.armor * KNOBS.ARMOR_PCT + n.bulwark * KNOBS.BULWARK_PCT,
-      lastStandPct: n.laststand * KNOBS.LASTSTAND_PCT,
-      scavengePct: n.scavenger * KNOBS.SCAVENGER_PCT + n.medkit * KNOBS.MEDKIT_PCT,
-      overdriveS: n.overdrive * KNOBS.OVERDRIVE_S,
-      critPct: n.critical * KNOBS.CRIT_PCT,
-      lifestealPct: n.lifesteal * KNOBS.LIFESTEAL_PCT,
-      execPct: n.executioner * KNOBS.EXEC_PCT,
-      shellVelMult: 1 + n.gadgetcool * KNOBS.SHELL_VEL_PCT / 100,
+      levels: n,
+      tankClass: cls,
+      classLabel: CLASS_LABEL[cls],
+      hpBonus: hpBonus,
+      dmgBonus: dmgBonus,
+      speedBonus: speedBonus,
+      reverseKmh: reverseKmh,
+      ricoBonus: Math.round(num('rico') * 10) / 10,
+      turnMult: turnMult,
+      turretMult: turretMult,
+      penPct: Math.min(KNOBS.PEN_CAP_PRC, num('pen')),
+      superCoolS: num('superCool'),
+      chargeMult: 1 + num('charge') / 100,
+      passiveRate: num('passive') / 100,
+      fireCdS: num('fire'),
+      regenDelayS: regenDelayS,
+      regenPctS: regenPctS,
+      armorPct: num('armor', mod.armor),
+      lastStandPct: num('lastStand'),
+      scavengePct: num('scavenge') + num('medkit'),
+      overdriveS: num('overdrive'),
+      critPct: num('crit'),
+      lifestealPct: num('lifesteal'),
+      execPct: num('exec'),
+      shellVelMult: 1 + num('shellVel') / 100,
+      /* custom cards */
+      corrupt: num('corrupt') > 0,
+      fracturePct: num('fracture'),
+      brittlePct: num('brittle'),
+      slipPct: num('slip'),
       anyBought: Object.keys(n).some(function (k) { return n[k] > 0; }),
     };
   }
 
-  /* REFUND: every node this tank bought is removed and the tech points spent
-     on them come back, so the tree can be rebuilt a different way. Levels
-     (and the upgrade points / cash paid for them) are kept. */
+  /* REFUND: every node this tank bought is removed and the gears spent on
+     them come back, so the tree can be walked a different way. Levels (and
+     the gears already claimed) are kept. */
   function refundTree(tankId) {
     var t = tankState(tankId);
     var st = t.tanks[tankId];
@@ -461,13 +490,12 @@ window.Progression = (function () {
     st.nodes = {};
     st.tech += back;
     saveState(t);
-    if (window.Menu && Menu.toast) Menu.toast('Refunded ' + back + ' tech points');
-    return { ok: true, refunded: back, tech: st.tech };
+    if (window.Menu && Menu.toast) Menu.toast('Refunded ' + back + ' gears');
+    return { ok: true, refunded: back, gears: st.tech };
   }
 
   /* Clone a tank definition with every bought upgrade baked in. Called
-     from tank.js when the tank spawns, so the battle uses the real numbers.
-     Reserved stats (gadgets/regen) ride along as future mechanics. */
+     from tank.js when the tank spawns, so the battle uses the real numbers. */
   function defWithUpgrades(def) {
     if (!def || !def.id) return def;
     var s = tankStats(def.id);
@@ -514,9 +542,6 @@ window.Progression = (function () {
       + minutes * KNOBS.XP_PER_MIN + KNOBS.XP_PARTICIPATE;
     st.xp += xp;
 
-    /* UPGRADE POINTS ARE NOT PAID FOR FIGHTING ANY MORE. They come only from
-       boxes (and the store's BANK trade). What a WIN pays is a box -- six per
-       12-hour window, see grantWinBox() in config.js. */
     var gup = won ? KNOBS.GUP_PER_WIN : 0;
     t.gup = (t.gup || 0) + gup;
     saveState(t);
@@ -526,15 +551,15 @@ window.Progression = (function () {
       try { box = grantWinBox(); } catch (e) { box = null; }
     }
 
-    var leveled = st.xp >= xpNeeded(st.level) && st.level < KNOBS.MAX_LEVEL;
-    lastAward = { tankId: tankId, xp: xp, up: 0, gup: gup, box: box, level: st.level, leveled: leveled, won: won };
+    var ready = st.xp >= xpNeeded(st.level) && st.level < KNOBS.MAX_LEVEL;
+    lastAward = { tankId: tankId, xp: xp, gup: gup, box: box, level: st.level, ready: ready, won: won };
     return lastAward;
   }
 
   function getLastAward() { return lastAward; }
 
-  /* Upgrade points arrive from exactly two places: an opened box and the
-     store's BANK trade. Both go through here. */
+  /* Upgrade points still arrive from boxes and the store's BANK trade; they
+     are a separate (older) track and no longer buy cards. */
   function addUp(n) {
     n = Math.max(0, Math.round(n || 0));
     if (!n) return 0;
@@ -546,10 +571,7 @@ window.Progression = (function () {
 
   function getUp() { return loadState().up || 0; }
 
-  /* ------------------------------------------------ UpgradeTree shim --
-     tank.js draws glow bands by ribbon count; game.js calls recordBattle
-     with {won, kills, carry}.  Ribbons now key off tank levels so the
-     old visual milestones keep firing on the new economy. */
+  /* ------------------------------------------------ UpgradeTree shim -- */
   var RIBBON_LEVELS = [10, 18, 25];
 
   function getRibbons(tankId) {
@@ -564,7 +586,6 @@ window.Progression = (function () {
     getXP: function (tankId) { return tankState(tankId).tanks[tankId].xp; },
     getRibbons: getRibbons,
     recordBattle: recordBattle,
-    /* legacy fields the removed 10k-XP system exposed */
     getTotalXP: function () { return 0; },
     getMilestones: function () { return []; },
     showMenu: function () {},
@@ -573,9 +594,10 @@ window.Progression = (function () {
 
   return {
     KNOBS: KNOBS, TREE: TREE, COLS: COLS, COL_TITLES: COL_TITLES, TABS: TABS,
+    CLASS_MODS: CLASS_MODS, tankClass: tankClass, nodeVisible: nodeVisible,
     tankState: tankState,
-    xpNeeded: xpNeeded, levelUpPrice: levelUpPrice, xpProgress: xpProgress,
-    buyLevel: buyLevel,
+    xpNeeded: xpNeeded, xpProgress: xpProgress,
+    claimLevel: claimLevel, buyLevel: buyLevel,
     nodeState: nodeState, nodeBought: nodeBought, buyNode: buyNode, refundTree: refundTree,
     tankStats: tankStats, defWithUpgrades: defWithUpgrades,
     recordBattle: recordBattle, getLastAward: getLastAward,

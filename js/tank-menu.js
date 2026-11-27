@@ -282,21 +282,27 @@ window.TankMenu = (function(){
      special numbers. Per-tank state lives in window.Progression.
      ============================================================ */
 
-  /* one source of truth for the XP/level block html */
+  /* Inline white gear glyph — the one currency the upgrade screen knows. */
+  function gearSvg(cls){
+    return '<svg class="' + (cls || 'tm-gear-ico') + '" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' +
+      '<circle cx="12" cy="12" r="3.2"/>' +
+      '<path d="M12 2.6v2.8M12 18.6v2.8M2.6 12h2.8M18.6 12h2.8M5.4 5.4l2 2M16.6 16.6l2 2M18.6 5.4l-2 2M7.4 16.6l-2 2"/>' +
+    '</svg>';
+  }
+
+  /* one source of truth for the XP/level block html.
+     THE ONLY CURRENCY HERE IS THE GEAR: a full XP line pays exactly one, the
+     button reads CLAIM!, and it never asks for cash or upgrade points. */
   function xpBlockHtml(tankId){
     var prog = window.Progression ? Progression.xpProgress(tankId) : null;
     if(!prog) return '<div class="tm-xp-block" id="tm-xp-block"><div class="tm-xp-text">progression unavailable</div></div>';
     var why = '';
-    if(!prog.canLevel && !prog.maxed){
-      why = prog.bank < prog.need ? 'Need ' + (prog.need - prog.bank) + ' more XP from battles'
-        : ((window.Menu && Menu.settings && Menu.settings.cash < prog.price.cash) ? 'Not enough cash'
-        : 'Not enough upgrade points');
-    }
-    return '<div class="tm-xp-block' + (prog.canLevel ? ' ready' : '') + '" id="tm-xp-block">' +
+    if(!prog.canClaim && !prog.maxed) why = 'Need ' + Math.ceil(prog.need - prog.bank) + ' more XP from battles';
+    return '<div class="tm-xp-block' + (prog.canClaim ? ' ready' : '') + '" id="tm-xp-block">' +
       '<div class="tm-xp-head">' +
         '<span class="tm-lv-badge" id="tm-lv-badge">' + (prog.maxed ? 'MAX' : 'LV ' + prog.level) + '</span>' +
-        '<span class="tm-cur-chip" title="Upgrade points"><img src="assets/rewards/upgradepoints.webp" alt=""><b id="tm-cur-up">' + fmtInt(prog.currencies.up) + '</b></span>' +
-        '<span class="tm-cur-chip tm-gold" title="Golden upgrade points"><img src="assets/rewards/goldupgradepoints.webp" alt=""><b id="tm-cur-gup">' + fmtInt(prog.currencies.gup) + '</b></span>' +
+        '<span class="tm-cur-chip tm-gear" title="Gears — one per completed XP line, 25 per tank">' + gearSvg() +
+          '<b id="tm-cur-gear">' + fmtInt(prog.gears) + '</b><i class="tm-gear-cap">/' + prog.gearCap + '</i></span>' +
       '</div>' +
       '<div class="tm-xp-track" title="' + prog.bank + ' / ' + prog.need + ' XP">' +
         '<div class="tm-xp-fill" id="tm-xp-fill" style="width:' + prog.pct.toFixed(1) + '%"><span class="tm-xp-text" id="tm-xp-text">' + prog.pct.toFixed(0) + '%</span></div>' +
@@ -304,11 +310,9 @@ window.TankMenu = (function(){
       '<div class="tm-xp-foot" id="tm-xp-foot">' +
         '<span class="tm-xp-req" id="tm-xp-req">' + fmtInt(prog.bank) + ' / ' + fmtInt(prog.need) + ' XP</span>' +
         (prog.maxed
-          ? '<span class="tm-xp-cost"><img src="assets/currency/cash.webp" alt=""> max level reached</span>'
-          : '<span class="tm-xp-cost" title="Cost of the next level">' +
-              '<img src="assets/currency/cash.webp" alt=""> ' + fmtInt(prog.price.cash) +
-              '  <img src="assets/rewards/upgradepoints.webp" alt=""> ' + fmtInt(prog.price.up) + '</span>' +
-            '<button class="tm-lvlup-btn' + (prog.canLevel ? ' ready' : '') + '" id="tm-lvlup" data-why="' + esc(why) + '"' + (prog.canLevel ? '' : ' disabled') + '>BUY LEVEL</button>') +
+          ? '<span class="tm-xp-cost">' + gearSvg('tm-gear-ico sm') + ' MAX LEVEL · ' + fmtInt(prog.gears) + ' gears</span>'
+          : '<span class="tm-xp-cost" title="A completed XP line pays one gear">' + gearSvg('tm-gear-ico sm') + ' +1 GEAR</span>' +
+            '<button class="tm-lvlup-btn' + (prog.canClaim ? ' ready' : '') + '" id="tm-lvlup" data-why="' + esc(why) + '"' + (prog.canClaim ? '' : ' disabled') + '>CLAIM!</button>') +
       '</div>' +
     '</div>';
   }
@@ -366,6 +370,10 @@ window.TankMenu = (function(){
     if(st.critPct) add('PERKS', 'Weak spot', 0, st.critPct, '% x1.75 hits');
     if(st.lifestealPct) add('PERKS', 'Leech rounds', 0, st.lifestealPct, '% of damage healed');
     if(st.execPct) add('PERKS', 'Executioner', 0, st.execPct, '% dmg vs <30% HP');
+    if(st.corrupt) add('PERKS', 'Corruption', 0, 5, 's rot after a kill');
+    if(st.fracturePct) add('PERKS', 'Fracture', 0, st.fracturePct, '% dmg per repeated hit (max 3)');
+    if(st.brittlePct) add('PERKS', 'Sunder', 0, st.brittlePct, '% extra dmg taken · 3s');
+    if(st.slipPct) add('PERKS', 'Slipstream', 0, -st.slipPct, '% dmg at top speed');
     return rows;
   }
 
@@ -457,6 +465,78 @@ window.TankMenu = (function(){
       '</div>';
   }
 
+  /* WHITE LINE ICONS ONLY (game icon rules). One path set, reused by name,
+     drawn in currentColor so a card can dim a locked icon without a second
+     asset. Corruption is the requested one: a plate that dissolves into
+     flecks from one cracked corner. */
+  var TP_ICONS = {
+    plate: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 9h8M8 13h6M8 17h4"/>',
+    layers: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M4 10h16M4 14h16"/>',
+    armor: '<path d="M12 3l7 3v6c0 4.2-3 7.2-7 9-4-1.8-7-4.8-7-9V6z"/>',
+    shield: '<path d="M12 3l7 3v6c0 4.2-3 7.2-7 9-4-1.8-7-4.8-7-9V6z"/><path d="M9 12l2 2 4-4"/>',
+    repair: '<circle cx="12" cy="12" r="8"/><path d="M12 8v8M8 12h8"/>',
+    ricochet: '<path d="M4 18h6a4 4 0 004-4V8"/><path d="M11 5l3-2.5L17 5"/><circle cx="18" cy="18" r="2"/>',
+    flag: '<path d="M6 21V4"/><path d="M6 5h10l-2 3 2 3H6"/>',
+    scav: '<path d="M5 8h14l-1.6 11H6.6z"/><path d="M9 8V6a3 3 0 016 0v2"/>',
+    core: '<path d="M12 3l7 5v8l-7 5-7-5V8z"/><circle cx="12" cy="12" r="2.4"/>',
+    track: '<rect x="4" y="7" width="16" height="10" rx="3"/><circle cx="8" cy="12" r="1.6"/><circle cx="16" cy="12" r="1.6"/>',
+    gears: '<circle cx="12" cy="12" r="3"/><path d="M12 3v2.6M12 18.4V21M3 12h2.6M18.4 12H21M5.6 5.6l1.9 1.9M16.5 16.5l1.9 1.9M18.4 5.6l-1.9 1.9M7.5 16.5l-1.9 1.9"/>',
+    turn: '<path d="M20 12a8 8 0 11-2.6-5.9"/><path d="M20 4v4h-4"/>',
+    turret: '<circle cx="10" cy="14" r="4"/><path d="M13 11l7-5"/>',
+    reverse: '<path d="M20 12H5"/><path d="M10 7l-5 5 5 5"/>',
+    grip: '<path d="M4 8h16M4 12h16M4 16h16"/>',
+    bolt: '<path d="M13 2L5 13h6l-1 9 8-11h-6z"/>',
+    turbo: '<path d="M4 12h9"/><path d="M4 8h6M4 16h6"/><path d="M14 8l6 4-6 4z"/>',
+    spring: '<path d="M4 12h3l2-4 3 8 2-4h6"/>',
+    crew: '<circle cx="9" cy="9" r="3"/><path d="M3 20a6 6 0 0112 0"/><path d="M17 8v6M14 11h6"/>',
+    blitz: '<path d="M13 2L5 13h6l-1 9 8-11h-6z"/><path d="M18 4l3 3M3 17l3 3"/>',
+    barrel: '<path d="M4 12h15"/><path d="M16 9v6M19 8v8"/>',
+    powder: '<path d="M6 18c0-4 2-6 6-6s6 2 6 6"/><path d="M12 12V5M9 6l3-3 3 3"/>',
+    sights: '<circle cx="12" cy="12" r="7"/><path d="M12 5v4M12 15v4M5 12h4M15 12h4"/>',
+    shell: '<path d="M12 3l4 6v10H8V9z"/><path d="M8 15h8"/>',
+    pen: '<path d="M4 12h12"/><path d="M12 8l4 4-4 4"/><path d="M19 5v14"/>',
+    crit: '<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2.4"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
+    reload: '<path d="M20 12a8 8 0 11-2.3-5.6"/><path d="M20 4v4h-4"/><path d="M9 12h6"/>',
+    leech: '<path d="M12 3s6 6.2 6 10a6 6 0 11-12 0c0-3.8 6-10 6-10z"/>',
+    exec: '<circle cx="12" cy="10" r="6"/><path d="M9.5 9h.01M14.5 9h.01M9.5 13h5"/><path d="M7 21l2-3M17 21l-2-3"/>',
+    he: '<circle cx="12" cy="14" r="5"/><path d="M12 3v4M9 6l3-3 3 3"/>',
+    cool: '<path d="M12 3v18M4.5 7.5l15 9M19.5 7.5l-15 9"/>',
+    skull: '<path d="M5 11a7 7 0 1114 0v3l-2 2v3H7v-3l-2-2z"/><circle cx="9.5" cy="11" r="1.4"/><circle cx="14.5" cy="11" r="1.4"/>',
+    kit: '<rect x="4" y="7" width="16" height="12" rx="2"/><path d="M9 7V5h6v2M12 11v4M10 13h4"/>',
+    sand: '<path d="M3 18h18"/><path d="M6 18c0-4 2-8 6-10 4 2 6 6 6 10"/><path d="M9 15h6"/>',
+    medkit: '<rect x="4" y="6" width="16" height="13" rx="2"/><path d="M12 9v6M9 12h6"/>',
+    angle: '<path d="M4 20h16"/><path d="M4 20L16 6"/><path d="M11 20a7 7 0 00-1.4-4.2"/>',
+    reactive: '<rect x="4" y="4" width="7" height="7" rx="1"/><rect x="13" y="4" width="7" height="7" rx="1"/><rect x="4" y="13" width="7" height="7" rx="1"/><rect x="13" y="13" width="7" height="7" rx="1"/>',
+    control: '<path d="M4 7h16M4 12h16M4 17h10"/><circle cx="17" cy="17" r="2.4"/>',
+    fort: '<path d="M4 20V9l3-2V4h3v3M14 4h3v3l3 2v11z"/><path d="M4 20h16"/>',
+    bunker: '<path d="M3 20V11l9-6 9 6v9z"/><path d="M9 20v-5h6v5"/>',
+    feather: '<path d="M20 4C11 4 5 9 4 18"/><path d="M20 4c0 8-5 12-12 12"/><path d="M8 16l-4 4"/>',
+    wind: '<path d="M3 9h11a3 3 0 100-6"/><path d="M3 14h15a3 3 0 110 6"/><path d="M3 19h7"/>',
+    fuel: '<path d="M5 21V5a2 2 0 012-2h5a2 2 0 012 2v16"/><path d="M5 12h9"/><path d="M17 8l2 2v7a2 2 0 11-4 0V9"/>',
+    sabot: '<path d="M12 3l3 5v7H9V8z"/><path d="M9 15h6"/><path d="M6 19h12"/>',
+    burst: '<path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z"/>',
+    mark: '<circle cx="12" cy="12" r="6"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>',
+    stand: '<path d="M12 21V8"/><path d="M7 21h10"/><path d="M12 8l6-3v6z"/>',
+    speed: '<path d="M4 7l4 5-4 5"/><path d="M12 7l4 5-4 5"/>',
+    frame: '<rect x="4" y="4" width="16" height="16" rx="1"/><path d="M8 4v16M16 4v16M4 8h16M4 16h16"/>',
+    wall: '<rect x="3" y="6" width="18" height="13" rx="1"/><path d="M3 12h18M9 6v6M15 12v7"/>',
+    corrupt: '<rect x="5" y="4" width="14" height="14" rx="2"/><path d="M8 8l3 3-2 1 4 4"/><path d="M17 18v2M20 20h-2M9 21h.01M13 21h.01"/>',
+    fracture: '<rect x="5" y="4" width="14" height="16" rx="2"/><path d="M12 4v5l-3 3 3 2v6"/>',
+    sunder: '<path d="M12 3l7 3v6c0 4.2-3 7.2-7 9-4-1.8-7-4.8-7-9V6z"/><path d="M12 3v18"/>',
+  };
+
+  function tpIcon(name){
+    var d = TP_ICONS[name] || TP_ICONS.gears;
+    return '<span class="tp-node-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg></span>';
+  }
+
+  function tpPips(st){
+    if(st.max < 2) return '';
+    var out = '<span class="tp-pips" aria-hidden="true">';
+    for(var i = 0; i < st.max; i++) out += '<i class="' + (i < st.bought ? 'on' : '') + '"></i>';
+    return out + '</span>';
+  }
+
   function trNodeHtml(st){
     var node = st.node;
     var cls = 'tp-node' +
@@ -464,15 +544,19 @@ window.TankMenu = (function(){
       (st.canBuy ? ' canbuy' : '') +
       (!st.reqOk ? ' locked' : '') +
       (st.bought > 0 ? ' owned' : '') +
-      (st.reserved ? ' reserved' : '');
+      (st.reserved ? ' reserved' : '') +
+      (st.custom ? ' custom' : '') +
+      (st.side ? ' side' : '') +
+      (st.final ? ' final' : '');
     var reqHtml = (st.reqOk || !st.reqText) ? '' : '<span class="tp-req">🔒 ' + esc(st.reqText) + '</span>';
     var resHtml = st.reserved ? '<span class="tp-res">HOLD: UNUSED YET</span>' : '';
     return '<div class="' + cls + '" data-node="' + st.id + '">' +
       (st.maxed ? '<span class="tp-corner" aria-hidden="true">MAX</span>' : '') +
-      '<div class="tp-node-head"><span class="tp-node-name">' + node.name + '</span>' +
+      (st.custom ? '<span class="tp-custom-tag">CUSTOM</span>' : '') +
+      '<div class="tp-node-head"><span class="tp-node-name">' + tpIcon(node.icon) + node.name + '</span>' +
         '<span class="tp-node-lvl">' + st.bought + '/' + st.max + '</span></div>' +
       '<div class="tp-node-desc">' + node.desc + '</div>' +
-      '<div class="tp-node-foot">' + reqHtml + resHtml +
+      '<div class="tp-node-foot">' + reqHtml + resHtml + tpPips(st) +
         (st.maxed ? '' : '<button class="tp-buy" data-node="' + st.id + '"' + (st.canBuy ? '' : ' disabled') + '>BUY · ' + node.cost + ' ⚙</button>') +
       '</div>' +
     '</div>';
@@ -484,15 +568,17 @@ window.TankMenu = (function(){
      and a merge as two feeding one. Links are measured from the real cards
      after they are in the DOM (drawTreeLinks), so a taller card can never
      leave a line pointing at empty space. */
-  var TG = { LANE: 196, TIER: 214, CARD: 176, PADX: 16, PADY: 38 };
+  var TG = { LANE: 206, TIER: 208, CARD: 176, PADX: 16, PADY: 44 };
   /* Horizontal mode transposes the graph: progression runs left→right (gy on
      X) while the four paths still stack top→bottom (gx on Y). Lanes are
-     tighter than tiers because a card is 176 wide but only ~150 tall. */
-  var TGH = { HX: 236, HY: 170, CARD: 176, PADX: 22, PADY: 56 };
+     narrower than tiers because a card is 176 wide but only ~150 tall. */
+  var TGH = { HX: 244, HY: 176, CARD: 176, PADX: 22, PADY: 64 };
   var RESEARCH_LAYOUT_KEY = 'tankparty_research_layout';
+  /* HORIZONTAL IS THE DEFAULT. Only an explicit 'vertical' in the save turns
+     it back, so every new player opens on the left→right path. */
   function researchHorizontal(){
-    try { return localStorage.getItem(RESEARCH_LAYOUT_KEY) === 'horizontal'; }
-    catch(e){ return false; }
+    try { return localStorage.getItem(RESEARCH_LAYOUT_KEY) !== 'vertical'; }
+    catch(e){ return true; }
   }
   function setResearchHorizontal(on){
     try { localStorage.setItem(RESEARCH_LAYOUT_KEY, on ? 'horizontal' : 'vertical'); }
@@ -505,6 +591,7 @@ window.TankMenu = (function(){
     Object.keys(T).forEach(function(id){
       var n = T[id];
       if(n.gx == null) return;
+      if(!Progression.nodeVisible(tankId, id)) return;   /* other hull classes */
       maxX = Math.max(maxX, n.gx); maxY = Math.max(maxY, n.gy);
       var st = Progression.nodeState(tankId, id);
       var merge = (n.req && n.req.length > 1)
@@ -591,26 +678,26 @@ window.TankMenu = (function(){
     return '<div class="tm-research' + (horiz ? ' horizontal' : '') + '" id="tm-research">' +
       '<div class="tr-ribbon" aria-hidden="true"></div><div class="tr-ribbon soft" aria-hidden="true"></div>' +
       '<div class="tr-head">' +
+        /* Layout switch lives in the TOP-LEFT corner; horizontal is the default. */
+        '<button class="tr-layout-toggle" id="tr-layout-toggle" title="Switch the upgrade tree between left→right and top→bottom">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true">' +
+            '<path d="M4 5h6M4 12h6M4 19h6M14 5h6M14 12h6M14 19h6" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
+            '<path d="M10 5h4M10 12h4M10 19h4" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 3" stroke-linecap="round"/>' +
+          '</svg>' +
+          '<span>' + (horiz ? 'HORIZONTAL' : 'VERTICAL') + '</span>' +
+        '</button>' +
         '<button class="tr-back" id="tr-back">◀ BACK</button>' +
         '<div class="tr-titlewrap">' +
           '<div class="tr-title">UPGRADE RESEARCH</div>' +
-          '<div class="tr-sub">' + (def ? def.name.toUpperCase() : '') + ' · PER-TANK PROGRESSION</div>' +
+          '<div class="tr-sub">' + (def ? def.name.toUpperCase() : '') + ' · ' + Progression.tankClass(tankId).toUpperCase() + ' HULL</div>' +
         '</div>' +
         '<div class="tr-meta">' +
-          '<button class="tr-layout-toggle" id="tr-layout-toggle" title="Switch the upgrade tree between the vertical chain and a left-to-right path">' +
-            '<svg viewBox="0 0 24 24" aria-hidden="true">' +
-              '<path d="M4 5h6M4 12h6M4 19h6M14 5h6M14 12h6M14 19h6" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/>' +
-              '<path d="M10 5h4M10 12h4M10 19h4" stroke="currentColor" stroke-width="1.6" stroke-dasharray="2 3" stroke-linecap="round"/>' +
-            '</svg>' +
-            '<span>' + (horiz ? 'HORIZONTAL' : 'VERTICAL') + '</span>' +
-          '</button>' +
           '<div class="tr-chips">' +
             '<span class="tr-chip">TANK LEVEL<b>' + prog.level + '</b></span>' +
-            '<span class="tr-chip" title="One per bought level — spends on tree nodes">TECH PTS<b>' + prog.tech + '</b></span>' +
-            '<button class="tr-back tr-refund" id="tr-refund" title="Remove every bought upgrade on this tank and get all its tech points back"' +
+            '<span class="tr-chip tr-chip-gear" title="Gears — one per completed XP line, 25 per tank">' + gearSvg('tm-gear-ico sm') +
+              'GEARS<b>' + prog.gears + '</b><i class="tr-chip-cap">/' + prog.gearCap + '</i></span>' +
+            '<button class="tr-back tr-refund" id="tr-refund" title="Remove every bought card on this tank and get all its gears back"' +
               (refundableTech(tankId) ? '' : ' disabled') + '>↺ REFUND ' + refundableTech(tankId) + ' ⚙</button>' +
-            '<span class="tr-chip" title="Upgrade points — from boxes and the store BANK"><img src="assets/rewards/upgradepoints.webp" alt="">UP<b>' + fmtInt(prog.currencies.up) + '</b></span>' +
-            '<span class="tr-chip" title="Golden upgrade points — one per battle win"><img src="assets/rewards/goldupgradepoints.webp" alt="">GUP<b>' + fmtInt(prog.currencies.gup) + '</b></span>' +
           '</div>' +
           superChipHtml(tankId) +
         '</div>' +
@@ -619,7 +706,9 @@ window.TankMenu = (function(){
       '<div class="tr-foot">' +
         '<span>1 DMG = 1 XP</span><span>KILL = 250 XP</span><span>HEAL = 2 XP</span>' +
         '<span>MINUTE = ' + (Progression.KNOBS.XP_PER_MIN || 25) + ' XP</span>' +
-        '<span class="tf-amber">LEVEL UP = +1 TECH POINT</span>' +
+        '<span class="tf-amber">CLAIM! = +1 GEAR</span>' +
+        '<span>' + (Progression.KNOBS.PATH_TOTAL_GEARS || 20) + ' GEARS WALK A PATH · ' +
+          (Progression.KNOBS.GEAR_CAP || 25) + ' MAX</span>' +
       '</div>' +
       '<div class="tr-ribbon soft" aria-hidden="true"></div><div class="tr-ribbon" aria-hidden="true"></div>' +
     '</div>';
@@ -630,8 +719,12 @@ window.TankMenu = (function(){
     var wrap = document.getElementById('menu-tank');
     if(!wrap) return;
     var old = document.getElementById('tm-research');
-    var keepScroll = 0;
-    if(old){ keepScroll = old.querySelector('.tr-rows').scrollTop; old.remove(); }
+    var keepScroll = 0, keepScrollX = 0;
+    if(old){
+      var oldRows = old.querySelector('.tr-rows');
+      if(oldRows){ keepScroll = oldRows.scrollTop; keepScrollX = oldRows.scrollLeft; }
+      old.remove();
+    }
     wrap.insertAdjacentHTML('beforeend', researchHtml(tankId));
     var scr = document.getElementById('tm-research');
     drawTreeLinks(scr, tankId);
@@ -642,7 +735,10 @@ window.TankMenu = (function(){
       scr.classList.add('open');
       drawTreeLinks(scr, tankId);
       var rowsEl = scr.querySelector('.tr-rows');
-      if(rowsEl && keepScroll) rowsEl.scrollTop = keepScroll;
+      if(rowsEl){
+        if(keepScroll) rowsEl.scrollTop = keepScroll;
+        if(keepScrollX) rowsEl.scrollLeft = keepScrollX;
+      }
     };
     requestAnimationFrame(reveal);
     setTimeout(reveal, 60);

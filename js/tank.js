@@ -5388,6 +5388,7 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this._updateSpawnGhost(dt, game);
 
     this._tickFieldRepairs(dt);
+    this._tickCorruption(dt, game);
     this._updateCover(world, dt);
     this._applyCamoVisual();
 
@@ -5445,6 +5446,8 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     const speedCap = d.speed
       /* Overdrive (upgrade tree): +30% top speed for a few seconds after a kill. */
       * ((this._overdriveUntil && performance.now() < this._overdriveUntil) ? 1.3 : 1)
+      /* Corruption (custom card): a rotted hull drives 8% slower for 5s. */
+      * ((this._corruptUntil && performance.now() < this._corruptUntil) ? 0.92 : 1)
       /* The tuner's speedBoost toggle, same 1.35 as the engine side. */
       * ((window.PhysicsTuner && window.PhysicsTuner.boostFor && window.PhysicsTuner.boostFor(d.id)) ? 1.35 : 1)
       * (this.superState === 'dashing' ? (d.dashSpeedMult || 3) : 1)
@@ -7806,6 +7809,38 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     this.healBy(this.maxHp * us.regenPctS / 100 * dt);
   }
 
+  /* CORRUPTION (custom card in the upgrade tree).
+
+     A kill primes the next shell; the hull that shell hits rots for 5s at 1%
+     of its max HP a second and drives 8% slower. It ticks in half-second bites
+     rather than every frame so the HP bar moves in readable steps and the
+     drain cannot be lost to a long frame.
+
+     The last tick can kill. It goes through the same death path as a shell
+     (killer credit, assists, wreck) instead of quietly zeroing hp, or a tank
+     would sit at 0 HP still shooting. */
+  _tickCorruption(dt, game){
+    if(!this._corruptUntil) return;
+    const now = performance.now();
+    if(now >= this._corruptUntil){ this._corruptUntil = 0; this._corruptBy = null; return; }
+    if(!this.alive || this.dying) return;
+    this._corruptAcc = (this._corruptAcc || 0) + dt;
+    if(this._corruptAcc < 0.5) return;
+    const span = Math.min(this._corruptAcc, 0.5);
+    this._corruptAcc = 0;
+    this.hp = Math.max(0, this.hp - this.maxHp * 0.01 * span);
+    this._drawHp();
+    if(this.hp <= 0){
+      this.alive = false;
+      const k = this._corruptBy;
+      const credit = (k && k !== this && k.alive) ? k : null;
+      if(credit) credit.kills++;
+      this._corruptUntil = 0;
+      this._payAssists(credit);
+      this._startDeath(game, credit);
+    }
+  }
+
   takeDamage(amount, fromTank, game, accumulate, noCharge){
     if(fromTank && fromTank !== this){ this._lastAttacker = fromTank; this._lastHitAt = (game && game.time) || 0; }
     if(!isFinite(amount)) return;
@@ -7849,12 +7884,49 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     /* UPGRADE-TREE PERKS (upgrade-tree.js), shooter's first, then this hull's
        armour. Only the local player's tank carries upStats. */
     const atk = (fromTank && fromTank !== this) ? fromTank.upStats : null;
+    const now = performance.now();
     if(atk){
       if(atk.lastStandPct && fromTank.hp < fromTank.maxHp * 0.35) amount *= 1 + atk.lastStandPct / 100;
       if(atk.execPct && this.hp < this.maxHp * 0.30) amount *= 1 + atk.execPct / 100;
       if(atk.critPct && Math.random() * 100 < atk.critPct) amount *= 1.75;
+
+      /* FRACTURE (custom card): repeated hits on the SAME hull in a row open a
+         seam. +2.5% per consecutive hit, at most 3, and the chain drops if the
+         next hit is on somebody else or more than 4s later. */
+      if(atk.fracturePct){
+        if(fromTank._fracTarget === this && now - (fromTank._fracAt || 0) < 4000){
+          fromTank._fracStacks = Math.min(3, (fromTank._fracStacks || 0) + 1);
+        }else{
+          fromTank._fracStacks = 0;
+          fromTank._fracTarget = this;
+        }
+        fromTank._fracAt = now;
+        amount *= 1 + atk.fracturePct / 100 * fromTank._fracStacks;
+      }
+
+      /* SUNDER (custom card): the hit exposes plating — 2% more damage from
+         EVERY source for 3s. One stack; refreshing replaces it. */
+      if(atk.brittlePct){
+        this._brittleUntil = now + 3000;
+        this._brittlePct = atk.brittlePct;
+      }
+
+      /* CORRUPTION (custom card): a kill primes the next shell. The hull it
+         lands on rots for 5s — see _tickCorruption(). */
+      if(atk.corrupt && fromTank._corruptReady){
+        fromTank._corruptReady = false;
+        this._corruptUntil = now + 5000;
+        this._corruptBy = fromTank;
+        this._corruptAcc = 0;
+      }
     }
+    if(this._brittleUntil && now < this._brittleUntil) amount *= 1 + (this._brittlePct || 0) / 100;
     if(this.upStats && this.upStats.armorPct) amount *= 1 - this.upStats.armorPct / 100;
+    /* SLIPSTREAM (custom card): a hull already at speed is a harder target. */
+    if(this.upStats && this.upStats.slipPct && this.def && this.def.speed > 0
+       && Math.abs(this.speed) >= this.def.speed * 0.7){
+      amount *= 1 - this.upStats.slipPct / 100;
+    }
     this._lastHurtAt = performance.now();
     this.hp -= amount;
     if(atk && atk.lifestealPct && fromTank.alive) fromTank.healBy(amount * atk.lifestealPct / 100);
@@ -7921,6 +7993,8 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
         if(ks && fromTank.alive){
           if(ks.scavengePct) fromTank.healBy(fromTank.maxHp * ks.scavengePct / 100);
           if(ks.overdriveS) fromTank._overdriveUntil = performance.now() + ks.overdriveS * 1000;
+          /* Corruption loads on a kill; the next shell that lands spends it. */
+          if(ks.corrupt) fromTank._corruptReady = true;
         }
       }
       this._payAssists(fromTank);
@@ -8457,6 +8531,10 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
     if(this.superState === 'cloaked' && this._applyCloakVisual) this._applyCloakVisual(false);
     this.superState = null; this.superTimer = 0; this._bigShots = 0;
     this._yawVel = 0; this._overdriveUntil = 0;
+    /* A fresh life carries none of the custom-card state of the last one. */
+    this._corruptUntil = 0; this._corruptBy = null; this._corruptAcc = 0; this._corruptReady = false;
+    this._fracTarget = null; this._fracStacks = 0; this._fracAt = 0;
+    this._brittleUntil = 0; this._brittlePct = 0;
     this.removeAt = -1;
     this._notifiedDeath = false;
     this._wreckBaseY = 0;
