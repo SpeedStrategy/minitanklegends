@@ -1052,7 +1052,11 @@
 
 @media (max-width: 820px){
   #menu-guide{ padding: 12px; }
-  .mg-shell{ width: 100%; max-height: 94vh; padding: 16px 14px 14px; border-radius: 14px; }
+  /* The shell caps its height on a phone, so it has to scroll: a 3-step
+     briefing plus the panels is taller than a landscape phone, and the GOT IT
+     button lives at the bottom of it. */
+  .mg-shell{ width: 100%; max-height: 94vh; padding: 16px 14px 14px; border-radius: 14px; overflow-y: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+  .mg-go{ min-height: 44px; }
   .mg-flow{ grid-template-columns: 1fr; gap: 8px; }
   .mg-step{ min-height: 0; padding: 10px 46px 10px 52px; }
   .mg-step-ico{ width: 32px; height: 32px; top: 10px; left: 10px; }

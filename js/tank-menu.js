@@ -714,6 +714,47 @@ window.TankMenu = (function(){
     '</div>';
   }
 
+  /* Bring the card the player is working on into view.
+
+     The tree is a canvas of roughly 2880 x 1720 units (a phone sees one
+     corner of it), so after the screen opened — and again after every buy,
+     when the frontier moves — the next upgrade could be several screens away
+     with no cue about which direction. This centres the selected card, or the
+     first buyable/next one, and does nothing at all when it is already
+     comfortably on screen, so manual panning is never fought. */
+  function showSelectedNode(scr){
+    var rows = scr && scr.querySelector('.tr-rows');
+    if(!rows || !rows.scrollTo) return;
+    /* Order of preference: the card the player picked, then anything buyable,
+       then the frontier (unlocked, not owned, not maxed). A brand-new tank has
+       no bought cards at all, so the frontier is its first root. */
+    var pickers = ['.tp-node.selected', '.tp-node.next', '.tp-node.canbuy',
+                   '.tp-node:not(.locked):not(.owned):not(.maxed)',
+                   '.tp-node:not(.locked)'];
+    var el = null;
+    for(var i = 0; i < pickers.length && !el; i++) el = rows.querySelector(pickers[i]);
+    if(!el) return;
+    var pad = 24;
+    var r = el.getBoundingClientRect();
+    var box = rows.getBoundingClientRect();
+    if(r.left >= box.left + pad && r.right <= box.right - pad &&
+       r.top >= box.top + pad && r.bottom <= box.bottom - pad) return;
+    /* Centre it in CONTENT coordinates. Rect maths has to be re-derived from
+       the live scroll offset every time and silently overshoots while the
+       layout is still settling after a re-render; offsetLeft/offsetTop are
+       the card's position inside .tr-graph (its offset parent), which is
+       exactly the coordinate space the scroll container uses. */
+    var slot = el.closest ? (el.closest('.tr-slot') || el) : el;
+    /* Instant, not smooth: a smooth scroll is driven by rAF, so in a
+       backgrounded or throttled tab it simply never runs and the tree stays
+       where it was (which is how this looked broken the first time). The jump
+       happens once, on open and after a buy — never during panning. */
+    rows.scrollTo({
+      left: slot.offsetLeft + slot.offsetWidth / 2 - rows.clientWidth / 2,
+      top:  slot.offsetTop + slot.offsetHeight / 2 - rows.clientHeight / 2
+    });
+  }
+
   function openResearch(tankId){
     if(!window.Progression) return;
     var wrap = document.getElementById('menu-tank');
@@ -739,6 +780,7 @@ window.TankMenu = (function(){
         if(keepScroll) rowsEl.scrollTop = keepScroll;
         if(keepScrollX) rowsEl.scrollLeft = keepScrollX;
       }
+      showSelectedNode(scr);
     };
     requestAnimationFrame(reveal);
     setTimeout(reveal, 60);

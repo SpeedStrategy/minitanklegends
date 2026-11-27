@@ -1113,12 +1113,18 @@ const TANKS = {
        the clearest possible "this one bursts" tell at a glance. */
     shellModel:'TL_bullet_f', shellSpin:6.0,
     mass:45, viewRange:95,
-    /* HULL AND BARREL ARE BOTH LONG-AXIS ALONG X, with the barrel pointing
-       -X. Yaw +90 therefore puts the hull nose and the muzzle on the game's
-       +Z. The old "no yaw" note was measured through the fallback barrel end,
-       which pointed +Z no matter where the real barrel was — the hull itself
-       was sideways. */
-    model:'grom', modelScale:1.2, modelYaw:90, muzzleAxis:'x', recoilMult:1.8,
+    /* THE MODEL FILE IS tl_GROM_FIX.glb, NOT grom.glb.
+
+       This said model:'grom' (with a +90 yaw meant for a renamed export that
+       never landed), so Models.probe() HEADed grom.glb / .gltf / .dae, got
+       three 404s and kept the procedural cube — the tank was a box in the
+       garage and in battle. The file that IS in mini_tank_legends_models is
+       tl_GROM_FIX, authored at 9.86 x 7.19 units and measured at 0.45
+       (0.45 x Tank's GLOBAL 2.0 lands at ~8.9 world units). At yaw 0 its
+       `firing` node already points +Z, which is the direction the game uses;
+       the +90 belongs to the export that never shipped and turns this hull
+       sideways, so there is no modelYaw here. */
+    model:'tl_GROM_FIX', modelScale:0.45, muzzleAxis:'x', recoilMult:1.8,
     /* Named groups, because the launcher is nested INSIDE the turret rather than
        being a child of the hull — an altitude split would scatter it. */
     /* Runtime names — the GLB's "Cube"/"Cube.001" arrive as "Cube"/"Cube001".

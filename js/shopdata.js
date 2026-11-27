@@ -70,6 +70,27 @@ const SHOP_DATA = {
       const m = this._migrateCurrencies(this.offers);
       if(m.changed){ this.offers = m.offers; this.saveShopFile(); }
     }
+    /* The one-a-day reset, on every load. It used to live only inside
+       refreshDaily(), which is only called when saves/shop.json fails to
+       load — so with the file present the day key was never written and
+       "Daily Free" was once per browser, ever. */
+    this.ensureDaily();
+  },
+
+  /* Roll the daily counters over when the UTC day changes. Deliberately
+     separate from refreshDaily(): that one re-picks the whole shelf, and the
+     curated deals in saves/shop.json must not be replaced by a random six
+     just because a page loaded. Returns true when the day actually rolled. */
+  ensureDaily(){
+    const dayKey = Math.floor(Date.now() / 86400000);
+    let lastKey = 0;
+    try { lastKey = parseInt(localStorage.getItem('shop_daykey') || '0', 10) || 0; } catch(e){}
+    if(dayKey === lastKey) return false;
+    try {
+      localStorage.setItem('shop_daykey', String(dayKey));
+      localStorage.setItem('shop_free_claimed', '0');
+    } catch(e){}
+    return true;
   },
 
   async _loadFromFile(){

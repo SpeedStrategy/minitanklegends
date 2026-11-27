@@ -806,3 +806,36 @@ WebGPU support already existed (Settings > renderer: Auto = WebGL 2, WebGPU opt-
 5. **Tank models**: ark/predator/hellfire/bradley/striker.glb were missing (drawn as boxes) and burst/ghost/helix.glb were stale (Ghost rendered ~5x too big against production's modelScale). All taken from production; `CONFIG.MODEL_VER` 9 -> 10 so cached copies refresh. Every tank now measures 5-11 units (Cool Buddy 10.5).
 
 Testing note: the preview pane's screenshot cannot see a WebGPU canvas; render, `toDataURL()`, and show it in an `<img>` to look at a frame. Not tested: phones, other GPU vendors, frame-time comparison under load (the pane is throttled when unfocused).
+
+---
+
+## 2026-11-27 — DEPLOY WORKFLOW (standing user instruction)
+
+Two gates, in this order. They apply to every future pass, in every session.
+
+1. **Dev push: automatic.** After a game update (any change to the files the
+   game actually runs), deploy the updated build to **`https://dev.tanklg.pages.dev`**
+   without asking. That is the user's own testing surface; they expect it to be
+   fresh. It is a Cloudflare Pages *branch* deployment, so the live game is not
+   touched by it:
+
+   ```
+   XDG_CONFIG_HOME="$APPDATA/xdg.config" npx wrangler pages deploy \
+     --project-name tanklg --branch dev --commit-dirty=true
+   ```
+
+   Run it from the project root with `wrangler.toml` present and no directory
+   argument (the toml supplies `pages_build_output_dir` and the `DB` binding;
+   a directory arg drops the `functions/` bundle). The first deploy of the
+   branch creates the `dev` alias; later deploys move it. The same build is
+   also reachable at `https://dev.tanklg.pages.dev/dev/`, which is the old
+   `/dev/` page — but the branch root is the real testing URL.
+   `https://tanklg.pages.dev/dev/` is NOT updatable on its own: it lives in the
+   production deployment (the user was told this and chose the branch alias).
+2. **Production push: only on the words "push to main".** Nothing else — not
+   a "quick verification deploy", not because the change is small, not because
+   a bug looks fixed. When they say it, the same build goes to BOTH the dev
+   branch AND `https://tanklg.pages.dev` (deploy `--branch main`).
+
+Never deploy production on your own initiative. If a change is ready and the
+user has not said "push to main", stop after the dev push and say so.

@@ -134,9 +134,13 @@
 
   const CHOICES = {
     guest: {
+      /* "gone when you close the tab" was a lie: guest progress lives in
+         localStorage (tankparty_settings / tankparty_storage) and survives
+         reloads, tab closes and restarts. What is actually true is that it
+         never leaves this browser, which is what the card says now. */
       body: 'Play right away. Battles, your garage, the shop and every tank you ' +
-            'unlock work as normal. Progress will <strong>not be saved</strong>; it ' +
-            'stays on this device and is gone when you close the tab. ' +
+            'unlock work as normal. Progress is saved <strong>on this device only</strong> ' +
+            '— it does not follow you to another browser or phone. ' +
             'Clans and real-money bundles need a free account.',
       note: 'You can make an account at any time — signing up carries this garage across with it.',
     },

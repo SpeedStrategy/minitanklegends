@@ -394,7 +394,12 @@ const Menu = {
 
 /* --- Init: entry point --- */
   _initFullscreen(){
+    /* The answer is remembered ACROSS RELOADS. This flag used to be born false
+       on every boot, so "Play anyway (not recommended)" was forgotten and the
+       card returned on every single visit. Entering fullscreen clears the key
+       again, so a player who changes their mind gets asked again. */
     this._fsDismissed = false;
+    try { this._fsDismissed = localStorage.getItem('mtl_fs_dismissed') === '1'; } catch(e){}
     this._fsF11 = false;
     const overlay = document.getElementById('menu-fullscreen-prompt');
     if(!overlay){
@@ -416,7 +421,10 @@ const Menu = {
        through here now. */
     const dismiss = (remember) => {
       overlay.classList.add('hidden');
-      if(remember !== false) this._fsDismissed = true;
+      if(remember !== false){
+        this._fsDismissed = true;
+        try { localStorage.setItem('mtl_fs_dismissed', '1'); } catch(e){}
+      }
       try { this._fullscreenFailed(null); } catch(e){}
       try { this._checkRenderingTips(); } catch(e){}
     };
@@ -434,6 +442,7 @@ const Menu = {
          first and hoping is precisely what made a rejected request look like
          a working button that had entered fullscreen. */
       this._requestFullscreen().then(() => {
+        try { localStorage.removeItem('mtl_fs_dismissed'); } catch(e){}
         dismiss();
       }).catch((err) => {
         try { this._fullscreenFailed(err && err.message); } catch(e2){}

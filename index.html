@@ -62,8 +62,8 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
-<link rel="stylesheet" href="css/style.css?v=20261127c">
-<link rel="stylesheet" href="css/ui-pro.css?v=20261127d">
+<link rel="stylesheet" href="css/style.css?v=20261127d">
+<link rel="stylesheet" href="css/ui-pro.css?v=20261127e">
   <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261121d">
   <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
 <link rel="stylesheet" href="css/results.css?v=20261121a">
@@ -974,7 +974,7 @@
                asking the player to match a number to a picture. -->
           <div class="shop-buy-item">
             <div class="shop-buy-shadow"></div>
-            <img class="shop-buy-image" id="shop-buy-image" src="" alt="">
+            <img class="shop-buy-image" id="shop-buy-image" alt="">
             <div class="shop-buy-count" id="shop-buy-count">x1</div>
           </div>
           <div class="shop-buy-name" id="shop-buy-name"></div>
@@ -1032,7 +1032,7 @@
         <div class="shop-receive-flash" id="shop-receive-flash"></div>
 
         <div class="shop-receive-reward" id="shop-receive-reward">
-          <img class="shop-receive-image" id="shop-receive-image" src="" alt="">
+          <img class="shop-receive-image" id="shop-receive-image" alt="">
         </div>
 
         <div class="shop-receive-amount" id="shop-receive-amount"></div>
@@ -2837,7 +2837,7 @@
     const GAME_SCRIPTS = [
       'js/toon.js?v=20261121b',
       'js/xray.js?v=20261008p',
-      'js/config.js?v=20261124c',
+      'js/config.js?v=20261127a',
       'js/vfx.js?v=1787330007',
       'js/fireball.js?v=20260929m',
       'js/mortar-blast.js?v=20261006a',
@@ -2894,7 +2894,7 @@
       'js/matchmaking.js?v=20261027b',
       'js/nakama-net.js?v=1787330007',
       'js/audio.js?v=20261127d',
-      'js/shopdata.js?v=20261113a',
+      'js/shopdata.js?v=20261127a',
       'js/clan-default-layout.js?v=1787330007',
       /* Offline pack. Before menu.js because the Settings -> Other panel reads
          window.OfflinePack to draw its button and progress bar; without this
@@ -2908,7 +2908,7 @@
          menu.js because _postMenuShow asks it whether this screen has an
          unseen guide. */
       'js/menu-guides.js?v=20261127b',
-      'js/menu.js?v=20261127e',
+      'js/menu.js?v=20261127f',
       'js/trophy-roadmap.js?v=20261101a',
       /* Tank Research. After menu.js because it walks Menu._COLLECTIONS and
          after config.js/TANKS for the roster; it wires itself on boot. */
@@ -2940,7 +2940,7 @@
          tank-menu.js because the reworked tank window reads window.Progression
          at render time. */
       'js/upgrade-tree.js?v=20261127a',
-      'js/tank-menu.js?v=20261127c',
+      'js/tank-menu.js?v=20261127e',
       'js/menu-editor.js?v=1787330007',
       'js/editor123.js?v=20261127e',
       'js/tank-editor.js?v=20261127a',
@@ -2970,13 +2970,13 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261127d',
+      'js/game.js?v=20261127e',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',
       'js/results.js?v=20261127a',
       'js/auth.js?v=1787330007',
-      '/js/login-gate.js?v=20261113a',
+      '/js/login-gate.js?v=20261127a',
       /* Real-money store. After auth.js because the return trip calls into Auth,
          and before menu.js because the store render asks it for the table. */
       'js/payments.js?v=20261012a',

@@ -1267,9 +1267,11 @@ class Game {
     }
     document.getElementById('perf-row-ping').textContent =
       'Ping       ' + pingStr;
-      'Ping       ' + pingStr;
     (function(){
-      var tr = document.getElementById('perfrow-transport');
+      /* perf-row-transport, with the hyphen: the row is CREATED as
+         `perf-row-transport` a few hundred lines up, so the old misspelling
+         left the P2P/relay indicator permanently blank. */
+      var tr = document.getElementById('perf-row-transport');
       if(tr){
         var t = 'P2P       --';
         try {

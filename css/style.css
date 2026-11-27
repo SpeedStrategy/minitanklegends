@@ -12476,6 +12476,26 @@ body.strategic-mode .cam-rotate-btns{ display: none !important; }
   .tr-arrow { flex-basis: 30px; }
   .tr-foot { gap: 10px; font-size: 8px; }
   .tm-stats-panel.tm-fresh { max-height: calc(100vh - 210px); }
+
+  /* Touch. The tree is ~2880 x 1720, so panning is how you move around it:
+     momentum scrolling, and the swipe stays inside the tree instead of
+     dragging the page behind it. Every control gets a 44 px thumb target. */
+  .tr-rows { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; touch-action: pan-x pan-y; }
+  .tr-back, .tr-layout-toggle, .tr-refund { min-height: 44px; }
+  .tm-research .tr-layout-toggle { min-width: 44px; justify-content: center; }
+  .tm-research .tp-buy { min-height: 44px; }
+}
+
+/* Two 176 px cards plus the arrow do not fit a 390 px phone, so the card
+   narrows until a whole step of the path is visible at once. */
+@media (max-width: 480px) {
+  .tr-head { padding: 10px 10px 4px; gap: 8px; }
+  .tr-rows { padding: 8px 8px 12px; }
+  .tm-research .tp-node { flex-basis: 158px; width: 158px; padding: 8px 9px 9px; }
+  .tr-arrow { flex-basis: 22px; }
+  .tr-foot { font-size: 7.5px; gap: 8px; }
+  .tr-chips { gap: 6px; }
+  .tr-chip { font-size: 8.5px; padding: 5px 7px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
