@@ -19,7 +19,13 @@ const checks = [
   ['game windFoliage merge',   /this\._windFoliage = gPines\.concat\(_uprightBushes(?:,\s*_planted)?\)/.test(g)],
   ['game billboard skip',      /if\(b\.noBillboard\) continue;/.test(g)],
   ['net Object.assign',        /Object\.assign\(Net, \{/.test(n)],
-  ['voting hill entry',        /id: 'hill',/.test(v)],
+  /* The roster is the user's own list as of 2026-11-27 (Kaukaz, Paperland,
+     Dreamland, Spacestation, Prototype, Town, Cargo), and every entry must
+     ship a preview render — the old check pinned `hill`, which is one of the
+     maps that was deliberately dropped. Keep this list in step with
+     MAPS_BASE in js/map-voting.js. */
+  ['voting roster + previews', ['kaukaz','paperland','dreamland','spacestation','prototype','town','cargo']
+      .every(id => v.includes("id: '" + id + "',") && v.includes('assets/maps/previews/' + id + '.webp'))],
   ['html kickers',             (/gm-card-kicker/.test(i))],
   ['html title accent',        /gm-title-accent/.test(i)],
   ['html css version bump',    /css\/style\.css\?v=2026(1018[b-z]|10(19|[23]\d)[a-z]|11\d\d[a-z])/.test(i)],
