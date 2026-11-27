@@ -12,8 +12,8 @@ Severity: **P1** = players hit it now · **P2** = a feature is broken or wrong �
 | | Count |
 |---|---|
 | P1 — players hit it now | 3 |
-| P2 — broken or wrong behaviour | 6 |
-| P3 — deploy / repo hygiene | 3 |
+| P2 — broken or wrong behaviour | 8 |
+| P3 — deploy / repo hygiene | 9 |
 | Known limits (by design, not bugs) | 2 |
 | Unverified areas (may hide bugs) | 5 |
 
@@ -172,6 +172,42 @@ parses (`node --check` is clean), so it is a runtime fault, not syntax.
 **Fix:** decide whether `/dev/` should exist at all; if yes, rebuild it from
 `js/` + a real owner-authority patch and stamp it; if no, stop publishing it.
 
+### 13. Profile statistics reset on every reload (`stats` is not whitelisted)
+
+`loadSettings()` rebuilds the settings object from a 66-key literal, and
+**`stats` is not one of the keys**. Everything written there is dropped on the
+next load:
+
+- `Menu.bumpStat()` (`js/menu.js:1093`) counts `battles`, `wins` and stamps
+  `createdAt`.
+- The play-time ticker (`js/game.js:10180`) adds `playSec` every second and
+  saves the settings every 60 s.
+- The profile card reads exactly those fields back
+  (`js/menu.js:1316-1328`).
+
+So every launch shows **0 Battles, 0 Victories, 0s play time**, and the
+"Account created" tile reads today's date for guests. This undoes the fix that
+was made for the created-date bug in `docs/bugs-history.md` #69.
+
+**Fix:** add `stats` to the `loadSettings` whitelist and to its catch fallback
+(the same way `trophyCount` and `winBoxes` were added), or move the counters to
+their own storage key.
+
+### 14. P2P host mode can never be switched on
+
+`Menu._renderNetSettings()` (`js/menu.js:3699`) starts with
+`const wrap = document.getElementById('net-settings'); if(!wrap) return;` — and
+`#net-settings` does not exist in `index.html` and is created nowhere. The
+settings screen calls the renderer, it returns immediately, so the On/Off
+control documented in its own markup never appears.
+
+Even setting the value by hand would not stick: `p2pHostFastPath` is also
+missing from the `loadSettings` whitelist, and the fast path is gated on it
+(`js/game.js:7853`), so rooms always use the relay.
+
+**Fix:** add the `#net-settings` container to the network settings section and
+whitelist `p2pHostFastPath` — or delete the dead control and the gate.
+
 ---
 
 ## P3 — deploy / repo hygiene
@@ -212,6 +248,80 @@ manifest, and add a manifest check that rejects backup/source-map files.
 runtime; they only mislead the next editor.
 
 **Fix:** point the examples at real files or delete them.
+
+### 15. The performance overlay's transport row is never filled (id typo)
+
+`js/game.js:1125` creates `<div id="perf-row-transport">`, but the updater at
+`js/game.js:1272` looks up `getElementById('perfrow-transport')` (missing
+hyphen). The row stays empty forever, so the P2P/relay indicator never shows.
+
+**Fix:** `perf-row-transport`.
+
+### 16. Duplicate no-op statement after the ping readout
+
+`js/game.js:1268-1270` is:
+
+```js
+ document.getElementById('perf-row-ping').textContent =
+   'Ping       ' + pingStr;
+   'Ping       ' + pingStr;
+```
+
+The third line is an expression statement whose value is thrown away — dead
+code left over from the transport row above, and a sign that block was edited
+with the wrong brace/indent. It costs nothing at runtime but hides the intent.
+
+**Fix:** delete the stray line.
+
+### 17. Controls and readouts wired to elements that do not exist
+
+These ids are looked up with a null guard, but no element with that id is in
+`index.html` or created by any loaded script, so the feature behind them is
+silently absent:
+
+| id | Looked up in | What never appears |
+|---|---|---|
+| `spec-exit` | `js/game.js:9237` | the spectator HUD's exit button (leaving relies on the pause menu) |
+| `night-mode-btn` | `js/menu.js:631` | the old night-mode toggle (night mode is still reachable from Settings) |
+| `btn-play-sp`, `btn-play-mp` | `js/menu.js:1691` | legacy PLAY handlers from `tank-party.html` |
+| `research-xp-total` | `js/research.js:1157` | a header XP total in the Workshop (node cards still show XP) |
+| `btn-graphics` | `js/dev-commands.js:231` | a dev-console shortcut button |
+| `dev-stage-banner` | `js/game.js:22174` | only a debug-log label on production |
+
+**Fix:** either add the missing elements or delete the dead lookups; the
+spectator one is the only one with a player-visible consequence.
+
+### 18. Style/paint ownership mirrors are dropped by the settings whitelist
+
+`js/tank-styles.js:588` and `js/shopdata.js:190` push owned styles into
+`s.ownedStyles`; `js/tank-paints.js:197` pushes packs into `s.ownedPaints`. Both
+fields are missing from `loadSettings`, so the mirror is lost on every reload.
+Ownership survives only because the per-feature keys (`tankparty_styles`,
+`tankparty_paints`) are the real stores — but the code comments promise "either
+copy counts", and any path that resets one store while trusting the mirror
+would lose a purchase.
+
+**Fix:** whitelist `ownedStyles` and `ownedPaints` (and their equipped
+companions if they are meant to mirror too), exactly like `ownedSprays`.
+
+### 19. `settings.playerColor` is read but never written or saved
+
+`js/menu.js:7760` uses `this.settings.playerColor || 0x888888`, but no code ever
+assigns or saves `playerColor`, and it is not whitelisted — the colour is
+always the grey fallback. Either a colour picker was removed without cleaning
+this up, or the intent was to mix the tank colour and it never landed.
+
+**Fix:** delete the read, or wire a real setting and whitelist it.
+
+### 20. `tpUp`/`tpGup` are written by the upgrade tree but never read
+
+`js/upgrade-tree.js:288-289` copies legacy `s.up` / `s.gup` into
+`Menu.settings.tpUp` / `tpGup`, but nothing reads those fields and they are not
+whitelisted. Since the gear rework the wallet is `tech`, so this is a leftover
+migration that silently does nothing.
+
+**Fix:** delete the two lines, or finish the migration and read them where the
+old tech balance is expected.
 
 ---
 
@@ -267,6 +377,18 @@ them as "probably fine, not proven":
 - Confirmed the production netcode is still host-authoritative
   (`CORRECT_DEADZONE`/`CORRECT_RATE` present, `applyOwnerState` absent) and that
   `offline-manifest.json` includes the `.bak`.
+- Second scan: extracted the `loadSettings()` whitelist and compared it with
+  every `settings.X` read and write in all 79 loaded scripts (found `stats`,
+  `p2pHostFastPath`, `playerColor`, `tpUp`, `tpGup`), then with the
+  `s.ownedStyles` / `s.ownedPaints` mirrors written through `loadSettings()`
+  results.
+- Cross-checked every `getElementById` in `js/` against ids present in
+  `index.html` or created by script (`spec-exit`, `night-mode-btn`,
+  `net-settings`, `research-xp-total`, `perfrow-transport`…).
+- Ran `node --check` on every script (0 failures), scanned for duplicate global
+  function names (only IIFE-local names, no collision), duplicate script
+  entries in the loader (0), dead `data-open`/`data-back` targets (0 real),
+  missing ARIA targets (0), missing manifest icons (0).
 
 Not a bug: `bump-stamps --check`, `health-check` (15/15), `deploy-gap-check`
 (286 files) and the offline-manifest check all pass on the current tree.
