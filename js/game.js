@@ -375,6 +375,32 @@ const _endCinePlan = (() => {
   return END_CINE;
 })();
 
+/* ============================================================================
+   SUPER-SLOT ICONS — SVG, not emoji.
+
+   The button used to print the emoji out of SUPER_INFO (`\u2708`, `\u{1F525}`,
+   `\u{1F6E1}`...). An emoji is a font glyph: full colour on one phone, a
+   monochrome shape on the next, a blank square on a device that ships no emoji
+   font at all — and none of them are bold enough to read at 68 px in a battle.
+
+   Each ability gets a drawn line icon instead: one 24x24 grid, white stroke,
+   2.4 width, round caps, no fill. Same visual weight as the drive/turret sticks
+   and the score icons, on every device.
+   ============================================================================ */
+const SUPER_ICON_SVG = {
+  star: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M12 3.2l2.6 5.5 6 .8-4.4 4.2 1.1 6-5.3-3-5.3 3 1.1-6L3.4 9.5l6-.8z"/></svg>',
+  airstrike: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13.5l7-2.2 2.6-7.3 2.1 1-1 6.3 6.3 2.1v2.1l-6.3-.7-1.6 5.6-2.1-1 .6-4.6-5.4 1.2z"/></svg>',
+  molotov: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.8s5.4 5.4 5.4 9.6a5.4 5.4 0 0 1-10.8 0c0-1.8.8-3.1 1.9-4.3.1 2 .9 3.1 2 3.1.2-3.3-.6-5.6 1.5-8.4z"/></svg>',
+  bush: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M4.6 19.4c0-8.4 6.4-14.2 14.8-14.2 0 8.4-5.8 14.8-14.8 14.2z"/><path d="M4.6 19.4c2.4-4.4 5.8-7 9.4-8.2"/></svg>',
+  cloak: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M5.4 20.4v-8.8a6.6 6.6 0 0 1 13.2 0v8.8l-3.3-2-3.3 2-3.3-2z"/><path d="M9.6 10.2h.02M14.4 10.2h.02"/></svg>',
+  panzers: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.8l7.4 3v5.1c0 4.9-3.1 8.3-7.4 10.3-4.3-2-7.4-5.4-7.4-10.3V5.8z"/><path d="M9 12.2l2.2 2.2 4-4"/></svg>',
+  big_shells: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M12 2.6l2 6.2 6.2 2-6.2 2-2 6.2-2-6.2-6.2-2 6.2-2z"/><path d="M18.6 16.4l.9 2.6 2.6.9-2.6.9-.9 2.6"/></svg>',
+  mine_dash: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><circle cx="10.2" cy="14.4" r="6.2"/><path d="M14.8 9.4l2.2-2.2M17.6 4.6l1.8 1.8M19.4 4.6l.02.02"/></svg>',
+  hunt: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"><path d="M13.4 2.4L5.6 13.6h5.2l-1 8 7.8-11.4h-5.2z"/></svg>',
+  nova: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.4v2.4M12 19.2v2.4M2.4 12h2.4M19.2 12h2.4M5.2 5.2l1.7 1.7M17.1 17.1l1.7 1.7M18.8 5.2l-1.7 1.7M6.9 17.1l-1.7 1.7"/></svg>'
+};
+function superIconSvg(type){ return SUPER_ICON_SVG[type] || SUPER_ICON_SVG.star; }
+
 class Game {
   constructor(){
     this.settings = Menu.settings;
@@ -17231,7 +17257,14 @@ _initMortarMarker(){
     }
     const info = t.superInfo();
     const sInfo = (typeof SUPER_INFO !== 'undefined' && SUPER_INFO[info.type]) || null;
-    _setText(btn.querySelector('.super-icon'), sInfo ? sInfo.icon : '\u2605');
+    /* Written only when the ability CHANGES: replacing innerHTML every frame
+       would throw away and rebuild the SVG sixty times a second. */
+    const iconEl = btn.querySelector('.super-icon');
+    const iconType = info.type || 'star';
+    if(iconEl && btn._iconType !== iconType){
+      btn._iconType = iconType;
+      iconEl.innerHTML = superIconSvg(iconType);
+    }
     const label = btn.querySelector('.super-label');
     const frac = info.cdTotal > 0 ? Math.min(1, info.cd / info.cdTotal) : 0;
     const cdStr = frac.toFixed(3);

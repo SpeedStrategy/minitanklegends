@@ -40,9 +40,9 @@ const MapVoting = (() => {
   /* =========================================================================
      THE ROSTER.
 
-     As shipped now: Dream, Dreamland, Signal Map, The Hill, Shooting Range,
-     Kaukaz, Spacestation, Prototype, Town. (The history below is kept because
-     it records which maps were REMOVED and why — none of their files were
+     As shipped now: Kaukaz, Paperland, Dreamland, Spacestation, Prototype,
+     Town, Cargo — and nothing else. (The history below is kept because it
+     records which maps were REMOVED and why — none of their files were
      deleted.)
 
      THE ROSTER WAS FIVE MAPS. It had been ten. Every extra card is another
@@ -99,319 +99,94 @@ const MapVoting = (() => {
      must stay — it is the Base Defend map and the only one with real bases.
      ========================================================================= */
 
+  /* THE ROSTER — seven maps, and only these seven.
+
+     Trimmed to what the game is actually built around. Each card now carries a
+     real top-down render of the model (assets/maps/previews/<id>.webp, 1600x900
+     WebP, 12-40 KB each) instead of a colour gradient, because the vote screen
+     is the first thing a player sees of a map and a gradient told them nothing
+     about it.
+
+     Nothing else changed: ids, glb paths, scales and world boundaries are the
+     numbers the maps were measured at, so saves and the mode filters keep
+     working. The models of the maps that left the roster are still in
+     assets/maps — they are one entry away from coming back. */
   const MAPS_BASE = [
     {
-      id: 'dream',
-      name: 'Dream',
-      desc: 'A dreamlike landscape with pine forests.',
-      /* UNCHANGED. Dream is one of the two survivors, so its numbers are exactly
-         what they always were: 120x an authored ~6.09 units lands at ~731. */
-      glb: 'assets/maps/TL_dream_map.glb',
+      id: 'kaukaz',
+      name: 'Kaukaz',
+      desc: 'Snowbound passes, rock cover and a flag in each base.',
+      glb: 'assets/maps/kaukaz.glb',
       scale: 120,
-      preview: null
+      worldHalf: 470,
+      /* Ten authored spawns (5 blue, 5 red) plus flag.002 / flag.003. */
+      modes: ['gladiator', 'team-deathmatch', 'stealFlag'],
+      preview: 'assets/maps/previews/kaukaz.webp'
+    },
+    {
+      id: 'paperland',
+      name: 'Paperland',
+      desc: 'Layered paper hills around two bases — Base Defend lives here.',
+      glb: 'assets/maps/TL_paperland.glb',
+      /* Scale and boundary come from GAMEMODES.baseDefend, which is the only
+         other place this map is described (glbScale 130, worldHalf 167). */
+      scale: 130,
+      worldHalf: 167,
+      modes: ['team-deathmatch', 'captureTheCircle', 'baseDefend'],
+      preview: 'assets/maps/previews/paperland.webp'
     },
     {
       id: 'dreamland',
       name: 'Dreamland',
-      desc: 'A dreamlike landscape.',
+      desc: 'Dream forests and lakes — 7 vs 7 with two flags.',
       glb: 'assets/maps/dreamland.glb',
       scale: 96,
       worldHalf: 146,
-      preview: null
-    },
-    {
-      id: 'signalmap',
-      name: 'Signal Map',
-      desc: 'Two flags. Hold both to win — whoever takes one holds it.',
-      /* NEW. The only map with more than ONE flag node, and therefore the map
-         that made capture-the-circle a multi-zone mode.
-
-         SOURCE. Arrived as a 62MB .blend ("TL_signal map.blend") at the repo
-         root, so unlike lastfrontier it was exported here rather than dropped
-         in pre-built. Blender 3.6, glTF with export_yup -- the .blend is
-         authored Z-up and the game is Y-up, and that conversion is what puts
-         the teams on Z and the ground on Y. Verified in the export rather than
-         assumed: after conversion the blue empties sit at z = -1.26, the red at
-         z = +1.29, and both flags at z = -0.003, so the teams genuinely face
-         each other across the ground plane instead of being stacked on it.
-
-         The flat "void" plane was dropped on export. Every other shipped map
-         leaves it out; it is a kill-plane helper, not arena geometry.
-
-         SIZE, AND WHY IT IS NOT OBVIOUS. The authored arena is 11.57 x 2.27 x
-         13.78 units, but the ACTION is not spread across it. All sixteen
-         markers live in a 0.95 x 2.54 slab at the centre:
-
-             blue / red   x -0.575 .. 0.371   z -1.286 .. 1.257
-             flag / flag.001                   x -0.345 .. 0.341, z -0.003
-
-         So there are two defensible scales and they differ by 2.5x:
-
-           * scale ~50 makes the whole 13.78-unit terrain a sensible arena
-             comparable to Last Frontier, but shrinks the flag-to-flag gap to
-             ~34 units. With a capture radius of 12 the two rings would be
-             barely two radii apart -- a single tank standing between them
-             would be in both at once, and "capture both" would collapse into
-             "capture once".
-
-           * scale 120 spreads the action to 305 units, which is the number
-             that matters, and puts the flags 82 units apart -- 3.4 capture
-             radii of clean ground between them, so the zones are genuinely
-             separate objectives that need holding at the same time.
-
-         120 is chosen for that reason, and it also keeps the zone-to-arena
-         proportion at 7.9%, within a whisker of Core II's 7.5%, so the ring
-         reads at the same size on this map as on the map players already know
-         how to judge distance on.
-
-         worldHalf is DECLARED rather than derived, and it is the one number
-         here worth changing first if the arena feels wrong. Derived from the
-         terrain it would be ~890 -- a 1780-unit arena whose fight is a
-         305-unit island in the middle, which would make the ring microscopic
-         and the minimap mostly scenery. 260 puts the boundary a clear margin
-         outside the furthest spawn (~165 units) so nobody is ever stopped by
-         an invisible wall during a normal fight, while keeping the arena
-         honest about where the action is. */
-      glb: 'assets/maps/TL_signal_map.glb',
-      scale: 120,
-      worldHalf: 260,
-      preview: null
-    },
-    {
-      id: 'hill',
-      name: 'The Hill',
-      desc: 'A grassy hill between pine lines — 7 vs 7 around one flag.',
-      /* NEW. Arrived pre-built (TL/TL_the hillfix.glb, exported from Blender,
-         glTF Y-up), so it needed no conversion, just a decision about scale:
-         it is copied into assets/maps under the same name it shipped with —
-         the space IS the name, and the precedent is "last frontier.glb",
-         which shipped with one and kept it.
-
-         SCALE = 120, measured with tools/glb-measure.mjs, which applies the
-         full node transform chain to every POSITION accessor and prints the
-         real extents the way glb-arena.ps1 did for core2. The authored
-         terrain is 2.884 x 2.819 units (0.423 tall), so x120 lands at
-         ~346 x 338 units — Kaukaz-sized, halfway between Core (241) and
-         Last Frontier (639).
-
-         worldHalf = 187 is the derived boundary, 346 / 2 x 1.08. It has to be
-         DECLARED because _fitWorldToMap floors every boundary at 500, and a
-         346-unit arena under that floor would let a tank drive 170 units past
-         the visible edge of the map and fall.
-
-         THE SPAWNS ARE AUTHORED, 7v7 — seven `blue` empties, seven `red`, one
-         `flag`, all found BY NAME by _parseGLBSpawns, with the two teams
-         facing each other across the y=0 line (blue cluster +Z, red cluster
-         -Z, flag at the centre). Renaming any of those nodes on a future
-         export silently drops them; see the same warning on core2.
-
-         FOLIAGE: 19 authored `Pine_2.*` trees and 19 `taiga` scrub bushes.
-         Both names ride the engine's foliage classification — which as of
-         this map reads pines as TREES (wind, no collider, no shadow map,
-         ground-shadow blobs) and taiga as BUSHES (the full bush stack:
-         camouflage, wind and contact shake, noPhysics, natural orientation,
-         instancing). See the naming-convention comment in world.js. */
-      glb: 'assets/maps/TL_the hillfix.glb',
-      scale: 120,
-      worldHalf: 187,
-      preview: null
-    },
-    {
-      id: 'shootingrange',
-      name: 'Shooting Range',
-      desc: 'Open range — 4 flags, 7 vs 7.',
-      glb: 'assets/maps/TL_shooting_range_opt.glb',
-      scale: 120,
-      worldHalf: 351,
-      captureTime: 50,
-      preview: null
-    },
-    {
-      id: 'kaukaz',
-      name: 'Kaukaz',
-      desc: 'Steal the enemy flag and run it home — 5 vs 5 capture the flag.',
-      /* BACK IN THE ROSTER, REBUILT. The old kaukaz cards were removed when the
-         vote was trimmed to five maps (see the removal table in the header);
-         this is a NEW model — assets/maps/kaukaz.glb, measured with
-         tools/glb-measure.mjs:
-
-           terrain   346 x 521 units at scale 120, floor at y ~ -42
-           markers   5 `blue` on the +x side, 5 `red` on the -x side, both
-                     clusters at z +372..430 — i.e. the teams face each other
-                     ACROSS the x axis, not the z axis
-           flags     TWO `flag` nodes, one inside each spawn cluster:
-                     flag.002 at (-88, 388) on the red side, flag.003 at
-                     (+95, 409) on the blue side
-
-         SCALE 120. Same decision as Signal Map and The Hill: it is the number
-         the whole engine's props, shells and foliage already assume, and it
-         puts the flag-to-flag distance at ~184 units — long enough that a run
-         home is a chase, not a shove.
-
-         worldHalf 470, DECLARED. Derived from the terrain it would be 640,
-         because the model's ground extends to z = 593 while every ACTION —
-         spawns and both flags — lives inside z ~ 455. A 640 boundary would
-         let a tank keep going 200 units past the last spawn marker into empty
-         scenery; 470 puts the kill boundary just past the fight (the
-         boundary-kill in Game.update runs at `world.half - 10`), and
-         _clampSpawnsToMap widens it on its own if a future export pushes a
-         spawn further out. */
-      glb: 'assets/maps/kaukaz.glb',
-      scale: 120,
-      worldHalf: 470,
-      preview: null
+      modes: ['team-deathmatch', 'captureTheCircle', 'stealFlag'],
+      preview: 'assets/maps/previews/dreamland.webp'
     },
     {
       id: 'spacestation',
       name: 'Spacestation',
-      desc: 'Knockout inside a steel station — 5 vs 5. Flags if the map has them.',
-      /* NEW. Shipped pre-built as TL/spacestation.glb (glTF, Y-up). Measured
-         in the engine itself (three.js Box3 over the loaded scene) at 2.18 x
-         1.06 x 2.15 authored units, so x120 lands at ~261 x 258 — between The
-         Hill (346) and the Circle's arena, which is the right size for a 5v5
-         knockout box.
-
-         MEASURED IN THE ENGINE, not with tools/glb-measure.mjs: that tool takes
-         each accessor's min/max and scales it, which is wrong for a node that
-         carries BOTH a non-uniform scale and a rotation — a box has to be
-         rotated corner by corner. On prototype.glb it reported 3.52 units long
-         where the loaded model is 2.05, and a boundary derived from that would
-         sit a hundred units outside the map.
-
-         SPAWNS ARE AUTHORED 5v5: five `blue` empties at x ~ +0.9 (z +0.35..+0.95)
-         and five `red` at x ~ -0.6 (z -0.55..-0.92), i.e. the teams face each
-         other across BOTH axes, not down one lane. Six `bush` nodes ride the
-         engine's bush stack as cover.
-
-         ONE `flag` AT THE ORIGIN — which is why this map is offered for Steal
-         the Flag. The mode gives a bare flag to the nearest spawn cluster and
-         auto-places the other side's flag behind its own spawns, so the map
-         plays without a second authored flag; it just loses that label.
-
-         worldHalf 152 is DECLARED, and it is the engine's own derived number:
-         the loaded box runs x -120.5..140.9, z -134.7..123.3, so the half is
-         140.9 (it is measured from the ORIGIN, not from the centre) and the
-         boundary is 140.9 x 1.08 = 152. Stated here because Gladiator sizes its
-         zone from world.half BEFORE the map loads and would otherwise see the
-         500 floor. */
+      desc: 'Steel decks and tight corners arranged around one flag.',
       glb: 'assets/maps/spacestation.glb',
       scale: 109,
       worldHalf: 138,
-      /* Knockout and Capture the Flag, which is what the brief for this map
-         said. The menu's spelling is used ('team-deathmatch'); _normMode makes
-         either spelling work regardless. */
       modes: ['team-deathmatch', 'stealFlag'],
-      preview: null
+      preview: 'assets/maps/previews/spacestation.webp'
     },
     {
       id: 'prototype',
       name: 'Prototype',
-      desc: 'Knockout and capture the flag on a test-range blockout — 5 vs 5.',
-      /* NEW. TL/prototype.glb, measured the same way (loaded scene, three.js
-         Box3): 2.13 x 0.85 x 2.05 authored units, so x120 is ~256 x 246 —
-         The Hill's footprint with a third of its height, which is what a bare
-         blockout should be.
-
-         SPAWNS: five `blue` at x ~ -0.75, five `red` at x ~ +0.8, so the teams
-         line up across x and fight down the length.
-
-         TWO FLAGS, authored as `FLAG` and `FLAG.001` (uppercase — the loader
-         lowercases names before matching, so they are found). Both sit near the
-         centre line at x 0, z 0.21 and 0.9, which lands one with each side's
-         spawn cluster: blue's nearest is FLAG (0.76 units away vs 0.81) and
-         red's is FLAG.001 (1.12 vs 1.14). That is a midfield-flag match rather
-         than a run-the-length-of-the-map one, and it is what the author drew.
-
-         The map is named Prototype and IS one: no plants, no cover set, plain
-         blockout geometry. It exists to test the two modes on, which is exactly
-         what `modes` below says.
-
-         worldHalf 140 is DECLARED, the engine's derived number again: the box
-         runs x -129.2..126.6, z -120.8..124.7, half 129.2, x 1.08 = 140. Same
-         reason as spacestation's — the 500 floor would sit far outside the
-         model, and Gladiator reads world.half before the load. */
+      desc: 'Bare test-range blockout — 5 vs 5, flags on for Steal the Flag.',
       glb: 'assets/maps/prototype.glb',
       scale: 120,
       worldHalf: 140,
       modes: ['team-deathmatch', 'stealFlag'],
-      preview: null
+      preview: 'assets/maps/previews/prototype.webp'
     },
     {
       id: 'town',
       name: 'Town',
-      desc: 'A sunlit town square — free-for-all, knockout and capture the flag.',
-      /* NEW — the first map in the roster built for THREE modes at once, and the
-         first to label its objectives by team.
-
-         MEASURED with tools/town-measure.mjs, which walks the node tree and
-         pushes every accessor min/max through the composed world matrix rather
-         than reading the accessor bounds at face value (the mistake
-         tools/glb-measure.mjs makes on a node with rotation + non-uniform
-         scale, and the reason spacestation and prototype were sized in the
-         engine instead). Authored extents: 3.095 x 1.199 x 2.078 units, i.e.
-         371 x 144 x 249 world units at scale 120 — the same footprint as Kaukaz
-         (346) and The Hill (346), which is the size every prop, shell radius and
-         tank speed in the game already assumes.
-
-         THE GROUND IS AT y = 0. Ninety vertices of the town mesh sit exactly
-         there; the single vertex cluster below it (-0.459 authored, -55 world) is
-         a pit/well the artist cut into the plaza, not the floor. That matters
-         because the spawn markers sit at y = 0.0444, i.e. 5.3 units above the
-         ground, which is the clearance _parseGLBSpawns then adds to. A tank
-         lands on the square, not inside it.
-
-         SPAWNS: five `blue` empties (z -78..-110) facing five `red` (z +76..
-         +108), so the teams face each other along Z across the square. Both
-         clusters are inside the map's own `barrier` perimeter (±120), which is
-         why nobody spawns outside the walls.
-
-         FLAGS: `blueflag` at (0, -95) and `redflag` at (0, +96) — one in each
-         spawn cluster, 191 units apart. That is Kaukaz's flag-to-flag gap (184)
-         to within a few percent, so a run home is a chase rather than a shove,
-         and it is what makes this map work for Steal the Flag. `blueflag` and
-         `redflag` are TEAM-NAMED, which the engine now understands: world.js
-         records the side with the mark, and — just as important — stops the
-         spawn classifier from reading the same names as a sixth spawn point per
-         team.
-
-         worldHalf 201 is the derived boundary (max |edge| 186.4 x 1.08), stated
-         out loud for the reason Gladiator states its own: that mode sizes its
-         zone from world.half BEFORE the map finishes loading, and an
-         undeclared boundary would be the 500 floor there — a safe area nearly
-         three times the map. The tank itself is stopped by the `barrier`
-         trimesh at ±120 long before the 201 boundary is reached, so this number
-         bounds the CAMERA and the void kill, not the fight.
-
-         `barrier` stays visible and solid: it is authored perimeter geometry,
-         the same call world.js documents for Spacestation and Prototype, and it
-         is what keeps a tank inside the town instead of driving off into the
-         void.
-
-         MORNING. The level is lit for 6-8am — a low warm key, long shadows, blue
-         ambient on the shaded faces — via World.applyMapLighting(). That is per
-         MAP rather than per mode: the same square looks the same in all three. */
+      desc: 'Sunlit square, alleys and rooftops — a flag at each end.',
       glb: 'assets/maps/town.glb',
       scale: 120,
       worldHalf: 201,
-      /* The three modes this map was designed for. Gladiator's free-for-all runs
-         on the ten authored spawn markers, Team Deathmatch on the same markers
-         split by team, and Steal the Flag on the two team flags. */
       modes: ['gladiator', 'team-deathmatch', 'stealFlag'],
-      preview: null
+      preview: 'assets/maps/previews/town.webp'
     },
     {
       id: 'cargo',
       name: 'Cargo',
-      desc: 'A cargo yard — open arena.',
+      desc: 'Container yard — open lanes between stacked containers.',
       glb: 'assets/maps/cargo.glb',
       scale: 120,
       worldHalf: 131,
-      /* Not a gladiator map: it has team spawns/bases, not the 10 gladiator
-         spawn points that mode requires. */
       modes: ['team-deathmatch', 'captureTheCircle', 'baseDefend'],
-      preview: null
+      preview: 'assets/maps/previews/cargo.webp'
     }
   ];
+
 
   /* The live roster the vote screen renders. Starts as the built-in list and
      grows with dropped-in maps (below) on every refresh. */
@@ -563,16 +338,16 @@ const MapVoting = (() => {
      around the flag-to-flag gap.
 
      So the CTF vote is the maps that ship flags: kaukaz (flag.002 + flag.003,
-     one in each base), spacestation (one central `flag`, the other side
-     auto-placed), prototype (FLAG + FLAG.001, one per side) and town
-     (`blueflag` + `redflag`, one in each spawn cluster — the only map that
-     names its flags after their teams). A map id that is renamed simply drops
-     off this list until it is renamed here too.
+     one in each base), dreamland (flag + flag.001), spacestation (one central
+     `flag`, the other side auto-placed), prototype (FLAG + FLAG.001, one per
+     side) and town (`blueflag` + `redflag`, one in each spawn cluster — the
+     only map that names its flags after their teams). A map id that is renamed
+     simply drops off this list until it is renamed here too.
 
      Every other mode takes the whole roster, minus any map that has narrowed
      itself with a `modes` array. */
   const MODE_MAPS = {
-    stealflag: ['kaukaz', 'spacestation', 'prototype', 'town'],
+    stealflag: ['kaukaz', 'dreamland', 'spacestation', 'prototype', 'town'],
   };
 
   /* MODE IDS ARE SPELLED TWO WAYS IN THIS CODEBASE, so they are compared with

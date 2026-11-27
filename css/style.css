@@ -19809,3 +19809,284 @@ body:not(.is-phone-layout) #menu-tank .tm-spray-card{
   .tm-research .tr-layout-toggle span{ display:none; }
   .tm-research .tr-layout-toggle{ padding:9px; }
 }
+
+/* ============================================================================
+   MAP SELECT 2.0 — 2026-11-27
+
+   The vote screen was a row of gradient cards: a colour told you nothing about
+   a map you had not played. Every card now opens on a real top-down render of
+   the model (assets/maps/previews/<id>.webp, 1600x900, 12-40 KB each), with the
+   name and one line of description sitting on the render itself.
+
+   Scoped under #map-vote-overlay so these rules beat the older .mv-* block
+   higher up the file without touching it (the custom-map cards that still fall
+   back to a gradient keep working).
+   ============================================================================ */
+#map-vote-overlay .mv-container{
+  width:100%;
+  max-width:1180px;
+  max-height:100vh;
+  overflow-y:auto;
+  overscroll-behavior:contain;
+  padding:clamp(14px, 2.2vw, 30px);
+}
+#map-vote-overlay .mv-header{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:8px;
+  margin:0 0 clamp(12px, 2vh, 20px);
+}
+#map-vote-overlay .mv-title{
+  font-size:clamp(20px, 3.2vw, 38px);
+  letter-spacing:3px;
+  margin:0;
+}
+#map-vote-overlay .mv-timer{
+  width:48px;
+  height:48px;
+  margin:0;
+  font-size:22px;
+  border-width:2px;
+  box-shadow:0 4px 0 #101216, 0 5px 0 #000, inset 0 0 10px rgba(0,0,0,.35);
+}
+#map-vote-overlay .mv-cards{
+  display:grid;
+  grid-template-columns:repeat(3, minmax(0, 1fr));
+  gap:clamp(8px, 1.4vw, 15px);
+  width:100%;
+  justify-content:stretch;
+  flex-wrap:nowrap;
+}
+#map-vote-overlay .mv-card{
+  flex:none;
+  max-width:none;
+  min-height:0;
+  border:2px solid #000;
+  border-radius:13px;
+  background:#0f1216;
+  box-shadow:0 5px 0 #07090b, 0 5px 0 2px #000;
+  transform:none;
+  transition:transform .16s cubic-bezier(.4,0,.2,1), box-shadow .16s cubic-bezier(.4,0,.2,1);
+}
+#map-vote-overlay .mv-card:hover{
+  transform:translateY(-3px);
+  box-shadow:0 9px 0 #07090b, 0 9px 0 2px #000, 0 16px 30px rgba(255,177,43,.22);
+}
+#map-vote-overlay .mv-card:active{
+  transform:translateY(1px);
+  box-shadow:0 3px 0 #07090b, 0 3px 0 2px #000;
+}
+#map-vote-overlay .mv-card.voted{
+  transform:translateY(-3px);
+  box-shadow:0 9px 0 #07090b, 0 9px 0 2px #000, 0 0 0 3px #ffb12b, 0 14px 34px rgba(255,177,43,.35);
+}
+#map-vote-overlay .mv-card-preview{
+  width:100%;
+  height:auto;
+  aspect-ratio:16 / 9;
+  background-color:#0b0e12;
+  background-size:cover;
+  background-position:center center;
+}
+#map-vote-overlay .mv-card-preview::after{
+  inset:0;
+  height:auto;
+  background:linear-gradient(180deg, rgba(8,10,13,0) 40%, rgba(8,10,13,.58) 68%, rgba(8,10,13,.96) 100%);
+}
+#map-vote-overlay .mv-card-info{
+  position:absolute;
+  left:0; right:0; bottom:0;
+  z-index:3;
+  padding:9px 12px 11px;
+}
+#map-vote-overlay .mv-card-name{
+  margin:0 0 2px;
+  font-size:clamp(14px, 1.25vw, 17px);
+  letter-spacing:.3px;
+  text-shadow:0 2px 0 rgba(0,0,0,.8);
+}
+#map-vote-overlay .mv-card-desc{
+  font-size:clamp(10.5px, .9vw, 12px);
+  line-height:1.35;
+  color:rgba(255,255,255,.76);
+  text-shadow:0 1px 0 rgba(0,0,0,.65);
+}
+#map-vote-overlay .mv-card-votes{
+  top:9px;
+  right:9px;
+  padding:3px 9px;
+  font-size:12px;
+  background:rgba(9,11,14,.8);
+  backdrop-filter:blur(3px);
+}
+#map-vote-overlay .mv-card.voted::after{ top:9px; left:9px; right:auto; }
+#map-vote-overlay .mv-footer{ margin-top:clamp(10px, 2vh, 20px); }
+
+@media (max-width: 900px){
+  #map-vote-overlay .mv-cards{ grid-template-columns:repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px){
+  #map-vote-overlay .mv-cards{ grid-template-columns:minmax(0, 1fr); gap:8px; }
+  #map-vote-overlay .mv-card-desc{ font-size:11px; }
+  #map-vote-overlay .mv-timer{ width:40px; height:40px; font-size:18px; }
+}
+
+/* ============================================================================
+   BATTLE CONTROLS 2.0 — 2026-11-27
+
+   The touch sticks were 117-133 px, thin amber outlines, and a knob the same
+   amber as the rest of the HUD: easy to miss with a thumb and easy to lose
+   under the map. They are twice the size now, and everything in the battle
+   control row is drawn in one language — thick black cartoon outline, white
+   and grey fill, hard offset shadow, bold white icon. No amber, no emoji.
+   ============================================================================ */
+
+/* ---- DRIVE / TURRET sticks: bigger, white, cartoon ---- */
+.joystick-container{ bottom:42px; }
+.joystick-left{ left:26px; }
+.joystick-right{ right:26px; }
+
+.joystick-container .joystick-outer{
+  border:5px solid #0b0c0e;
+  background:
+    radial-gradient(circle at 50% 36%, rgba(255,255,255,.36) 0%, rgba(255,255,255,.16) 46%, rgba(150,157,167,.24) 100%);
+  box-shadow:
+    0 0 0 3px rgba(255,255,255,.9),
+    inset 0 0 0 3px rgba(255,255,255,.92),
+    inset 0 9px 20px rgba(255,255,255,.20),
+    inset 0 -12px 24px rgba(11,12,14,.30),
+    0 9px 0 rgba(0,0,0,.55),
+    0 14px 28px rgba(0,0,0,.42);
+  backdrop-filter:blur(2px);
+}
+/* The crosshair that used to be a barely-visible amber corner: a bold white
+   plus on the ring, so where "neutral" is is obvious at a glance. */
+.joystick-container .joystick-outer::before{
+  content:'';
+  position:absolute;
+  inset:17%;
+  border-radius:50%;
+  background:
+    linear-gradient(#fff,#fff) center / 3px 32% no-repeat,
+    linear-gradient(#fff,#fff) center / 32% 3px no-repeat;
+  opacity:.45;
+  pointer-events:none;
+}
+.joystick-container .joystick-knob{
+  background:
+    radial-gradient(circle at 34% 26%, #ffffff 0%, #f5f7f9 26%, #d8dce2 58%, #a7aeb8 100%);
+  border:4px solid #0b0c0e;
+  box-shadow:
+    0 7px 0 rgba(0,0,0,.45),
+    inset 0 4px 6px rgba(255,255,255,.95),
+    inset 0 -8px 14px rgba(11,12,14,.22);
+}
+.joystick-container .joystick-knob::after{
+  content:'';
+  position:absolute;
+  inset:37%;
+  border-radius:50%;
+  background:#9aa1ab;
+  border:2px solid #0b0c0e;
+  opacity:.5;
+}
+
+/* Function labels — black-outlined white chips, same as the HUD plates. */
+#joystick-move .joystick-outer::after,
+#joystick-turret .joystick-outer::after{
+  font-family:'Fredoka',sans-serif;
+  font-size:13px;
+  font-weight:700;
+  letter-spacing:3px;
+  color:#0b0c0e;
+  background:linear-gradient(180deg,#ffffff 0%,#dfe3e8 100%);
+  border:3px solid #0b0c0e;
+  border-radius:9px;
+  box-shadow:0 4px 0 rgba(0,0,0,.55);
+  padding:2px 12px;
+  transform:translate(-50%, 14px);
+  text-shadow:none;
+  opacity:1;
+}
+
+/* Firing states: white ring to shoot, red ring to cancel — the only place a
+   colour other than white/grey is allowed, because it is a live warning. */
+#joystick-turret.stick-aim .joystick-outer{
+  border-color:#0b0c0e;
+  box-shadow:0 0 0 4px #fff, 0 9px 0 rgba(0,0,0,.55), 0 0 30px rgba(255,255,255,.65);
+}
+#joystick-turret.stick-cancel .joystick-outer{
+  background:radial-gradient(circle, rgba(255,92,92,.30) 0%, rgba(255,255,255,.16) 100%);
+  box-shadow:0 0 0 4px #ff5b5b, 0 9px 0 rgba(0,0,0,.55), 0 0 26px rgba(255,91,91,.5);
+}
+
+/* ---- Super + gear slots: white ring, dark plate, bold white icon ---- */
+#super-btn, #gear-btn{ border:3px solid #0b0c0e; }
+#super-btn{
+  background:conic-gradient(#ffffff calc((1 - var(--cd,0)) * 360deg), rgba(255,255,255,.16) 0);
+  box-shadow:
+    0 0 0 2px rgba(255,255,255,.85),
+    0 6px 0 #0b0c0e,
+    0 8px 0 rgba(0,0,0,.7);
+}
+#super-btn::before{
+  inset:12%;
+  background:linear-gradient(160deg,#4b5259 0%,#2c3138 55%,#171a1f 100%);
+  box-shadow:inset 0 3px 8px rgba(255,255,255,.18), inset 0 -7px 12px rgba(0,0,0,.55);
+}
+#gear-btn{
+  background:conic-gradient(#e8ebef calc((1 - var(--cd,0)) * 360deg), rgba(255,255,255,.14) 0);
+  box-shadow:0 0 0 2px rgba(255,255,255,.7), 0 5px 0 #0b0c0e, 0 7px 0 rgba(0,0,0,.65);
+}
+#gear-btn::before{
+  inset:12%;
+  background:linear-gradient(160deg,#474e55 0%,#2a2f36 55%,#16191d 100%);
+}
+
+.super-icon{ display:flex; align-items:center; justify-content:center; }
+.super-icon svg{
+  width:calc(var(--hud-super, 68px) * .40);
+  height:calc(var(--hud-super, 68px) * .40);
+  display:block;
+  filter:drop-shadow(0 2px 0 rgba(0,0,0,.6));
+}
+.gear-icon{ display:flex; align-items:center; justify-content:center; }
+.gear-icon svg{
+  width:calc(var(--hud-gear, 56px) * .42);
+  height:calc(var(--hud-gear, 56px) * .42);
+  display:block;
+  filter:drop-shadow(0 2px 0 rgba(0,0,0,.6));
+}
+.super-label{ color:#fff; font-weight:900; letter-spacing:.6px; text-shadow:0 2px 0 rgba(0,0,0,.8); }
+.gear-label{ color:#fff; font-weight:900; letter-spacing:.6px; text-shadow:0 1px 0 rgba(0,0,0,.8); }
+
+#super-btn.ready{
+  border-color:#fff;
+  animation:super-ready 1.6s ease-in-out infinite;
+}
+@keyframes super-ready{
+  0%,100%{ box-shadow:0 0 0 2px rgba(255,255,255,.85), 0 6px 0 #0b0c0e, 0 0 8px rgba(255,255,255,.55); }
+  50%{ box-shadow:0 0 0 3px #fff, 0 6px 0 #0b0c0e, 0 0 26px rgba(255,255,255,.95); }
+}
+#super-btn.active{ border-color:#fff; box-shadow:0 0 0 3px #fff, 0 0 18px rgba(255,255,255,.8), 0 6px 0 #0b0c0e; }
+#gear-btn.salvo{ border-color:#fff; box-shadow:0 0 0 3px #fff, 0 0 16px rgba(255,255,255,.6), 0 5px 0 #0b0c0e; }
+#gear-btn.salvo .gear-label{ color:#fff; }
+
+/* ---- Score strip + cash chip icons ---- */
+#score-strip .score-icon svg,
+#cash-indicator .cash-icon svg{
+  width:16px;
+  height:16px;
+  display:block;
+  filter:drop-shadow(0 2px 0 rgba(0,0,0,.6));
+}
+#cash-indicator .cash-icon{ display:inline-flex; align-items:center; }
+
+/* ---- Map / menu slots: the same white, bold line icons ---- */
+#minimap-btn svg, #menu-btn svg{ filter:drop-shadow(0 2px 0 rgba(0,0,0,.6)); }
+
+/* The older block dimmed EVERY card that was not the winner to 35% — which is
+   the whole screen for the entire vote, not just the reveal beat. The reveal
+   dims the losers inline from _finalize(), so the resting state is opaque. */
+#map-vote-overlay .mv-card{ opacity:1; }

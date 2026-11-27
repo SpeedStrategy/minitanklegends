@@ -63,7 +63,13 @@ class TouchJoystick {
 
     // Dynamic sizing: scale joystick to viewport, cap at desired size
     const shortSide = Math.min(window.innerWidth, window.innerHeight);
-    const joySize = Math.min(this.opts.size, Math.max(64, shortSide * 0.3));
+    /* TWICE THE OLD SIZE. The sticks capped out at 133 px (and 0.3 x the short
+       side on a phone, so ~117 px on a 390 px screen) — a thumb overshot them
+       and the ring itself was decoration you could not reliably hit. 0.54 of
+       the short side, hard-capped at the sizes in _initTouch(), gives a phone
+       ring of ~210 px while a tablet or a desktop preview still stops at the
+       cap. */
+    const joySize = Math.min(this.opts.size, Math.max(130, shortSide * 0.54));
     this.container.style.width = joySize + 'px';
     this.container.style.height = joySize + 'px';
 
@@ -629,12 +635,12 @@ class Input {
       }
 
       this._moveJoystick = new TouchJoystick('joystick-move', {
-        size: 133,
+        size: 266,
         fireOnMax: false,
       });
 
       this._turretJoystick = new TouchJoystick('joystick-turret', {
-        size: 127,
+        size: 254,
         turretFireMode: 'armedPress',
         armedThreshold: 0.98,
       });
