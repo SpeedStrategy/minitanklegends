@@ -8228,9 +8228,23 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       // The damage flash already replaced `emissive` with the flash colour and
       // scheduled a restore — prefer the true original it captured.
       const fo = this._flashOriginals ? this._flashOriginals.get(m) : null;
+      /* ...AND THE WHITE HIT-FLASH.
+
+         `flash()` paints every material 0xffffff for ~0.2 s and keeps the real
+         colour in `userData._preFlash`, because its own timer puts it back.
+         A tank that dies while that flash is in flight has its timer cancelled
+         a few lines below (`_flashUntil = 0`), so the only copy of the real
+         colour is `_preFlash` — and the snapshot used to save `m.color`, i.e.
+         WHITE. Respawn then painted the white BACK, which is the "my tank
+         turned white after I respawned" report: every tank killed within a
+         fifth of a second of being shot comes back white for the rest of the
+         round. Take the pre-flash colour when there is one, and drop the key
+         so a later flash captures the restored colour instead of this one. */
+      const pre = (m.userData && m.userData._preFlash !== undefined) ? m.userData._preFlash : null;
+      if(m.userData) delete m.userData._preFlash;
       this._deathColorBackup.push({
         m,
-        color: m.color.clone(),
+        color: new THREE.Color(pre != null ? pre : m.color.getHex()),
         emissive: fo ? fo.emissive.clone() : ((m.emissive && m.emissive.isColor) ? m.emissive.clone() : null),
         ei: fo ? fo.intensity : ((typeof m.emissiveIntensity === 'number') ? m.emissiveIntensity : null),
       });
@@ -8463,6 +8477,12 @@ this._modelYaw = (def && def.modelYaw != null) ? def.modelYaw * Math.PI / 180 : 
       m.needsUpdate = true;
     }
     this._deathColorBackup = null;
+    /* ...and make sure no flash is still in flight to repaint the fresh paint:
+       `flash()` keeps its own countdown and its own saved colours, and a hit
+       that landed while the tank was already a wreck must not win the race
+       against the respawn. */
+    this._flashUntil = 0;
+    this._flashMat = null;
     return true;
   }
 

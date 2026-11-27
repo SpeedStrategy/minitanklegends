@@ -1,5 +1,5 @@
 /* ============================================================================
-   lib-auth.js — shared account primitives for the Mini Tank Legends API.
+   lib-auth.js — shared account primitives for the Tank Legends API.
 
    Everything here is deliberately small and dependency-free. No framework, no
    ORM, no template engine. Each function is a plain async function over the

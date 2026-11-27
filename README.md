@@ -1,4 +1,4 @@
-# Mini Tank Legends — Cline build
+# Tank Legends — Cline build
 
 A browser tank game. Free to play, accounts on Cloudflare, deployed to
 `https://tanklg.pages.dev/`.

@@ -1,4 +1,4 @@
-/* Clan Registry API + Account Auth — always-on backend for Mini Tank Legends.
+/* Clan Registry API + Account Auth — always-on backend for Tank Legends.
    Clans:
    GET  /clans          -> JSON array of all clans
    POST /clans          -> upsert one clan {name, code, isHidden, owner, members, chat, chatSeq}

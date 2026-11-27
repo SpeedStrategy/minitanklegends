@@ -1,4 +1,4 @@
-# Mini Tank Legends - Bug Fixes
+# Tank Legends - Bug Fixes
 
 ## Progress
 

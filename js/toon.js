@@ -1,4 +1,4 @@
-/*  Toon-shading helpers for Mini Tank Legends
+/*  Toon-shading helpers for Tank Legends
     Provides a shared gradient map and a convenience factory for
     MeshToonMaterial so every file gets the same look.
     Falls back to MeshStandardMaterial if toon is unavailable.        */

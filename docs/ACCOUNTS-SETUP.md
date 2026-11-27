@@ -1,5 +1,5 @@
 # ============================================================================
-#  Mini Tank Legends — D1 account system, step by step
+#  Tank Legends — D1 account system, step by step
 # ============================================================================
 #
 #  Read this top to bottom the first time. It takes about 10 minutes and costs

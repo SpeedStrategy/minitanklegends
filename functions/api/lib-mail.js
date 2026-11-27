@@ -34,7 +34,7 @@
    thousands of messages per month. Every other provider would work here with a
    different fetch call and nothing else in this file would change. */
 const RESEND_ENDPOINT = 'https://api.resend.com/emails';
-const FROM_ADDRESS = 'Mini Tank Legends <accounts@resend.dev>';
+const FROM_ADDRESS = 'Tank Legends <accounts@resend.dev>';
 
 let warned = false;
 
@@ -44,7 +44,7 @@ let warned = false;
    into a 500 for the player. */
 export async function sendResetEmail(env, to, link) {
   return deliver(env, to,
-    'Reset your Mini Tank Legends password',
+    'Reset your Tank Legends password',
     [
       'Someone asked to reset the password on this account.',
       '',
@@ -59,9 +59,9 @@ export async function sendResetEmail(env, to, link) {
 
 export async function sendVerifyEmail(env, to, link) {
   return deliver(env, to,
-    'Confirm your Mini Tank Legends account',
+    'Confirm your Tank Legends account',
     [
-      'Welcome to Mini Tank Legends.',
+      'Welcome to Tank Legends.',
       '',
       'Confirm this email address so you can recover your account if you forget',
       'your password. This link expires in 24 hours:',

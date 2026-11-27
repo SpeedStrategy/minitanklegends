@@ -1,5 +1,5 @@
 /* ============================================================
-   auth.js — accounts for Mini Tank Legends.
+   auth.js — accounts for Tank Legends.
 
    WHAT CHANGED AND WHY
    --------------------

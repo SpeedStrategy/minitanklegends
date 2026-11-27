@@ -1,5 +1,5 @@
 /* ============================================================================
-   matchmaker.js — the Cloudflare Durable Object that owns a Mini Tank Legends
+   matchmaker.js — the Cloudflare Durable Object that owns a Tank Legends
    match.
 
    WHY A DURABLE OBJECT AND NOT A PLAIN WORKER
@@ -225,7 +225,7 @@ export class Lobby {
 
     /* The client opens the socket at the page's own origin, /mp. */
     if (request.headers.get('Upgrade') !== 'websocket') {
-      return new Response('Mini Tank Legends match server. Connect a WebSocket to /mp.', {
+      return new Response('Tank Legends match server. Connect a WebSocket to /mp.', {
         status: 400, headers: { 'Content-Type': 'text/plain; charset=utf-8' },
       });
     }

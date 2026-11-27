@@ -5,7 +5,7 @@
 > Numbering here (#1–#102) is referenced by commits, AGENTS.md and
 > `error-list.md`, so it is kept as it was.
 
-Every bug found while working on Mini Tank Legends (Oct 25–26, 2026), with
+Every bug found while working on Tank Legends (Oct 25–26, 2026), with
 where it was and what happened to it. Status: **Fixed**, **Open** (known, not
 fixed yet) or **Reverted** (a fix that caused problems and was rolled back).
 
@@ -184,3 +184,5 @@ myself are marked *(mine)*.
 | 105 | Two shop `<img src="">` placeholders made the browser re-request the page as an image. |
 | 106 | "Daily Free" was claimable once per browser, ever — the day reset lived in `refreshDaily()`, which never ran while `saves/shop.json` loaded. New `SHOP_DATA.ensureDaily()`. |
 | 107 | The upgrade tree was unusable on a phone: a ~2880 x 1720 canvas with no way to find the card you need. 44 px controls, momentum panning, and the working card is scrolled into view. |
+| 108 | Respawned tanks came back WHITE. `flash()` whitens every material and keeps the real colour in `userData._preFlash`; `_startDeath()` cancels that flash's restore timer but snapshotted `m.color` (white), so `_restoreDeathColors()` painted white back on the next life. |
+| 109 | A player killed in a TDM round respawned with no joysticks. `_startSpectate()` hides them and only the ordinary respawn path returned them; the round reset calls `_stopSpectate()` alone, which now restores them for a live local tank while the match runs. |

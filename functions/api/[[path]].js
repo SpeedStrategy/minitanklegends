@@ -1,5 +1,5 @@
 /* ============================================================================
-   functions/api/[[path]].js — the Mini Tank Legends account API.
+   functions/api/[[path]].js — the Tank Legends account API.
 
    DEPLOYED AS A CLOUDFLARE PAGES FUNCTION, alongside the game itself.
 

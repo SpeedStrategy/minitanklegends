@@ -44,6 +44,7 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 
 <link rel="icon" type="image/webp" href="assets/icons/favicon.webp">
+<link rel="icon" type="image/png" sizes="any" href="assets/icons/favicon.png">
 
 <!-- iOS reads PNG for the home-screen icon; a webp is ignored, which is why
      installing used to give a blank tile (and no "installed" storage priority). -->
@@ -55,8 +56,35 @@
      the two halves; the registration script is at the end of <body>. -->
 <link rel="manifest" href="manifest.json">
 <meta name="theme-color" content="#0b0c0e">
+<meta name="apple-mobile-web-app-title" content="Tank Legends">
+<meta name="application-name" content="Tank Legends">
 
-<title>Mini Tank Legends Cline</title>
+<!-- THE TANK IS THE ONE PICTURE OF THIS GAME.
+
+     A pasted link used to have no preview data at all, so Discord, WhatsApp,
+     iMessage and Telegram scraped the page for "some image" and picked
+     whatever they found first -- a coin or a cash icon from the HUD, which is
+     not the game. These tags name the tank icon explicitly, at an absolute URL
+     (scrapers do not resolve relative paths), so every link preview and every
+     share card shows the same tank as the browser tab and the home-screen app.
+     og-tank.png is the 1200x630 card built from pwa-icon-512.png. -->
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Tank Legends">
+<meta property="og:title" content="Tank Legends">
+<meta property="og:description" content="Cartoon tank battles: fight bots or players, collect tanks, climb the trophy road.">
+<meta property="og:url" content="https://tanklg.pages.dev/">
+<meta property="og:image" content="https://tanklg.pages.dev/assets/icons/og-tank.png">
+<meta property="og:image:secure_url" content="https://tanklg.pages.dev/assets/icons/og-tank.png">
+<meta property="og:image:type" content="image/png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The Tank Legends tank icon">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Tank Legends">
+<meta name="twitter:description" content="Cartoon tank battles: fight bots or players, collect tanks, climb the trophy road.">
+<meta name="twitter:image" content="https://tanklg.pages.dev/assets/icons/og-tank.png">
+
+<title>Tank Legends</title>
 
 <!-- Google Fonts: Lilita One / Fredoka / Nunito = the game's display font. DO NOT remove. -->
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -290,7 +318,7 @@
 
           <div class="fs-step">2. Tap Share <span class="fs-icon">&#x1F4E4;</span> &#8594; <strong>Add to Home Screen</strong></div>
 
-          <div class="fs-step">3. Open Mini Tank Legends from your home screen</div>
+          <div class="fs-step">3. Open Tank Legends from your home screen</div>
 
           <div class="btn btn-subtle" id="btn-ios-dismiss">Play anyway (not recommended)</div>
 
@@ -2835,7 +2863,7 @@
 
     // Game scripts, in exactly the order this page used to list them.
     const GAME_SCRIPTS = [
-      'js/toon.js?v=20261121b',
+      'js/toon.js?v=20261127a',
       'js/xray.js?v=20261008p',
       'js/config.js?v=20261127a',
       'js/vfx.js?v=1787330007',
@@ -2865,7 +2893,7 @@
          frame loop can call it from the first battle of a fresh install; every
          call site is guarded, so a stale cache without it still plays. */
       'js/motion-blur.js?v=20261119f',
-      'js/tank.js?v=20261127f',
+      'js/tank.js?v=20261127g',
       'js/tank-sprays.js?v=20261121a',
       /* Styles (cosmetics): tank.js calls TankStyles.apply once the model is
          on, so the module has to exist by the tank build — place it with the
@@ -2885,7 +2913,7 @@
          exist and the binding silently never happened. matchmaking.js also
          wires lazily on first use, so this ordering is belt and braces rather
          than the only thing holding it up. */
-      'js/session-guard.js?v=20261003b',
+      'js/session-guard.js?v=20261127a',
     'js/roster-factory.js?v=20261003a',
           /* rtc-net BEFORE net.js: net.js's tail block bridges Rtc's hooks at file scope. If it loads after net.js that 	ypeof Rtc !== 'undefined' is false forever and the direct-link layer stays dead — which is exactly how production shipped it. */
       'js/rtc-net.js?v=20261020a',
@@ -2970,12 +2998,12 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261127e',
+      'js/game.js?v=20261127f',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',
       'js/results.js?v=20261127a',
-      'js/auth.js?v=1787330007',
+      'js/auth.js?v=20261127b',
       '/js/login-gate.js?v=20261127a',
       /* Real-money store. After auth.js because the return trip calls into Auth,
          and before menu.js because the store render asks it for the table. */

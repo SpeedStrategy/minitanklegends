@@ -426,7 +426,7 @@
       if (!inBattle() && !armed) return;
       armed = true;
       e.preventDefault();
-      e.returnValue = 'Leave Mini Tank Legends? You are in a battle and will lose your place.';
+      e.returnValue = 'Leave Tank Legends? You are in a battle and will lose your place.';
       return e.returnValue;
     });
 

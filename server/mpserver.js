@@ -1,5 +1,5 @@
 /* ============================================================================
-   mpserver.js — Mini Tank Legends: game host AND authoritative match server.
+   mpserver.js — Tank Legends: game host AND authoritative match server.
 
    WHY THIS FILE EXISTS
    --------------------
@@ -1281,7 +1281,7 @@ wss.on('close', () => clearInterval(ping));
 if (require.main === module) {
   server.listen(PORT, HOST, () => {
     console.log('');
-    console.log('  Mini Tank Legends — game + match server');
+    console.log('  Tank Legends — game + match server');
     console.log('  --------------------------------------');
     console.log(`  local     http://localhost:${PORT}/`);
     console.log(`  socket    ws://localhost:${PORT}/mp`);

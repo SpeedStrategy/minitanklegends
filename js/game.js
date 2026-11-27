@@ -8831,11 +8831,26 @@ Net.sendJoinInfo(
   }
 
   _stopSpectate(){
+    const wasSpectating = this.spectate;
     this.spectate = false;
     this.spectateTarget = null;
     this._unbindSpectateKeys();
     const bar = document.getElementById('spectate-bar');
     if(bar) bar.classList.add('hidden');
+    /* HAND THE TOUCH CONTROLS BACK.
+
+       _startSpectate() takes the joysticks away (correct: a dead player has
+       nothing to drive). The ordinary respawn path used to give them back
+       itself, so this function never did — and the TDM round reset calls ONLY
+       this. A player killed in round one therefore drove round two with no
+       joysticks at all, which is exactly the "my sticks disappeared when I
+       respawned" report. Guarded on running + a live local tank so the same
+       call from leaveToMenu() (where running is already false) cannot put
+       joysticks back over the menus. */
+    if(wasSpectating && this.running && this.localTank && this.localTank.alive &&
+       this.input && this.input.setJoysticksVisible){
+      try { this.input.setJoysticksVisible(true); } catch(e){}
+    }
   }
 
   /* MANY KEYS, ONE LIST.
