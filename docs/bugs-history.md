@@ -177,3 +177,10 @@ myself are marked *(mine)*.
 | 98 | WebGPU mode: x-ray stripes drawn over the player's visible tank (no vertex bias in TSL, no stencil buffer). | Fixed |
 | 99 | WebGPU mode: explosion/spark outlines missing (onBeforeCompile ignored). Outline push baked into geometry. | Fixed |
 | 100 | Five tank models missing (box tanks) and three stale (Ghost 5x too big). Synced from production, MODEL_VER 10. | Fixed |
+| 101 | Grom had no model: `model:'grom'` while the file is `tl_GROM_FIX.glb`, so all three probes 404'd and the tank rendered as the cube placeholder. |
+| 102 | "Play anyway" on the fullscreen prompt was forgotten on every reload: the dismissal only lived in memory. |
+| 103 | The guest chooser claimed progress was "gone when you close the tab"; it is localStorage and survives. Copy corrected. |
+| 104 | The performance overlay's transport row was never filled (`perfrow-transport` typo) and a duplicate no-op statement sat after the ping readout. |
+| 105 | Two shop `<img src="">` placeholders made the browser re-request the page as an image. |
+| 106 | "Daily Free" was claimable once per browser, ever — the day reset lived in `refreshDaily()`, which never ran while `saves/shop.json` loaded. New `SHOP_DATA.ensureDaily()`. |
+| 107 | The upgrade tree was unusable on a phone: a ~2880 x 1720 canvas with no way to find the card you need. 44 px controls, momentum panning, and the working card is scrolled into view. |

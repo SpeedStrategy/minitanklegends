@@ -2,7 +2,7 @@
 
 Everything below is **known and still not fixed** in this repository
 (`C:\Users\Arijus\OneDrive\Desktop\tanklegends`, branch `main`, checked against
-commit `e6c1d98`, 2026-11-27). Only open items are here; the earlier bug history
+commit `f279a00`, 2026-11-27). Only open items are here; the earlier bug history
 (fixed, reverted and previously reported open items) is archived in
 [`docs/bugs-history.md`](docs/bugs-history.md) with its original numbers.
 
@@ -11,9 +11,9 @@ Severity: **P1** = players hit it now · **P2** = a feature is broken or wrong �
 
 | | Count |
 |---|---|
-| P1 — players hit it now | 4 |
-| P2 — broken or wrong behaviour | 9 |
-| P3 — deploy / repo hygiene | 11 |
+| P1 — players hit it now | 3 |
+| P2 — broken or wrong behaviour | 8 |
+| P3 — deploy / repo hygiene | 7 |
 | Known limits (by design, not bugs) | 2 |
 | Unverified areas (may hide bugs) | 5 |
 
@@ -93,36 +93,6 @@ easy to miss in a console nobody opens.
 message, and/or report it to the crash guard, so a frozen match is visible
 instead of looking like lag.
 
-### 21. Grom has no model: the tank renders as the placeholder box
-
-`js/config.js:1121` gives Grom `model:'grom'`, but the file on disk is
-`mini_tank_legends_models/tl_GROM_FIX.glb`. Nothing maps one name to the other —
-`Models.load()` builds `CONFIG.MODEL_DIR + name + ext` and `Models.probe()` HEADs
-`.glb`, `.gltf`, `.dae` — so all three probes fail and the tank keeps the
-procedural cube body.
-
-Verified in a local browser (boot → Ready!):
-
-- network: `HEAD mini_tank_legends_models/grom.glb` 404, `.gltf` 404, `.dae` 404
-  (three of the four console 404s on a normal load);
-- `Models._available.grom === false`;
-- `Models.hasModel('grom') === false`;
-- `await Models.load('grom') === null`.
-
-Grom is not a corner case: it is `unlockedTanks` by default
-(`js/config.js:1767`) and sits in collection 1 slot 5 (`js/menu.js:4106`), so a
-new player meets a cube on the collection path.
-
-`cf-dist/js/config.js` still carries the working pair
-`model:'tl_GROM_FIX', modelScale:0.45` while the root has
-`model:'grom', modelScale:1.2`, so this looks like a rename that only landed on
-the config side. `js/tank.js:3855` also still special-cases
-`def.model === 'grom'`, which is why the rename looked complete.
-
-**Fix:** restore `model:'tl_GROM_FIX'` (and the `0.45` scale the file was
-measured at), or rename the GLB to `grom.glb` and re-measure `modelScale` — the
-1.2 value is 2.7× the scale the mesh actually needs.
-
 ---
 
 ## P2 — broken or wrong behaviour
@@ -147,15 +117,6 @@ backdrop requests a missing image.
 
 **Fix:** ship the image, or clear the default so the shop falls back to its
 built-in background.
-
-### 6. Two empty `<img src="">` placeholders
-
-`#shop-buy-image` and `#shop-receive-image` in `index.html` have `src=""`. Some
-browsers treat that as a relative URL and re-request the page as an image; until
-JS fills them they show as broken/hidden images.
-
-**Fix:** use `hidden` with no `src` attribute (or a 1×1 transparent data URI)
-and reveal them when the real source is set.
 
 ### 7. Ten scripts are loaded by nothing; two features are silently dead
 
@@ -240,43 +201,22 @@ whitelist `p2pHostFastPath` — or delete the dead control and the gate.
 
 ---
 
-### 22. The store's "New deals in 6h 31m" is never true — the shelf never rotates
+### 22. The "ROTATING SHOP" shelf never rotates
 
-The store advertises a rotating shelf and a daily free claim
-(`Menu._updateShopTimer`, `shopdata.js:FREE_OFFER`), but the function that does
-both is effectively unreachable:
+`Menu._updateShopTimer()` counts down to midnight under a "ROTATING SHOP"
+heading, and `shopdata.js` keeps a weighted `_pickWeighted(ALL_DEALS, 6)`
+ready for the day the shelf changes — but `refreshDaily()` is only called when
+`saves/shop.json` fails to load, so with the file present the shelf is a fixed
+snapshot of all 15 deals that never moves. Verified live before the fix:
+`shop_daykey` was null while 15 offers were shown.
 
-```js
-init(){
-  this._loadShopFile();
-  if(!this._loaded || !this.offers.length){
-    this._loadFromFile().catch(() => {}).then(loaded => {
-      if(!loaded) this.refreshDaily();   // <-- only on a MISSING shop file
-    });
-  }
-```
+The one-a-day reset that lived in the same function **is fixed** (2026-11-27):
+`SHOP_DATA.ensureDaily()` now runs on every init, writes `shop_daykey` and
+re-arms `shop_free_claimed`, so "Daily Free" really is daily.
 
-`refreshDaily()` is the only code that sets `shop_daykey` and resets
-`shop_free_claimed` to `'0'`, and it is also the only caller of
-`_pickWeighted()`. Because `saves/shop.json` ships and parses, `_loaded` is
-true, so the branch never runs. The only other caller of `refreshDaily()` in
-the repo is the shop editor (`js/editor123.js:6249`).
-
-Verified in a local browser after opening the STORE screen: the header said
-"New deals in 6h 31m", while
-
-- `SHOP_DATA._loaded === true`, `SHOP_DATA.offers.length === 15` (the static
-  file, not a daily pick of 6);
-- `localStorage.shop_daykey === null` — `refreshDaily()` has never run in this
-  browser;
-- `localStorage.shop_free_claimed === null`, so the first "Daily Free 100 cash"
-  works once and then `isFreeClaimed()` stays true **for ever**: the reset lives
-  in the same unreachable function.
-
-Two symptoms, one cause. Either the curated `saves/shop.json` is the intended
-shelf — then delete the timer and the "rotating" copy — or `refreshDaily()` must
-be called on load when the day key has changed (and the curated file is only a
-fallback).
+Still open: either roll the shelf on the day key (and persist it), or drop the
+timer and the "rotating" copy, so the screen stops promising a refresh that
+never comes.
 
 ---
 
@@ -319,30 +259,6 @@ runtime; they only mislead the next editor.
 
 **Fix:** point the examples at real files or delete them.
 
-### 15. The performance overlay's transport row is never filled (id typo)
-
-`js/game.js:1125` creates `<div id="perf-row-transport">`, but the updater at
-`js/game.js:1272` looks up `getElementById('perfrow-transport')` (missing
-hyphen). The row stays empty forever, so the P2P/relay indicator never shows.
-
-**Fix:** `perf-row-transport`.
-
-### 16. Duplicate no-op statement after the ping readout
-
-`js/game.js:1268-1270` is:
-
-```js
- document.getElementById('perf-row-ping').textContent =
-   'Ping       ' + pingStr;
-   'Ping       ' + pingStr;
-```
-
-The third line is an expression statement whose value is thrown away — dead
-code left over from the transport row above, and a sign that block was edited
-with the wrong brace/indent. It costs nothing at runtime but hides the intent.
-
-**Fix:** delete the stray line.
-
 ### 17. Controls and readouts wired to elements that do not exist
 
 These ids are looked up with a null guard, but no element with that id is in
@@ -382,40 +298,6 @@ always the grey fallback. Either a colour picker was removed without cleaning
 this up, or the intent was to mix the tank colour and it never landed.
 
 **Fix:** delete the read, or wire a real setting and whitelist it.
-
-### 23. "Play anyway" on the fullscreen prompt is forgotten on every reload
-
-`Menu._initFullscreen()` sets `this._fsDismissed = false` on every boot, and the
-only persistence is that in-memory flag (`js/menu.js:397`). The intent is
-clearly to remember the choice — the comment above `dismiss()` describes the
-"I dismissed it and it came back" complaint — but that fix only covers resizes
-within one page load.
-
-Verified: `#btn-dismiss-fullscreen` ("Play anyway (not recommended)") was
-clicked, and the card was back on screen after every reload of the page. For a
-player who never wants fullscreen this is a modal on every visit, on top of the
-first-run screens.
-
-**Fix:** store the dismissal (`localStorage` key, cleared by "Enter
-Fullscreen" succeeding), or drop the prompt once it has been answered.
-
-### 24. The guest screen says progress is lost when the tab closes — it is not
-
-The chooser's guest card reads: "Progress will **not be saved**; it stays on
-this device and is gone when you close the tab." The second half is false and
-contradicts the first: guest progress lives in `tankparty_settings` /
-`tankparty_storage` in `localStorage` and survives reloads, tab closes and
-browser restarts (`js/login-gate.js:242-271` writes only `mtl_guest` and
-`mtl_choice_made`; nothing clears the save). The same card also offers the
-sign-up path that "carries this garage across", which only makes sense because
-the garage is still there.
-
-Verified in a local browser: chose Guest, played through the menus, reloaded —
-`tankparty_settings` (with cash, unlocks and stats) was still present and the
-game opened straight into the menu.
-
-**Fix:** say what is true — progress is saved on this device only, and does not
-follow the player to another browser or device.
 
 ### 25. `tpUp`/`tpGup` are written by the upgrade tree but never read
 
