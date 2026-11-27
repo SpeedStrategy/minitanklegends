@@ -2,7 +2,7 @@
 
 Everything below is **known and still not fixed** in this repository
 (`C:\Users\Arijus\OneDrive\Desktop\tanklegends`, branch `main`, checked against
-commit `0d2b4d9`, 2026-11-27). Only open items are here; the earlier bug history
+commit `e6c1d98`, 2026-11-27). Only open items are here; the earlier bug history
 (fixed, reverted and previously reported open items) is archived in
 [`docs/bugs-history.md`](docs/bugs-history.md) with its original numbers.
 
@@ -11,9 +11,9 @@ Severity: **P1** = players hit it now · **P2** = a feature is broken or wrong �
 
 | | Count |
 |---|---|
-| P1 — players hit it now | 3 |
-| P2 — broken or wrong behaviour | 8 |
-| P3 — deploy / repo hygiene | 9 |
+| P1 — players hit it now | 4 |
+| P2 — broken or wrong behaviour | 9 |
+| P3 — deploy / repo hygiene | 11 |
 | Known limits (by design, not bugs) | 2 |
 | Unverified areas (may hide bugs) | 5 |
 
@@ -92,6 +92,36 @@ easy to miss in a console nobody opens.
 **Fix (suggested):** show a small on-screen "battle error" toast with the first
 message, and/or report it to the crash guard, so a frozen match is visible
 instead of looking like lag.
+
+### 21. Grom has no model: the tank renders as the placeholder box
+
+`js/config.js:1121` gives Grom `model:'grom'`, but the file on disk is
+`mini_tank_legends_models/tl_GROM_FIX.glb`. Nothing maps one name to the other —
+`Models.load()` builds `CONFIG.MODEL_DIR + name + ext` and `Models.probe()` HEADs
+`.glb`, `.gltf`, `.dae` — so all three probes fail and the tank keeps the
+procedural cube body.
+
+Verified in a local browser (boot → Ready!):
+
+- network: `HEAD mini_tank_legends_models/grom.glb` 404, `.gltf` 404, `.dae` 404
+  (three of the four console 404s on a normal load);
+- `Models._available.grom === false`;
+- `Models.hasModel('grom') === false`;
+- `await Models.load('grom') === null`.
+
+Grom is not a corner case: it is `unlockedTanks` by default
+(`js/config.js:1767`) and sits in collection 1 slot 5 (`js/menu.js:4106`), so a
+new player meets a cube on the collection path.
+
+`cf-dist/js/config.js` still carries the working pair
+`model:'tl_GROM_FIX', modelScale:0.45` while the root has
+`model:'grom', modelScale:1.2`, so this looks like a rename that only landed on
+the config side. `js/tank.js:3855` also still special-cases
+`def.model === 'grom'`, which is why the rename looked complete.
+
+**Fix:** restore `model:'tl_GROM_FIX'` (and the `0.45` scale the file was
+measured at), or rename the GLB to `grom.glb` and re-measure `modelScale` — the
+1.2 value is 2.7× the scale the mesh actually needs.
 
 ---
 
@@ -210,6 +240,46 @@ whitelist `p2pHostFastPath` — or delete the dead control and the gate.
 
 ---
 
+### 22. The store's "New deals in 6h 31m" is never true — the shelf never rotates
+
+The store advertises a rotating shelf and a daily free claim
+(`Menu._updateShopTimer`, `shopdata.js:FREE_OFFER`), but the function that does
+both is effectively unreachable:
+
+```js
+init(){
+  this._loadShopFile();
+  if(!this._loaded || !this.offers.length){
+    this._loadFromFile().catch(() => {}).then(loaded => {
+      if(!loaded) this.refreshDaily();   // <-- only on a MISSING shop file
+    });
+  }
+```
+
+`refreshDaily()` is the only code that sets `shop_daykey` and resets
+`shop_free_claimed` to `'0'`, and it is also the only caller of
+`_pickWeighted()`. Because `saves/shop.json` ships and parses, `_loaded` is
+true, so the branch never runs. The only other caller of `refreshDaily()` in
+the repo is the shop editor (`js/editor123.js:6249`).
+
+Verified in a local browser after opening the STORE screen: the header said
+"New deals in 6h 31m", while
+
+- `SHOP_DATA._loaded === true`, `SHOP_DATA.offers.length === 15` (the static
+  file, not a daily pick of 6);
+- `localStorage.shop_daykey === null` — `refreshDaily()` has never run in this
+  browser;
+- `localStorage.shop_free_claimed === null`, so the first "Daily Free 100 cash"
+  works once and then `isFreeClaimed()` stays true **for ever**: the reset lives
+  in the same unreachable function.
+
+Two symptoms, one cause. Either the curated `saves/shop.json` is the intended
+shelf — then delete the timer and the "rotating" copy — or `refreshDaily()` must
+be called on load when the day key has changed (and the curated file is only a
+fallback).
+
+---
+
 ## P3 — deploy / repo hygiene
 
 ### 10. Deploy still ships the whole repository root
@@ -313,7 +383,41 @@ this up, or the intent was to mix the tank colour and it never landed.
 
 **Fix:** delete the read, or wire a real setting and whitelist it.
 
-### 20. `tpUp`/`tpGup` are written by the upgrade tree but never read
+### 23. "Play anyway" on the fullscreen prompt is forgotten on every reload
+
+`Menu._initFullscreen()` sets `this._fsDismissed = false` on every boot, and the
+only persistence is that in-memory flag (`js/menu.js:397`). The intent is
+clearly to remember the choice — the comment above `dismiss()` describes the
+"I dismissed it and it came back" complaint — but that fix only covers resizes
+within one page load.
+
+Verified: `#btn-dismiss-fullscreen` ("Play anyway (not recommended)") was
+clicked, and the card was back on screen after every reload of the page. For a
+player who never wants fullscreen this is a modal on every visit, on top of the
+first-run screens.
+
+**Fix:** store the dismissal (`localStorage` key, cleared by "Enter
+Fullscreen" succeeding), or drop the prompt once it has been answered.
+
+### 24. The guest screen says progress is lost when the tab closes — it is not
+
+The chooser's guest card reads: "Progress will **not be saved**; it stays on
+this device and is gone when you close the tab." The second half is false and
+contradicts the first: guest progress lives in `tankparty_settings` /
+`tankparty_storage` in `localStorage` and survives reloads, tab closes and
+browser restarts (`js/login-gate.js:242-271` writes only `mtl_guest` and
+`mtl_choice_made`; nothing clears the save). The same card also offers the
+sign-up path that "carries this garage across", which only makes sense because
+the garage is still there.
+
+Verified in a local browser: chose Guest, played through the menus, reloaded —
+`tankparty_settings` (with cash, unlocks and stats) was still present and the
+game opened straight into the menu.
+
+**Fix:** say what is true — progress is saved on this device only, and does not
+follow the player to another browser or device.
+
+### 25. `tpUp`/`tpGup` are written by the upgrade tree but never read
 
 `js/upgrade-tree.js:288-289` copies legacy `s.up` / `s.gup` into
 `Menu.settings.tpUp` / `tpGup`, but nothing reads those fields and they are not
@@ -341,15 +445,21 @@ old tech balance is expected.
 These were changed or claimed working but not seen working end-to-end. Treat
 them as "probably fine, not proven":
 
-1. **Upgrade screen rework (2026-11-27)** — the 20-gear maze tree, horizontal
-   layout toggle, class-locked cards and custom cards were verified by a Node
-   harness (20 gears on every path for every hull, 25-gear cap, class
-   visibility) and `node --check` only. Nobody has looked at the rendered screen
-   since.
-2. **First-visit guides (2026-11-27)** — Store / Collections / Missions / Codes
-   overlays and the Workshop auto-help were checked with a DOM-stub harness
-   (data, word budget, wiring) but never rendered. Animation timing, the
-   white-on-gold store pill and the phone layout are unconfirmed.
+1. **Upgrade screen rework (2026-11-27)** — now rendered once in a local
+   browser (735×800): `#tm-research` opens from UPGRADE with 63 `.tp-node`
+   cards, the gear chip reads `GEARS 0/25`, CLAIM! is disabled with
+   "Need 250 more XP from battles", and `#tr-layout-toggle` flipped
+   `horizontal` → `vertical`, re-rendered all 63 cards and persisted
+   `tankparty_research_layout`. Still unconfirmed: the 20-gear walk clicked
+   through in the UI, class-locked cards on a hull other than coolbuddy, and
+   the phone layout.
+2. **First-visit guides (2026-11-27)** — now rendered in a local browser for
+   Store (3 steps + 3 chips + GOT IT in a `dialog`), Collections ("YOUR
+   TANKS"), Missions ("MISSIONS") and Codes ("REDEEM CODES"), each with its
+   `mtl_guide_v1_<id>` flag written on open, and the reopen pills
+   (`[data-guide]`) re-open the matching guide. The Workshop auto-help appears
+   ~1.2 s after the entry wipe. Still unconfirmed: phone layout and the
+   white-on-gold store pill's contrast.
 3. **Multiplayer** — no end-to-end test since the October rework; needs the
    match server and two devices (also blocks P1 #2).
 4. **WebGPU** — verified on one NVIDIA adapter on desktop only; phones, Intel /
@@ -389,6 +499,23 @@ them as "probably fine, not proven":
   function names (only IIFE-local names, no collision), duplicate script
   entries in the loader (0), dead `data-open`/`data-back` targets (0 real),
   missing ARIA targets (0), missing manifest icons (0).
+- Third scan — **a real browser, not a harness.** Served the working tree with
+  `python -m http.server 8123` and opened it in the preview browser: boot reached
+  `Ready!` with 92 scripts and `typeof Game/Net/Rtc/Tank/Menu` all defined. Then
+  clicked through the first-run screens (login chooser → Guest, tutorial SKIP,
+  "Play anyway"), the four guide menus, the Workshop, Clans and the store, and
+  opened the tank menu's UPGRADE screen. Console held exactly four 404s: the
+  three `grom` model probes (#21) and `api/maps/custom` (#4). Findings from that
+  pass are #21, #22, #23, #24; the guide and upgrade-screen claims in
+  "Unverified areas" were upgraded to "rendered".
+- The store pass compared what the screen says ("New deals in 6h 31m", "Daily
+  Free … Claim") with `SHOP_DATA` state in the live page: `_loaded` true, 15
+  offers from `saves/shop.json`, `shop_daykey` null, `shop_free_claimed` null —
+  which is how #22 was pinned down.
+- Confirmed #21 at three levels instead of inferring it from the config: the
+  boot network log (three 404s for `grom.glb`/`.gltf`/`.dae`),
+  `Models.hasModel('grom') === false`, and `await Models.load('grom') === null`
+  in the running page.
 
 Not a bug: `bump-stamps --check`, `health-check` (15/15), `deploy-gap-check`
 (286 files) and the offline-manifest check all pass on the current tree.
