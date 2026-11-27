@@ -1,0 +1,179 @@
+# Bugs found — historical record
+
+> This is the archive of every bug found up to 2026-11-26, including the ones
+> that are fixed. **The current open list lives in [`../bugs.md`](../bugs.md).**
+> Numbering here (#1–#102) is referenced by commits, AGENTS.md and
+> `error-list.md`, so it is kept as it was.
+
+Every bug found while working on Mini Tank Legends (Oct 25–26, 2026), with
+where it was and what happened to it. Status: **Fixed**, **Open** (known, not
+fixed yet) or **Reverted** (a fix that caused problems and was rolled back).
+
+Most were already in the game before these sessions; the few I introduced
+myself are marked *(mine)*.
+
+## Matches and game modes
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 1 | Bots never fired at anyone in any team mode: the "is this an ally?" check compared a bot's team with **itself** (`me.team === me.team`), so every tank looked like a teammate. Every match ended 0 damage / 0 kills. | `js/bot.js` `_sweep` | Fixed |
+| 2 | Bots had no objective in Capture the Circle — with no enemy in sight they wandered randomly, so teams never met and nobody stood in the zone. | `js/bot.js` | Fixed |
+| 3 | Base Defend bots froze: `const target` was reassigned to the enemy base, which threw on every think, and the error was swallowed. | `js/bot.js` `decide` | Fixed |
+| 4 | Base Defend bots treated the base like a tank (look for cover, peek, hold) and never advanced on it. | `js/bot.js` | Fixed |
+| 5 | Tanks spawned outside the map's kill boundary on Last Frontier (spawns at x≈-450, boundary 345) and Core II — two-thirds of the field died on every respawn. | `js/game.js` `_fitWorldToMap`, `js/map-voting.js` | Fixed |
+| 6 | Huge terrain pieces (hills, platforms up to 128×128) were registered as solid "cover", blocking bots' line of sight and paths across the middle of Paperland. | `js/world.js` | Fixed |
+| 7 | Bots pathed straight into cliffs — the navigation grid had no idea of ground height (The Hill's plateau). | `js/bot-nav.js` | Fixed |
+| 8 | Bots got stuck on props and kept ramming the same spot. | `js/bot.js` | Fixed |
+| 9 | Bots stalked enemies they could no longer see instead of going for the zone on the bigger maps. | `js/bot.js` | Fixed |
+| 10 | Bots never used their super abilities — supers only ran for the player. | `js/game.js` `_updateSupers` | Fixed |
+| 11 | Every super could be used **once per match**: its `'done'` state was never cleared and blocked reactivation. | `js/tank.js` `activateSuper`, `js/game.js` | Fixed |
+| 12 | Double's Minefield and Inferno's Molotov dropped an **airstrike** instead — the airstrike branch caught every targeting super. | `js/game.js` | Fixed |
+| 13 | Minefield never started its cooldown (hidden by bug 11). | `js/game.js` | Fixed |
+| 14 | Duplicate bot names on one scoreboard (two "Red Hellcat"s). | `js/game.js` | Fixed |
+| 15 | PLAY did nothing after the first match: leaving a match wiped PLAY's click handler. | `js/menu.js` `_hidePlayCountdown` | Fixed |
+| 16 | Endless "SEARCHING" when the match server was unreachable: a socket still *connecting* counted as connected. | `js/net.js` `_open` | Fixed |
+| 17 | Escape opened the pause menu but could never close it. | `js/menu.js` | Fixed |
+| 18 | A won Capture the Circle / Base Defend match was always recorded as a **loss** (no golden point, no box). | `js/game.js` | Fixed |
+| 19 | The results screen showed the **previous** match's rewards (the battle was recorded after the screen read it). | `js/game.js` | Fixed |
+| 20 | Elimination wins recorded the battle twice (double XP). | `js/game.js` | Fixed |
+
+## Physics
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 21 | Tanks flipped onto their backs/sides and never recovered — on The Hill more than half the tanks ended up upside down, spinning in place. | `js/tank.js` `_keepUpright` | Fixed |
+| 22 | Physics used one variable-length step per frame: jittery contacts, tunnelling on slow frames, and the whole game in slow motion below 30 fps. Now equal sub-steps of at most 1/60 s. | `js/game.js` main loop | Fixed |
+| 23 | Tanks could climb on top of each other and get stuck there. | `js/tank.js` `_unstack` | Fixed |
+| 24 | *(mine)* First version of the anti-stacking fix shoved falling tanks off the map at spawn. | `js/tank.js` | Fixed |
+
+## Camera and controls
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 25 | Mouse aim was dead: the mouse movement was read twice per frame and the second (always zero) read pinned the turret to one direction. | `js/game.js` | Fixed |
+| 26 | Camera turned the long way round (wrong angle wrapping for negative angles, 3 places). | `js/game.js` | Fixed |
+| 27 | The strategic camera direction was never reset between matches. | `js/game.js` | Fixed |
+| 28 | Uncaught pointer-lock error on phones every match. | `js/input.js` | Fixed |
+| 29 | Camera settings and ◀ ▶ rotate buttons that did nothing after the camera change. | `js/menu.js`, `css/style.css` | Fixed (removed) |
+
+## Menus, mobile and economy
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 30 | Tall menus lost their top past the screen edge on phones (could not scroll to it). | `css/style.css` | Fixed |
+| 31 | Several menus had no reachable back button on phones; the phone back gesture left the page. | `js/menu.js` | Fixed |
+| 32 | Sandbox panel didn't scroll — map arrows unreachable. | `css/style.css` | Fixed |
+| 33 | Login dialog had no close button and its top was cut off on phones. | `js/menu.js`, `css/style.css` | Fixed |
+| 34 | Main-menu tank preview off-centre and oversized. | `js/menu.js` | Fixed |
+| 35 | Garbled characters in player-visible text ("Team Deathmatch Ã¢â‚¬â€ Round 1") from double-encoded UTF-8. | `js/game.js`, `js/login-gate.js`, `css/style.css` | Fixed |
+| 36 | Starter boxes were handed out again on every settings load (10 free boxes each time) — with upgrade points in boxes, an unlimited upgrade-point source. | `js/config.js` `ensureStarterBoxes` | Fixed |
+| 37 | The four crate slots on the main menu were decorative — clicking them did nothing. | `index.html` | Fixed (now the win-box tracker) |
+| 38 | "Turning speed" upgrade described itself as turret speed. | `js/upgrade-tree.js` | Fixed |
+
+## Loading and stability
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 39 | Intermittent dead start ("CONFIG is not defined"): game scripts were downloaded in parallel and **executed in arrival order**, not list order. | `index.html` script loader | Fixed |
+| 40 | Errors thrown inside the match update are swallowed (logged at most 5 times as `FREEZE-GUARD`), which hid bug 3 completely. | `js/game.js` | Open — kept as a safety net; watch the console for `[FREEZE-GUARD]` |
+| 41 | 18 harmless 404s on every boot from probing model files that never exist. | `js/game.js` | Fixed |
+| 42 | `THREE.Sprite` raycast errors when placing Base Defend bases. | `js/base-defend.js` | Fixed |
+| 43 | Music tracks (`menu.mp3`, `shop.mp3`, `1.mp3`) and a muzzle-flash picture were requested but never existed (a 404 per menu, store and shop visit). All the calls and the dead picture path are removed. | `js/menu.js`, `js/game.js` | Fixed |
+
+## Multiplayer
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 44 | Non-host players feel lag and get pulled back: the host re-simulates their tank from late input and corrects them toward it. | `js/game.js`, `js/tank.js`, `js/net.js` | Open — a fix exists in `dev/js/` |
+| 45 | *(mine)* Copying the `dev/` netcode into the live game broke aiming, turrets, physics and the Mortar. | `js/` | Reverted |
+| 46 | The `dev/` version of `spawnShot` used an undeclared variable — every shot would throw. | `dev/js/game.js` | Open in `dev/` only |
+
+## Found Oct 27
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 47 | After a Base Defend match where a base was destroyed, the **next** match crashed while starting and dropped you to the main menu right after the map vote (the wreck smoke was disposed as if it were a base). | `js/base-defend.js` `_kill` | Fixed |
+| 48 | Inferno could not damage enemy bases at all — the flamethrower only checked tanks. | `js/projectile.js`, `js/base-defend.js` | Fixed |
+| 49 | *(mine, caught in testing)* First version of the Inferno base fix stacked every overlapping flame cone — a base melted in 3 seconds. Now one cone per tank per frame, scaled to ~50 HP/s. | `js/base-defend.js` | Fixed |
+| 50 | The aim line always ran the full gun range, so its end never followed the cursor. It now ends at the cursor (mouse aim). | `js/game.js` `_updateAimLine` | Fixed |
+| 51 | Settings fields `winBoxes`, `brawlCamV1` (and the new `camView`) were dropped by `loadSettings()`'s field list — reloading reset the 6-boxes-per-12-hours limit. | `js/config.js` | Fixed |
+| 52 | Searching for a match always took the server's full 15 s even with nobody else queued. Now 3 s when alone (the server's window still applies when other players are waiting). | `js/menu.js` | Fixed (client side) |
+
+| 53 | Tank hitboxes were about **twice the size** of the tanks (Cool Buddy: 18 x 22 box around an 8 x 10 hull) and offset from them — the "invisible spot" that pushed other tanks away. The editor's hitbox sizes are already in world units and were doubled again. Now measured from the loaded model (hull footprint, hull bottom to turret top) and offset to it. | `js/tank.js` `_fitHitboxToModel` | Fixed |
+| 54 | Hitboxes reached only 1–3 units above the hull centre while guns fire from 4–8 units up, so shells flew over them and only a 2D fallback check caught hits. | `js/tank.js` | Fixed |
+| 55 | Shells left from the barrel tip, which on animated gun parts measured anywhere from 4.8 units below the hull (shell born inside the ground, dies at once) to 8.5 above it (flies over every tank). Direct-fire shells now leave at the middle of the shooter's hitbox. | `js/game.js` `spawnShot` | Fixed |
+| 56 | With the taller hitbox the muzzle sits inside the firing tank's own box, which knocked its shell off course; shells now ignore their own tank while leaving the barrel (Rapier contact hook). | `js/game.js` `_physHooks`, `js/projectile.js` | Fixed |
+| 57 | Mortar shells never hit map geometry: the terrain/wall check called `game._shellSegmentHit`, which did not exist, so they fell through roofs and walls and burst at world height 0. | `js/game.js` `_shellSegmentHit` | Fixed |
+| 58 | Mortar's tank check compared the shell's height with a fixed ~5 units from world zero, so on maps whose floor is higher up shells passed through tanks and burst on the ground under them. | `js/projectile.js` `_updateArtillery` | Fixed |
+| 59 | Blast damage was measured from the tank's centre, so a shell landing on the nose of a long tank could miss it. Now measured from the hitbox edge. | `js/projectile.js` `_detonate`, `js/tank.js` `distTo2D` | Fixed |
+| 60 | A tank under a roof showed only as white x-ray stripes: the roof fade only checked one ray to the tank's centre and left the roof's outline shell solid. Now 5 rays (centre + hull corners) and outlines fade with their mesh. The look itself was kept as the **Glitch** skin (shop, 2500 gold). | `js/game.js` `_updateOccluders`, `js/tank-styles.js` | Fixed |
+| 61 | Camera: the angled view, the Settings > Camera View switch and the `/camera dynamic|strategic|tp` console commands are removed — top-down is the only camera. | `js/game.js`, `js/menu.js`, `js/config.js` | Done |
+
+## Found Oct 30
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 64 | `endX is not defined`: every frame an Inferno was alive, the aim line threw and skipped the rest of the match update. Camera, HUD, supers, deaths and input stopped updating: frozen camera, no shooting, HP stuck at 100, looking invincible. | `js/game.js` `_updateAimLine` | Fixed |
+| 65 | Bots read `p.dir.x` on every projectile; mines and other direction-less ones threw every frame, stopping the bot loop and everything after it. This was the "some supers crash the game" report. | `js/bot.js` `_detectIncomingShell` | Fixed |
+| 66 | A tank could stay alive at 0 HP. It now always goes through the normal death. | `js/tank.js` | Fixed |
+| 67 | A super cut short by death came back with the respawned tank (cloak, targeting). | `js/tank.js` `respawn` | Fixed |
+| 68 | Mines, molotov fire, bomb strikes and super bushes were placed at world height 0, under the ground on most maps. | `js/game.js` `_groundY` | Fixed |
+| 69 | "Account created" was the date you first opened the profile card. Signed-in accounts now use the server's date; guests use their first launch. | `js/menu.js` | Fixed |
+| 70 | Claimed mission cards flipped back when the menu was reopened. | `js/missions.js` | Fixed |
+| 71 | A finger that dragged off a joystick plus a second touch counted as a pinch, so driving changed the zoom. | `js/input.js` | Fixed |
+| 72 | Tank screen, Collections and win/lose screens overlapped or overflowed on phones. | `css/style.css` | Fixed |
+
+| 73 | Sturmratte's escort panzers had no spawn point, so in Capture the Circle and Base Defend a dead one came back where it died, forever. They also had no team and could shoot their own side, and counted on the scoreboard. This is the likely cause of "tanks respawn where they died". | `js/game.js` | Fixed |
+
+| 74 | *(mine)* The contact-filter callback added for shells could leave Rapier locked ("recursive use of an object"), after which physics never stepped again. Removed; shells now start just outside the firing tank's hitbox. | `js/game.js`, `js/projectile.js` | Fixed |
+| 75 | "Too many active WebGL contexts": the tank screen and a menu preview released their renderer without freeing its context, so opening them repeatedly could cost the oldest one, possibly the game's. | `js/tank-menu.js`, `js/menu.js` | Fixed |
+
+| 76 | *(mine)* Walls vanished while you touched them: the roof fade cast rays from the raised camera to the hull corners, which clipped the top of any wall beside the tank. It now only fades what is directly overhead. | `js/game.js` `_updateOccluders` | Fixed |
+
+## Known limits (not bugs, but worth knowing)
+
+- On The Hill, only one team's spawn sits near a ramp, so captures there are lopsided.
+- Multiplayer has not been tested end-to-end in these sessions (it needs the online match server).
+
+## Found Oct 28
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 62 | Upgrades bought for a tank were applied to EVERY tank of that type, so upgrading Cool Buddy also upgraded every bot Cool Buddy. Now only your own tank wears your tree. | `js/tank.js` constructor | Fixed |
+| 63 | Three tree nodes (Regen time, Regen strength, Gadget cool) cost tech points but did nothing in battle ("HOLD: UNUSED YET"). Regen is now Field repairs, Gadget cool is now Shell velocity, all three work. | `js/upgrade-tree.js`, `js/tank.js` | Fixed |
+
+## Found Nov 26
+
+| # | Bug | Where | Status |
+|---|-----|-------|--------|
+| 101 | The map/object editor's model parser was defined **twice** in the same object literal, so the second copy silently won — and that copy had dropped the "parse produced no scene" guard (a model with no scene got cached as `undefined`) and the parse-error log. The duplicate is gone; the guarded version is the only one. | `js/editor123.js` `_parseModelData` | Fixed |
+| 102 | The garage editor's **Time of day** panel never opened: the `state.mode === 'time'` branch had been pasted twice, and the first copy rendered the lights panel, so the real branch was unreachable. | `js/garage-editor.js` `renderModeContent` | Fixed |
+
+## Found Nov 1
+
+| # | Bug | Status |
+|---|-----|--------|
+| 77 | Second match after leaving one had no tank physics: a stale `_sandboxTrimeshBody` from the old world was removed from the new one, which panics inside Rapier and wedges it. Cleared in `_resetPhysics`. | Fixed |
+| 78 | Bots turned the long way round: `_angleDiff` used `%`, which keeps the sign. Now atan2. | Fixed |
+| 79 | Bot timers ran off `game.dt` but bots think every 4th frame, so they ran about 4x slow. New brain uses `game.time`. | Fixed |
+| 80 | Phone profile screen: top of the card was cut off with no way to scroll to it. | Fixed |
+| 81 | Phone store: sidebar took half the screen and BACK was clipped. Trophy road: X scrolled off screen when horizontal. | Fixed |
+| 82 | GPU memory leak: every map stayed in video memory after leaving (398 to 1397 geometries in 6 matches). Now freed after each match. | Fixed |
+| 83 | Capture the Circle flag: its loader had no Draco decoder, so a compressed flag model failed to load. Uses the shared loader now. | Fixed |
+| 84 | Panzers ignored walls: `_wallAvoid` result was thrown away. | Fixed |
+| 85 | PC steering inverted: D turned the hull counter-clockwise (left), A clockwise. Phones were already correct. | Fixed |
+| 86 | Tanks spawned at stray angles from map markers, red facing away from the enemy, and the camera sat crooked. `_alignSpawns` squares everyone to the map facing the enemy side, camera straight behind. | Fixed |
+| 87 | A second copy (deploys 3b52e9a4, c6aa0edc on Nov 1-2) was built from Oct 31 code plus the old dev/index.html, so dev lost the Nov 1 work and regained the login wall and DEV banner. Merged by hand; see AGENTS.md. | Fixed |
+| 88 | Sprays sat in a different place in battle than in the tank menu: stamps were projected against the battle pose (hull heading lives below root). Projected in the rest pose now. | Fixed |
+| 89 | Battle and menu painted GLB tanks with team/def colours instead of the model's own. | Fixed |
+| 90 | Platoon voice never connected: no peer answered incoming calls. | Fixed |
+| 91 | A tank in a dip fogged its whole view: fog rays stopped at the surrounding slope. | Fixed |
+| 92 | Third dev merge: missing `}` in style.css silently disabled every rule after `.ts-nav-btn`; duplicate `#hp-wrap` line closed `#hud` early so HUD parts lived outside it. | Fixed |
+| 93 | Hull tilt was only a drawing: the box collider lay flat on the ground and could not pitch or roll. Replaced by four spring rays (`_suspension`); the body now really tilts. | Fixed |
+| 94 | Gravity maps multiplied every drive rate by 2.5 (`slopeMul`): 0→top in 0.3 s, stop in 0.25 s. Removed; per-tank engines in `CONFIG.TANK_ENGINES`. | Fixed |
+| 95 | Airborne tanks were still driven as if on the ground (velocity rewritten along the hull every frame). Air now keeps momentum; shots in the air kick 2x. | Fixed |
+| 96 | WebGPU could never start from this repo: three.webgpu.js / three.tsl.min.js missing from vendor/three. | Fixed |
+| 97 | WebGPU mode: main-menu preview (own WebGL renderer) received the WebGPU tank outline material and threw every frame. Per-backend outline pools + explicit `preview` flag. | Fixed |
+| 98 | WebGPU mode: x-ray stripes drawn over the player's visible tank (no vertex bias in TSL, no stencil buffer). | Fixed |
+| 99 | WebGPU mode: explosion/spark outlines missing (onBeforeCompile ignored). Outline push baked into geometry. | Fixed |
+| 100 | Five tank models missing (box tanks) and three stale (Ghost 5x too big). Synced from production, MODEL_VER 10. | Fixed |
