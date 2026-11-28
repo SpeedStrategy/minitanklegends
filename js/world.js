@@ -2019,61 +2019,21 @@ grp.traverse(o => {
                 opts.side = THREE.DoubleSide;
               }
               o.material = Toon.mat(opts);
-               /* FIELDS: ground mask -> stylized grass/dirt texture blend.
-                  Scoped to the fields map only: cargo (and others) ship a
-                  mesh whose material happens to be named Material.001, and
-                  running this blend on it turned the cargo ground green. */
-               if (/fields/i.test(String(url || '')) && m && m.map && (m.name === 'Material.001' || (m.map.name && /grass/i.test(m.map.name)) || (m.name && /grass/i.test(m.name)))) {
-                 (function(mesh, maskTex, grassTex, dirtTex){
-                   var _doBlend = function() {
-                     try {
-                       const img = maskTex.image;
-                       if (!img || !img.width || !img.height) { setTimeout(_doBlend, 100); return; }
-                       const w = img.width, h = img.height;
-                       const canvas = document.createElement('canvas');
-                       canvas.width = w; canvas.height = h;
-                       const ctx = canvas.getContext('2d');
-                       ctx.drawImage(img, 0, 0, w, h);
-                       const src = ctx.getImageData(0, 0, w, h).data;
-                       var grassImg = (grassTex && grassTex.image && grassTex.image.width) ? grassTex.image : null;
-                       var dirtImg = (dirtTex && dirtTex.image && dirtTex.image.width) ? dirtTex.image : null;
-                       var grassData = null, dirtData = null;
-                       if (grassImg) { var gc = document.createElement('canvas'); gc.width = w; gc.height = h; var gctx = gc.getContext('2d'); gctx.drawImage(grassImg, 0, 0, w, h); grassData = gctx.getImageData(0, 0, w, h).data; }
-                       if (dirtImg) { var dc = document.createElement('canvas'); dc.width = w; dc.height = h; var dctx = dc.getContext('2d'); dctx.drawImage(dirtImg, 0, 0, w, h); dirtData = dctx.getImageData(0, 0, w, h).data; }
-                       const out = ctx.createImageData(w, h);
-                       for (let k = 0; k < src.length; k += 4) {
-                         const lum = (src[k] + src[k+1] + src[k+2]) / 3;
-                         const t = lum / 255;
-                         const n = (Math.random() - 0.5) * 8;
-                         if (grassData && dirtData) {
-                           out.data[k]   = Math.max(0, Math.min(255, grassData[k]   * (1-t) + dirtData[k]   * t + n));
-                           out.data[k+1] = Math.max(0, Math.min(255, grassData[k+1] * (1-t) + dirtData[k+1] * t + n));
-                           out.data[k+2] = Math.max(0, Math.min(255, grassData[k+2] * (1-t) + dirtData[k+2] * t + n));
-                         } else {
-                           out.data[k]   = Math.max(0, Math.min(255, 74  * (1-t) + 138 * t + n));
-                           out.data[k+1] = Math.max(0, Math.min(255, 124 * (1-t) + 106 * t + n));
-                           out.data[k+2] = Math.max(0, Math.min(255, 42  * (1-t) + 74  * t + n));
-                         }
-                         out.data[k+3] = 255;
-                       }
-                       ctx.putImageData(out, 0, 0);
-                       const tex = new THREE.CanvasTexture(canvas);
-                       tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-                       mesh.material = Toon.mat({ color: 0xffffff, map: tex, side: THREE.DoubleSide });
-                       mesh.material.needsUpdate = true;
-                       console.log('[fields] grass mask blended:', w, 'x', h, 'grassTex=', !!grassData, 'dirtTex=', !!dirtData);
-                     } catch (e) { console.warn('fields grass mask blend failed', e); }
-                   };
-                   if (maskTex.image && maskTex.image.complete && maskTex.image.width > 0) {
-                     _doBlend();
-                   } else if (maskTex.image && maskTex.image.addEventListener) {
-                     maskTex.image.addEventListener('load', _doBlend, { once: true });
-                     setTimeout(_doBlend, 500);
-                   } else {
-                     setTimeout(_doBlend, 100);
-                   }
-                 })(o, m.map, _grassTexRef, _dirtTexRef);
-               }
+               /* GROUND MASK -> GRASS/PATH COLOUR (the rule is also in AGENTS.md).
+
+                  A map floor is very often authored as a MASK: one black-and-white
+                  texture where the light areas are the paths and the dark ones are
+                  everything else. Drawn as albedo it is a black-and-white floor —
+                  that is exactly how Kaukaz and Dreamland shipped: on the ground, in
+                  the vote card render and on the in-battle map.
+
+                  The material NAME cannot be the test: Kaukaz calls the mask
+                  material `grass` and the texture `grass`, Dreamland calls the
+                  material `Material.001` and the texture `GRASS`. So the test is the
+                  PIXELS — see _groundMaskVerdict — and a name only ever adds a
+                  candidate, never vetoes one. */
+               try { this._recolorGroundMask(o, m, { grass: _grassTexRef, dirt: _dirtTexRef }); }
+               catch(_gm){ console.warn('[map] ground mask skipped:', _gm); }
 
               /* THE ACTUAL FIX FOR SHADOW ACNE, AND IT IS NOT A BIAS.
 
@@ -2275,6 +2235,8 @@ grp.traverse(o => {
         this._disposeGLBGroup();
         this.scene.add(grp);
         this._glbGroup = grp;
+        /* The square picture the big map draws under its live overlays. */
+        try { this._loadMinimap(url); } catch(e){ console.warn('[map] minimap skipped:', e); }
         if(!this.spawnPoints) this.spawnPoints = {};
         /* Reset per-map, not just at teardown: a map with no `flag` node must not
            inherit the previous one's capture points -- and with more than one
@@ -2710,6 +2672,213 @@ grp.traverse(o => {
     });
   }
 
+  /* =====================================================================
+     GROUND MASKS — THE RULE (mirrored in AGENTS.md).
+
+     A texture whose decoded pixels are (almost) all grey AND which contains
+     real black and real white is GROUND: it is a mask, not a colour, whatever
+     it is called. A texture or material called grass / ground / terrain /
+     floor is ground as well. Black becomes grass green, white becomes path
+     brown, smoothstepped between, so the floor lands as a cartoon field with
+     sandy paths instead of a zebra.
+
+     Contrast is part of the test on purpose: Cargo's `texture_07` is 100%
+     grey and nearly uniform (a dark panel), and a flat grey slab is not a
+     mask. Grey without range is left exactly as it was.
+     ===================================================================== */
+  _recolorGroundMask(mesh, srcMat, palettes){
+    if(!mesh || !srcMat) return;
+    const tex = srcMat.map;
+    if(!tex) return;
+    const img = tex.image;
+    if(!img || !img.width || !img.height){
+      /* Not decoded yet (a texture that arrived after the mesh). Retry a
+         handful of times, then leave the map alone rather than guess. */
+      mesh.userData = mesh.userData || {};
+      const tries = (mesh.userData._gmTries = (mesh.userData._gmTries || 0) + 1);
+      if(tries <= 20){
+        setTimeout(() => { try { this._recolorGroundMask(mesh, srcMat, palettes); } catch(e){} }, 120);
+      }
+      return;
+    }
+    if(!this._groundMaskVerdicts) this._groundMaskVerdicts = new Map();
+    if(!this._groundMaskTextures) this._groundMaskTextures = new Map();
+
+    const key = tex.uuid;
+    let verdict = this._groundMaskVerdicts.get(key);
+    if(verdict === undefined){
+      verdict = World._groundMaskVerdict(img, srcMat, mesh);
+      this._groundMaskVerdicts.set(key, verdict);
+    }
+    if(!verdict) return;
+
+    let out = this._groundMaskTextures.get(key);
+    if(!out){
+      out = World._groundMaskTexture(img, tex, palettes);
+      if(!out) return;
+      this._groundMaskTextures.set(key, out);
+      console.log('[map] ground recoloured:', (srcMat.name || tex.name || mesh.name || '?'),
+                  verdict.grayPct + '% grey, range ' + verdict.range, verdict.named ? '(named ground)' : '');
+    }
+    mesh.material = Toon.mat({ color: 0xffffff, map: out, side: THREE.DoubleSide });
+    if(mesh.material) mesh.material.needsUpdate = true;
+  }
+
+  /* Is this texture a ground MASK? Sampled on a 48x48 copy — enough to know
+     that there is no colour and that there is real contrast, and cheap enough
+     to run on every texture of a map. */
+  static _groundMaskVerdict(img, mat, mesh){
+    let data;
+    try {
+      const N = 48;
+      const c = document.createElement('canvas');
+      c.width = c.height = N;
+      const x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(img, 0, 0, N, N);
+      data = x.getImageData(0, 0, N, N).data;
+    } catch(e){ return null; }   /* not drawable -> not ours to touch */
+
+    let grey = 0, n = 0, minL = 255, maxL = 0;
+    for(let i = 0; i < data.length; i += 4){
+      const r = data[i], g = data[i+1], b = data[i+2];
+      if(Math.max(r, g, b) - Math.min(r, g, b) <= 10) grey++;
+      const l = (r + g + b) / 3;
+      if(l < minL) minL = l;
+      if(l > maxL) maxL = l;
+      n++;
+    }
+    const grayPct = Math.round(grey / n * 100);
+    const range = Math.round(maxL - minL);
+    const named = /grass|ground|terrain|floor|mask|land/i.test(
+      String((mat && mat.name) || '') + ' ' + String((mat && mat.map && mat.map.name) || '') +
+      ' ' + String((mesh && mesh.name) || ''));
+    if(grayPct < 95 || range < 90) return null;
+    return { grayPct, range, named };
+  }
+
+  /* Build the recoloured texture: black -> grass, white -> path. The source
+     texture's wrapping, repeat, offset, flipY and colour space are COPIED, or
+     the mask would land mirrored and tiled differently from the floor it
+     replaces (GLB textures are flipY:false; a fresh CanvasTexture is not). */
+  static _groundMaskTexture(img, srcTex, palettes){
+    try {
+      const cw = Math.min(1024, img.width), ch = Math.min(1024, img.height);
+      const c = document.createElement('canvas');
+      c.width = cw; c.height = ch;
+      const x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(img, 0, 0, cw, ch);
+      const idat = x.getImageData(0, 0, cw, ch);
+      const src = idat.data;
+
+      /* A map may ship REAL grass and dirt images (Fields does). They are only
+         usable when they are not the mask itself — Kaukaz names its mask
+         "grass", and blending a mask with itself is a no-op that leaves the
+         floor grey. */
+      const pick = (t) => {
+        if(!t || t === srcTex) return null;
+        const im = t.image;
+        if(!im || !im.width || !im.height) return null;
+        const pc = document.createElement('canvas');
+        pc.width = cw; pc.height = ch;
+        const px = pc.getContext('2d', { willReadFrequently: true });
+        px.drawImage(im, 0, 0, cw, ch);
+        return px.getImageData(0, 0, cw, ch).data;
+      };
+      const pa = palettes || {};
+      const grass = pick(pa.grass);
+      const dirt = pick(pa.dirt);
+
+      /* Grass green and packed-dirt brown, both already in the map palette
+         (they are the colours the Fields blend fell back to). */
+      const GRASS = [74, 124, 42], PATH = [138, 106, 74];
+      for(let k = 0; k < src.length; k += 4){
+        const t = (src[k] + src[k+1] + src[k+2]) / 765;   /* 0 black .. 1 white */
+        const e = t * t * (3 - 2 * t);
+        const n = (Math.random() - 0.5) * 8;
+        if(grass && dirt){
+          src[k]   = Math.max(0, Math.min(255, grass[k]   * (1 - e) + dirt[k]   * e + n));
+          src[k+1] = Math.max(0, Math.min(255, grass[k+1] * (1 - e) + dirt[k+1] * e + n));
+          src[k+2] = Math.max(0, Math.min(255, grass[k+2] * (1 - e) + dirt[k+2] * e + n));
+        } else {
+          src[k]   = Math.max(0, Math.min(255, GRASS[0] * (1 - e) + PATH[0] * e + n));
+          src[k+1] = Math.max(0, Math.min(255, GRASS[1] * (1 - e) + PATH[1] * e + n));
+          src[k+2] = Math.max(0, Math.min(255, GRASS[2] * (1 - e) + PATH[2] * e + n));
+        }
+        src[k+3] = 255;
+      }
+      x.putImageData(idat, 0, 0);
+
+      const out = new THREE.CanvasTexture(c);
+      out.wrapS = srcTex.wrapS; out.wrapT = srcTex.wrapT;
+      out.magFilter = srcTex.magFilter; out.minFilter = srcTex.minFilter;
+      out.repeat.copy(srcTex.repeat); out.offset.copy(srcTex.offset);
+      out.center.copy(srcTex.center); out.rotation = srcTex.rotation;
+      out.flipY = srcTex.flipY;
+      out.colorSpace = srcTex.colorSpace;
+      out.anisotropy = srcTex.anisotropy;
+      out.needsUpdate = true;
+      return out;
+    } catch(e){ console.warn('[map] ground mask texture failed:', e); return null; }
+  }
+
+  /* =====================================================================
+     THE MAP'S PICTURE (assets/maps/minimaps/<id>.webp).
+
+     A square, straight-down, ORTHOGRAPHIC render of exactly the square this
+     world maps to — [-half, half] on both axes — so the overlays the big map
+     paints on top of it (tank icons, gladiator chunks, the airdrop) land on
+     the right pixels. Regenerate them with tools/minimap-capture.mjs after a
+     map or the ground rule changes; a map with no picture keeps the drawn
+     schematic in renderToCanvas().
+     ===================================================================== */
+  _loadMinimap(url){
+    this._minimapImage = null;
+    this._minimapRect = null;
+    this._mapView = null;
+    this._minimapReady = false;
+    const id = this._minimapIdFor(url);
+    if(!id) return;
+    const img = new Image();
+    img.decoding = 'async';
+    img.onload = () => { if(this._minimapImage === img) this._minimapReady = true; };
+    img.onerror = () => { if(this._minimapImage === img) this._minimapImage = null; };
+    this._minimapImage = img;
+    img.src = 'assets/maps/minimaps/' + encodeURIComponent(id) + '.webp';
+    /* WHERE THE PICTURE SITS IN THE WORLD.
+
+       The capture crops to the footprint of the map (square, centred on the
+       model box) instead of the whole kill boundary, because a map only
+       fills part of its world and several are parked well off centre —
+       Kaukaz is 346 units wide inside a 1280-unit square, so an uncropped
+       picture is three quarters empty. The sidecar carries the world rect
+       the pixels cover, and renderToCanvas() maps it through worldToMap. */
+    fetch('assets/maps/minimaps/' + encodeURIComponent(id) + '.json')
+      .then(r => (r && r.ok) ? r.json() : null)
+      .then(o => {
+        if(this._minimapImage !== img || !o || !isFinite(o.x0) || !isFinite(o.x1)) return;
+        this._minimapRect = o;
+        /* 4% of breathing room around the map, then the canvas is fitted to it. */
+        const mx = (o.x1 - o.x0) * 0.04, mz = (o.z1 - o.z0) * 0.04;
+        this._mapView = { x0: o.x0 - mx, z0: o.z0 - mz, x1: o.x1 + mx, z1: o.z1 + mz };
+      })
+      .catch(() => {});
+  }
+
+  /* Roster id first (paperland's file is TL_paperland.glb), the file's own
+     base name for a dropped-in custom map. */
+  _minimapIdFor(url){
+    const u = String(url || '');
+    try {
+      if(typeof MapVoting !== 'undefined' && MapVoting.getMaps){
+        const def = MapVoting.getMaps().find(m => m && m.glb === u);
+        if(def && def.id) return def.id;
+      }
+    } catch(e){}
+    const base = u.split('/').pop().replace(/\.glb$/i, '').trim();
+    return base || null;
+  }
+
+
   setQuality(quality){
     this._quality = quality || 'default';
     /* Fancy gets 1024, everything else 512. This used to be 4096 / 2048, then
@@ -2745,6 +2914,35 @@ grp.traverse(o => {
   }
 
   renderToCanvas(ctx, w, h, opts = {}){
+    /* THE MAP'S OWN PICTURE.
+
+       This used to be a schematic — a flat green square, lakes as circles and
+       walls as grey boxes — because there was nothing better to draw. Every
+       roster map now ships assets/maps/minimaps/<id>.webp: a straight-down
+       ORTHOGRAPHIC render of the real, recoloured ground, cropped to the map's
+       own footprint, with a .json sidecar saying which world rect those pixels
+       cover (renderToCanvas draws it through worldToMap). The tank icons, the
+       zone chunks and the airdrop the live loop paints on top therefore land on
+       the right pixels, and the player recognises the map they are standing on.
+       A map with no picture (a custom .glb) keeps the schematic. */
+    const pic = this._minimapImage;
+    const rect = this._minimapRect;
+    if(pic && rect && pic.complete && pic.naturalWidth > 0){
+      ctx.fillStyle = '#22301e';
+      ctx.fillRect(0, 0, w, h);
+      /* The picture covers its OWN square of the world (a map does not fill
+         the whole kill boundary — several are a third of it and parked off
+         centre), so it is drawn into the mapped rect rather than stretched
+         over the canvas. worldToMap is the same function the tank icons and
+         the zone chunks use, which is what keeps them on the right pixels. */
+      const [px0, py0] = this.worldToMap(rect.x0, rect.z0, w);
+      const [px1, py1] = this.worldToMap(rect.x1, rect.z1, w);
+      ctx.drawImage(pic, px0, py0, px1 - px0, py1 - py0);
+      ctx.strokeStyle = 'rgba(0,0,0,.55)';
+      ctx.lineWidth = 4;
+      ctx.strokeRect(2, 2, w - 4, h - 4);
+      return;
+    }
     const scale = w / this.size;
     const ox = w / 2, oy = h / 2;
     const toPx = (x, z) => [ox + x * scale, oy + z * scale];
@@ -2768,6 +2966,17 @@ grp.traverse(o => {
   }
 
   worldToMap(x, z, canvasSize){
+    /* With a picture loaded the big map shows the MAP, not the whole kill
+       boundary: the view is the picture rect plus a margin, scaled to fit.
+       Both the picture and every live overlay go through this one function,
+       so zooming here moves the icons with the pixels. */
+    const v = this._mapView;
+    if(v){
+      const vw = v.x1 - v.x0, vh = v.z1 - v.z0;
+      const sc = canvasSize / Math.max(vw, vh);
+      const ox = (canvasSize - vw * sc) / 2, oy = (canvasSize - vh * sc) / 2;
+      return [ox + (x - v.x0) * sc, oy + (z - v.z0) * sc];
+    }
     const scale = canvasSize / this.size;
     return [canvasSize / 2 + x * scale, canvasSize / 2 + z * scale];
   }

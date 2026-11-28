@@ -839,3 +839,40 @@ Two gates, in this order. They apply to every future pass, in every session.
 
 Never deploy production on your own initiative. If a change is ready and the
 user has not said "push to main", stop after the dev push and say so.
+
+---
+
+## 2026-11-28 — GROUND MASK RULE (user instruction — keep it)
+
+**If a map texture is black-and-white, it is GROUND, whatever it is called.**
+A GLB map's floor is often authored as a mask: one black-and-white texture where
+the light areas are the paths and the dark ones are everything else. Drawn as an
+albedo that is a zebra floor — which is how Kaukaz and Dreamland shipped.
+
+The rule lives in `World._recolorGroundMask` / `World._groundMaskVerdict`
+(`js/world.js`) and runs on **every** map, on every mesh with a texture:
+
+1. **The pixels decide, never the name.** Sample the texture on a 48×48 copy.
+   If ≥95% of pixels are grey (max−min channel ≤ 10) **and** the luminance range
+   is ≥90 (real black *and* real white), the texture is a GROUND MASK.
+2. **The name is a hint, not a veto.** A texture/material named
+   grass / ground / terrain / floor / mask / land counts as ground as well; the
+   colour ramp still only runs on a grey one (a colourful grass texture is
+   already grass).
+3. **Grey without contrast is not a mask.** Cargo's `texture_07` is 100% grey
+   and nearly uniform — a dark panel. Leave it alone.
+4. **Recolour: black → grass green `(74,124,42)`, white → brown path
+   `(138,106,74)`**, smoothstepped between, ±4 of noise. The source texture's
+   wrap/repeat/offset/flipY/colour space are COPIED onto the new one, or the
+   mask lands mirrored and tiled differently from the floor it replaces.
+5. A map that ships real grass and dirt images (Fields) blends through those
+   instead — but never when the "grass" image is the mask itself.
+
+**The map pictures must follow the rule.** `assets/maps/minimaps/<id>.webp`
+(square, straight down, orthographic) + `<id>.json` (the world rect it covers)
+are what the in-battle map draws under its live overlays; `assets/maps/previews/
+<id>.webp` are the 1600×900 vote cards. Both are rendered by the game itself, so
+after changing a map, the ground rule, or the roster, regenerate them with
+`node tools/minimap-capture.mjs` (it starts the receiver and prints the snippet
+to paste into the game console on a local `python -m http.server 8123` page).
+Don't hand-edit those images; a stale one is a black-and-white floor on screen.
