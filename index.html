@@ -497,13 +497,21 @@
            screen (store, garage, settings, a battle) hides it with the menu it
            belongs to. No JS reads or rewrites it.
 
-           KEEP BUMPING IT: every shipped change takes the next hundredth.
-           v1.02 = the garage update (6pm hangar, hangar camera, fog volumes).
-           v1.03 = the Town map (gladiator / knockout / capture the flag,
-                   morning light) and Steal the Flag's 10-second respawn.
-           Next change takes v1.04. This is the one place to edit; nothing else
-           in the project prints a version. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v1.03</div>
+           KEEP BUMPING IT, and the rule is the owner's (2026-11-28):
+
+               every BIGGER patch adds +0.1        v0.03 -> v0.13 -> v0.23
+
+           A "bigger patch" is a change a player can see: a new map, a new mode
+           or screen, a rework of one, a rule that changes how something looks
+           or plays. Small fixes and internal work do not move it. When in
+           doubt, bump it: a version that never moves stops being a signal.
+
+           v0.03 = the black-and-white ground rule (Kaukaz and Dreamland
+                   recoloured to grass and paths) and the real map pictures on
+                   the in-battle map and the vote cards.
+           This is the one place to edit; nothing else in the project prints a
+           version, and no JS reads or rewrites it. -->
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.03</div>
 
     </div>
 

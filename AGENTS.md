@@ -876,3 +876,21 @@ after changing a map, the ground rule, or the roster, regenerate them with
 `node tools/minimap-capture.mjs` (it starts the receiver and prints the snippet
 to paste into the game console on a local `python -m http.server 8123` page).
 Don't hand-edit those images; a stale one is a black-and-white floor on screen.
+
+---
+
+## 2026-11-28 — THE VERSION STAMP (user instruction)
+
+Bottom-left of the main menu: `<div class="main-menu-version" id="main-menu-version">`
+in `index.html` (inside `#menu-main`, so every other screen hides it with the
+menu). Nothing reads it; it is the one place a version is printed.
+
+**Starts at `v0.03`. Every BIGGER patch adds +0.1: `v0.03 -> v0.13 -> v0.23`.**
+
+A "bigger patch" is a change a player can see — a new map, a new mode or screen,
+a rework of one, a rule that changes how something looks or plays. Small fixes
+and internal work do not move it. Bump the number in the same commit as the
+change, and say what that version covers in the comment above it.
+
+The file carries a UTF-8 BOM and a non-ASCII budget that `bump-stamps.mjs`
+checks (53 chars right now): keep new comment text ASCII, or the check fails.
