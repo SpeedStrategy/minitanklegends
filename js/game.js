@@ -10636,7 +10636,11 @@ Net.sendJoinInfo(
              genuinely 60 Hz panel settles at 16.7 and never arms. */
           const _fdt = at(0.02);
           this._fastestDt = Math.min(_fdt, (this._fastestDt || 999) + 0.35);
-          const _hold = (this._fastestDt < 9.5) && (p50 > 11) && (p50 < 22);
+          /* p50 > 13, not 11: a device at 11-12 ms is running 80-90 fps and is
+             welcome to keep it. The pacer is for the one that is being asked for
+             120 and answering in 14-20 — where capping to 60 is a straight win
+             in heat and consistency, not a loss of smoothness it ever had. */
+          const _hold = (this._fastestDt < 9.5) && (p50 > 13) && (p50 < 22);
           if(_hold !== !!this._hold60){
             this._hold60 = _hold;
             if(_hold && !this._holdLogged){
