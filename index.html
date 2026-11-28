@@ -509,9 +509,12 @@
            v0.03 = the black-and-white ground rule (Kaukaz and Dreamland
                    recoloured to grass and paths) and the real map pictures on
                    the in-battle map and the vote cards.
+           v0.13 = the performance pass: the quality ladder (effects before
+                   blur), the 60 Hz pacer on fast displays, no shader-error
+                   stalls at load and no per-frame array in the battle loop.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.03</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.13</div>
 
     </div>
 
@@ -3006,7 +3009,7 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261128a',
+      'js/game.js?v=20261128e',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',

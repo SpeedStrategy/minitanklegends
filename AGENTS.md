@@ -894,3 +894,40 @@ change, and say what that version covers in the comment above it.
 
 The file carries a UTF-8 BOM and a non-ASCII budget that `bump-stamps.mjs`
 checks (53 chars right now): keep new comment text ASCII, or the check fails.
+
+---
+
+## 2026-11-28 - PERFORMANCE: HOW A WEAK DEVICE GETS ITS 60 (user instruction)
+
+Goal: 60 fps on ordinary phones at low, ideally at default, with no visual cost
+on a device that can already do it. Owner allows a loading screen up to 8 s.
+
+**Measured reality of this build** (battle on Kaukaz, 10 tanks, this PC):
+gameplay JS is ~1.6-2.7 ms a frame; the frame is GPU/fill and draw-submission
+bound (198 draw calls, 53k triangles, 94 programs, 512 shadow map every 3rd
+frame, ink + FXAA chain). Do not spend a pass hunting JS hotspots first.
+
+**The two mechanisms, both in `js/game.js`:**
+
+1. *The quality ladder* (`_qualityLevel()` + the block in `_step`). Order is
+   cost-per-pixel, never cost-per-looks:
+   L0 full -> L1 FXAA off + shadows every 4th frame -> L2 shadows off ->
+   L3 ink off -> only THEN does the pixel-ratio governor lower resolution
+   (its down-step is gated on `_qLevel >= 2`). Entered after two consecutive
+   900 ms reports of a missed median AND >26% dropped frames; left after ~5
+   clean seconds (6 s dwell). A device holding 60 never leaves L0.
+2. *The 60 Hz pacer* (`HOLD60_GAP`, `_hold60`). A 90/120 Hz panel is only paced
+   when its own fast percentile says it is asking for more than the frame can
+   give (fast < 9.5 ms, median 11-22 ms). dt comes from the frame that ran, so
+   the sim advances by wall-clock time either way.
+
+Also in this pass: `renderer.debug.checkShaderErrors = false` (94 program
+validations removed from load), and the last per-frame array allocation in
+`_update` (the victory test) replaced by a counter.
+
+**Rules for future perf work:** never lower pixels to fix a frame that effects
+can fix; never let the default picture change on a device that holds 60; measure
+with `window.__perfStats()` and the in-battle overlay (`L<n>` and `60 cap`
+suffixes), and prefer counters (draw calls, programs, passes) over wall-clock
+frame times, which in a headless/preview tab are paced by the compositor and
+tell you nothing.

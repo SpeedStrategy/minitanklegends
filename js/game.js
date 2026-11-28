@@ -191,6 +191,28 @@ function _fitPixelRatio(tier, dpr, w, h, zoom){
    spike every fourth frame. */
 const BOT_THINK_EVERY = 4;
 
+/* THE 60 Hz PACER.
+
+   A phone with a 120 Hz panel asks rAF for 120 frames a second and this game
+   answers every one of them: twice the GPU work, twice the heat, twice the
+   battery drain, for a frame rate no mid-range phone can hold anyway. A device
+   that is only managing 11-20 ms a frame is asked for 120, misses, and then
+   thermally throttles — and a throttled phone does not just stop at 60, it
+   keeps falling.
+
+   When a frame dies inside HOLD60_GAP of the last one, the next rAF callback is
+   skipped. Skipping is safe because dt is measured from the last frame that DID
+   run, so the world still advances by the same wall-clock time: the sim runs at
+   60 Hz instead of 120, which is the rate the game is tuned for. Nothing is
+   capped on a 60 Hz screen (its own frames are already ~16.7 ms apart, so the
+   gate never closes) and nothing is capped on a machine that comfortably beats
+   60 (see _hold60: it needs BOTH a fast display and a struggling frame).
+
+   14.5 ms, not 16.7: two 120 Hz frames are 16.6 ms apart, so a 16.7 gate would
+   race the panel's own clock and stutter between 60 and 120. 14.5 lands the
+   skip on every second callback with room to spare. */
+const HOLD60_GAP = 14.5;
+
 /* Team Deathmatch: one life per round, 2 minutes a round, first to 2 of 3.
    Seconds, not a timestamp, because the round clock pauses with the round. */
 const TDM_ROUND_TIME = 120;
@@ -969,6 +991,15 @@ class Game {
       this.renderer = null;
       return false;
     }
+    /* SHADER COMPILES DO NOT GET VALIDATED.
+
+       three asks the driver for every program's COMPILE_STATUS right after it
+       links it, and on a real driver that call blocks the main thread until the
+       compile has finished. This game builds ~94 programs for a battle, and on
+       a phone every one of those is a stall paid in front of the loading
+       screen. The checks only ever produce a console message we already get
+       from the driver's own log, so they are pure load time here. */
+    try { this.renderer.debug.checkShaderErrors = false; } catch(e){}
     this._webgpuAvailable = _webgpuProbeResult;
     window.__isWebGPU = false;
     window.__isWebGL = true;
@@ -1247,7 +1278,9 @@ class Game {
         bg.textContent = 'Missed ' + miss + '%   Budget ' +
           ((typeof self._perfBudget === 'number') ? self._perfBudget.toFixed(1) : '16.7') +
           ' ms   Px ' + (self.renderer ? self.renderer.getPixelRatio().toFixed(2) : '-') +
-          (self._perfHeavy ? '   [shadow-throttled]' : '');
+          (self._perfHeavy ? '   [shadow-throttled]' : '') +
+          ((self._qLevel | 0) > 0 ? '   [L' + (self._qLevel | 0) + ']' : '') +
+          (self._hold60 ? '   [60 cap]' : '');
       }
     })(this);
 
@@ -1376,6 +1409,10 @@ class Game {
       p99: this._perfP99 ? +this._perfP99.toFixed(2) : null,
       missRate: (typeof this._perfMissRate === 'number') ? +this._perfMissRate.toFixed(3) : null,
       heavy: !!this._perfHeavy,
+      /* The ladder and the pacer are the two things that make a weak device
+         behave, so both are readable from here (and in the overlay). */
+      qualityLevel: this._qLevel | 0,
+      pacer: !!this._hold60,
       pixelRatio: this.renderer ? +this.renderer.getPixelRatio().toFixed(2) : null,
       cpuMs: (typeof this._perfCpuMs === 'number') ? +this._perfCpuMs.toFixed(2) : null,
       drawSubmitMs: (typeof this._perfDrawMs === 'number') ? +this._perfDrawMs.toFixed(2) : null,
@@ -2256,6 +2293,39 @@ class Game {
     });
   }
 
+  /* PUT THE LADDER'S CURRENT LEVEL ON SCREEN.
+
+     Level 0 is the full picture, so this is a no-op on any device that holds
+     60 and on every device before the governor's first report. Every branch is
+     written against the OBSERVED state rather than against the level number,
+     so a settings change, a re-attached ink chain or a recovered device cannot
+     leave the picture in a state the ladder did not ask for. */
+  _qualityLevel(){
+    const L = this._qLevel | 0;
+    const r = this.renderer;
+    if(!r) return L;
+    /* Shadows: the tier owns whether they exist at all (low/ultralow never
+       wanted them), the ladder owns whether they are being paid for. */
+    const wantShadows = !this.isLow && L < 2;
+    if(r.shadowMap.enabled !== wantShadows){
+      r.shadowMap.enabled = wantShadows;
+      this._shadowDirty = true;
+    }
+    /* FXAA: one full-screen pass, invisible at phone DPI, gone at L1. */
+    if(this._ink && this._ink.setFXAA && (!!this._fxaaOff !== (L >= 1))){
+      this._fxaaOff = (L >= 1);
+      this._ink.setFXAA(L < 1);
+    }
+    /* Ink: the last full-screen pass, gone only at L3. The flag is written
+       directly rather than through setEnabled(), whose "off" branch draws a
+       frame on the spot — a second draw in the middle of a governor tick. */
+    if(this._ink && (this._inkOn !== (L < 3))){
+      this._inkOn = (L < 3);
+      this._ink.enabled = this._inkOn;
+    }
+    return L;
+  }
+
   _drawSceneWebGL(){
     this._ensureInkOutlines();
     /* HOW MUCH OF THE FRAME THE CPU SPENDS GETTING THE DRAW OUT OF THE DOOR.
@@ -2391,6 +2461,10 @@ class Game {
     if(this.world) this.world.setQuality(q);
     /* Ultra-only lightweight atmosphere: a big additive sun glow sprite. */
     this._applyUltraAtmosphere(q === 'ultra');
+    /* A tier change is a fresh start for the quality ladder: whatever the
+       player just picked is what level 0 means now. */
+    this._qLevel = 0; this._qChanged = 0; this._qUpStreak = 0; this._qDownStreak = 0;
+    try { this._qualityLevel(); } catch(e){}
     this._shadowDirty = true;
     this._graphicsLocked = true;
   }
@@ -10060,6 +10134,13 @@ Net.sendJoinInfo(
        rAF is alive; if _step stamped it too, the fallback would keep resetting
        its own clock and could only ever run once per threshold window. */
     this._lastRafAt = performance.now();
+    /* HOLD 60 — see HOLD60_GAP. Only inside a live match, and only once a real
+       frame has been drawn, so the countdown and the loading screens are never
+       paced. */
+    if(this._hold60 && this.running && this._lastDrawAt &&
+       (this._lastRafAt - this._lastDrawAt) < HOLD60_GAP){
+      return;
+    }
     /* NOTHING IN _step IS ALLOWED TO LEAVE A FROZEN PICTURE.
 
        rAF is scheduled on line one, before anything can throw, so an
@@ -10083,6 +10164,9 @@ Net.sendJoinInfo(
         try { if(window.__mtlMark) window.__mtlMark('battle:frame-error'); } catch(e2){}
       }
     }
+    /* The pacer's clock: only a frame that actually ran may move it, or a
+       skipped callback would be counted as drawn and the gate would stay shut. */
+    this._lastDrawAt = performance.now();
   }
 
   _step(now) {
@@ -10469,7 +10553,7 @@ Net.sendJoinInfo(
              ~5 s of sustained overrun, never on the strength of a busy second. */
           const mayDrop = cpuBound ? (this._adapOverStreak >= 6 && missRate > 0.4)
                                   : (this._adapOverStreak >= 2);
-          if(typicalOver && mayDrop && cur > PIXEL_RATIO_MIN && since > 1500){
+          if(typicalOver && mayDrop && (this._qLevel | 0) >= 2 && cur > PIXEL_RATIO_MIN && since > 1500){
             this._adapChanged = now;
             this._adapOverStreak = 0;
             this.renderer.setPixelRatio(Math.max(PIXEL_RATIO_MIN, cur - 0.1));
@@ -10488,13 +10572,78 @@ Net.sendJoinInfo(
              comes off only when the frame is genuinely blown (a third of all
              frames missing), and comes back as soon as the median fits inside
              one refresh again. */
-          if(this._ink && this._ink.fxaaPass && this._ink.setFXAA){
-            if(!this._fxaaOff && typicalOver && missRate > 0.32){
-              this._fxaaOff = true;
-              this._ink.setFXAA(false);
-            } else if(this._fxaaOff && p50 <= budget * 1.05 && missRate < 0.12){
-              this._fxaaOff = false;
-              this._ink.setFXAA(true);
+          /* THE QUALITY LADDER — CUT EFFECTS BEFORE BLUR.
+
+             The governor used to have exactly one lever for a frame that could
+             not hold 60: fewer pixels. On a phone that is the wrong first move.
+             Dropping the ratio from 1.0 to 0.6 is a 64% cut in pixels AND a
+             visibly soft picture, and on a device that is short of fill rate
+             the frame often does not even recover — the player is left with
+             "blurry and still laggy", which is the exact report this ladder
+             exists to end.
+
+             So the order is now cost-per-pixel, NOT cost-per-looks:
+
+                 L0  everything (this is what a comfortable device runs)
+                 L1  FXAA off, shadows every 6th frame — a full-screen pass and
+                     a third of the shadow pass, invisible at phone DPI
+                 L2  shadows off entirely — the whole second scene render goes
+                 L3  ink off, plain draw — the last full-screen pass goes
+                 L4  (pixels) only now does the picture get softer
+
+             Each step is entered only after two consecutive 900 ms reports
+             agree the median frame is over budget AND a quarter of frames are
+             missing, and is left again after ~5 clean seconds. A device holding
+             60 never sees levels 1-3, so the picture at default is unchanged.
+             This is the "at least low graphics" contract: the weakest phone
+             degrades itself, automatically, instead of shipping a soft frame
+             that still stutters. */
+          const _fastP = at(0.06);
+          const _over = typicalOver && missRate > 0.26;
+          const _clean = (p50 <= budget * 1.05) && (missRate < 0.10);
+          this._qUpStreak = _over ? ((this._qUpStreak | 0) + 1) : 0;
+          this._qDownStreak = _clean ? ((this._qDownStreak | 0) + 1) : 0;
+          const _lv = this._qLevel | 0;
+          /* `_qChanged`, not `since`: `since` tracks the last PIXEL change, and
+             the two levers move on their own clocks. */
+          if(_over && this._qUpStreak >= 2 && _lv < 3 && (now - (this._qChanged || 0)) > 1200){
+            this._qLevel = _lv + 1;
+            this._qChanged = now;
+            this._qualityLevel();
+          } else if(this._qDownStreak >= 5 && _lv > 0 && (now - (this._qChanged || 0)) > 6000){
+            this._qLevel = _lv - 1;
+            this._qChanged = now;
+            this._qualityLevel();
+          }
+          /* THE 60 Hz PACER, ARMED FROM MEASUREMENT (see HOLD60_GAP).
+
+             `_fastP` is the fastest 6% of this device's own frames, which on a
+             vsync-locked display is its refresh interval: ~8.3 ms on a 120 Hz
+             panel, ~16.7 on a 60 Hz one. So this arms only where a screen is
+             genuinely asking for more than the frame can give — never on 60 Hz,
+             never on a machine that is comfortably beating 60, and never while
+             the frame is so slow that skipping could only cost a frame that was
+             already going to miss. */
+          /* THE PACER MEASURES THE PANEL, NOT ITSELF.
+
+             `_fastP` is the fastest 6% of frames, and skipping frames REMOVES
+             the fast ones from the history — so a pacer armed on it disarms
+             itself, the fast frames come back, and it re-arms: measured as a
+             ~1 Hz on/off flicker with a console line for each cycle. The panel's
+             interval is therefore remembered as a decaying minimum: whatever
+             fast frame was ever seen (8.3 ms on 120 Hz) is kept, and only drifts
+             upward by 0.35 ms per report if the device never shows it again. A
+             genuinely 60 Hz panel settles at 16.7 and never arms. */
+          const _fdt = at(0.02);
+          this._fastestDt = Math.min(_fdt, (this._fastestDt || 999) + 0.35);
+          const _hold = (this._fastestDt < 9.5) && (p50 > 11) && (p50 < 22);
+          if(_hold !== !!this._hold60){
+            this._hold60 = _hold;
+            if(_hold && !this._holdLogged){
+              this._holdLogged = true;
+              console.info('[perf] 60 Hz pacer engaged (' + p50.toFixed(1) + ' ms frames on a ' + this._fastestDt.toFixed(1) + ' ms display)');
+            } else if(!_hold){
+              this._holdLogged = false;
             }
           }
         }
@@ -10546,7 +10695,10 @@ Net.sendJoinInfo(
          again. The extra step only ever appears while frames are actually being
          dropped, and disappears on its own when they are not -- so the picture
          is identical whenever the game is comfortable. */
-      const shadowEvery = Math.min(6, 3 + ((this._tanksNear || 0) >= 5 ? 1 : 0) + (this._perfHeavy ? 1 : 0));
+      /* The ladder's first rung buys its frame rate here as well as at FXAA:
+         one more frame between rebuilds, so a device that is only just short of
+         60 pays 1/4 of the shadow pass instead of 1/3. */
+      const shadowEvery = Math.min(6, 3 + ((this._tanksNear || 0) >= 5 ? 1 : 0) + (this._perfHeavy ? 1 : 0) + ((this._qLevel | 0) >= 1 ? 1 : 0));
       if(this._shadowDirty || this._shadowFrame <= 2 || (this._shadowFrame % shadowEvery) === 0){
         _rsm.needsUpdate = true;
         this._shadowDirty = false;
@@ -11651,8 +11803,14 @@ Net.sendJoinInfo(
     /* NOT IN THE PARK: it has exactly one tank, so "every enemy is dead" is true
        from the first frame and the victory toast fired over the pad. */
     if(this.mode === 'sp' && !this._tdmState && !this.glad && !this._spWinDone && !this._tutorialMode && !this._parkMode){
-      const aliveEnemies = this.tanks.filter(t => t.alive && !t.dying && !t.isDummy && t !== this.localTank);
-      if(aliveEnemies.length === 0 && this.localTank && this.localTank.alive){
+      /* A counter, not .filter(): this runs EVERY frame, and a fresh array per
+         frame is garbage the phone's collector has to find mid-match. */
+      let aliveEnemies = 0;
+      for(let _i = 0; _i < this.tanks.length; _i++){
+        const _e = this.tanks[_i];
+        if(_e && _e.alive && !_e.dying && !_e.isDummy && _e !== this.localTank) aliveEnemies++;
+      }
+      if(aliveEnemies === 0 && this.localTank && this.localTank.alive){
         this._spWinDone = true;
         Menu.toast('VICTORY! All enemies destroyed!');
         if(typeof UpgradeTree !== 'undefined'){
