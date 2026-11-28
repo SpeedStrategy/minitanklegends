@@ -87,6 +87,10 @@ class TouchJoystick {
     this.outer.appendChild(this.knob);
 
     this._half = joySize / 2;
+    /* The layout size, kept for _initTouch: the ability buttons are positioned
+       in CSS off a custom property that has to be the REAL size of the stick
+       they have to clear, and the ring is the only thing that knows it. */
+    this._size = joySize;
     this._maxDist = this._half - knobSize / 2 - 4;
   }
 
@@ -644,6 +648,19 @@ class Input {
         turretFireMode: 'armedPress',
         armedThreshold: 0.98,
       });
+
+      /* THE TURRET STICK'S SIZE, PUBLISHED FOR THE ABILITY CLUSTER.
+
+         Super and gear sit above the aim stick on the pull-out 45° line from
+         the bottom-right corner, and how far up that line has to start depends
+         on how tall the stick is — which is a runtime number (a fraction of the
+         viewport's short side). CSS cannot measure it, so it is written here
+         once per build and the stylesheet does the arithmetic around it. The
+         fallback in the stylesheet is this same 254px, so a page that never
+         built a stick still lays out sensibly. */
+      try {
+        document.documentElement.style.setProperty('--stick-size', (this._turretJoystick._size || 254) + 'px');
+      } catch(e){}
       
       // Camera rotation touch buttons (for phone)
       let camBtns = document.getElementById('cam-rotate-btns');

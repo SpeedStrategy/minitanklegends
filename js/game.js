@@ -10920,6 +10920,30 @@ Net.sendJoinInfo(
     }
   }
 
+  /* FRAME-RATE-INDEPENDENT CAMERA EASING.
+
+     CONFIG.CAM_LERP is a PER-FRAME fraction, so the camera's real speed depended
+     on the frame rate: 0.14 per frame at 60 fps settles in about a third of a
+     second, but the same 0.14 at 25 fps settles in four times that. On a phone
+     that is exactly the report "the camera looks somewhere else and I cannot see
+     my tank": the tank drives on while the view crawls after it, and every turn
+     leaves the hull off towards the edge of the screen.
+
+     Correcting by dt turns the constant into a real rate: the fraction applied
+     over one 60 Hz frame is what the constant means, and a slower frame applies
+     proportionally more of it. `mul` keeps the countdown camera's half-speed
+     relationship (it calls this with 0.5).
+
+     Clamped both ways: a backgrounded tab hands the loop a huge dt, and a
+     `1 - (1-k)^(dt*60)` with a two-second dt is just 1 -- a hard cut across the
+     map. The step is capped at 100 ms, which still catches up in a handful of
+     frames without teleporting. */
+  _camLerpK(dt, mul){
+    const k = Math.max(0.001, Math.min(0.9, CONFIG.CAM_LERP * (mul === undefined ? 1 : mul)));
+    const step = Math.max(0.0001, Math.min(0.1, (typeof dt === 'number' && isFinite(dt)) ? dt : 1/60));
+    return 1 - Math.pow(1 - k, step * 60);
+  }
+
   // Horizontal distance from tank (with close-zoom offset)
   _getCamHOffset(camDist) {
     const tNorm = (camDist - CONFIG.CAM_DIST_MIN) / (CONFIG.CAM_DIST_MAX - CONFIG.CAM_DIST_MIN);
@@ -11343,7 +11367,7 @@ Net.sendJoinInfo(
     const camLim = (this.world && this.world.half || 500) - 8;
     camTarget.x = Math.max(-camLim, Math.min(camLim, camTarget.x));
     camTarget.z = Math.max(-camLim, Math.min(camLim, camTarget.z));
-    this.camera.position.lerp(camTarget, CONFIG.CAM_LERP * 0.5);
+    this.camera.position.lerp(camTarget, this._camLerpK(dt, 0.5));
     this.camera.lookAt(lookX, Math.max(tankY, this._worldFloorY() + 1.2), lookZ);
   }
   /* Smooth orbit: front ? right side ? behind (always looking at the tank) */
@@ -11822,11 +11846,41 @@ Net.sendJoinInfo(
           turn = 0;
         }
 
-        // Turret: camera-relative aim
+        /* Turret: aim from the stick, in WORLD space while the stick is held.
+
+           This used to be recomputed against the LIVE camera bearing every
+           frame (`camAngle + PI - relAngle`). That is fine as long as the camera
+           never moves -- and it is exactly why "Camera > Follow turret" did
+           nothing on a phone: the follow camera reads its bearing from
+           _dynTurretTarget, which only a MOUSE ever wrote, so on touch the one
+           input that could move the view never moved and the camera stayed
+           parked on whatever bearing it was born with.
+
+           Feeding the stick's angle back into a camera that follows it would
+           spin forever (rotate the view, the aim moves with it, rotate again).
+           So the camera's bearing is LATCHED when the stick is taken: the stick
+           then means one absolute world direction for as long as it is held,
+           and the follow camera can swing behind that direction and settle. Let
+           go and press again and it re-anchors to where the view is pointing,
+           which is what makes "push up = aim where I am looking" keep working. */
         if(this.input._turretJoystick && this.input._turretJoystick.active){
-          turretAngle = (this.camAngle || Math.PI) + Math.PI - (touchInput.turretRelAngle || 0);
-        } else if(this._superStickAim !== undefined && this._superStickAim !== null){
-          turretAngle = this._superStickAim;
+          if(!this._touchAimLatch){
+            this._touchAimLatch = true;
+            this._touchAimBase = (typeof this.camAngle === 'number' && isFinite(this.camAngle))
+              ? this.camAngle : Math.PI;
+          }
+          turretAngle = this._touchAimBase + Math.PI - (touchInput.turretRelAngle || 0);
+          /* Only while the follow camera is on: this is the bearing it chases.
+             In the fixed strategic camera the value is unused and writing it
+             would keep the aim pointed at a stale bearing after release. */
+          if(this._turretFollow() && typeof turretAngle === 'number' && isFinite(turretAngle)){
+            this._dynTurretTarget = turretAngle;
+          }
+        } else {
+          this._touchAimLatch = false;
+          if(this._superStickAim !== undefined && this._superStickAim !== null){
+            turretAngle = this._superStickAim;
+          }
         }
 
         // Fire only when knob is dragged to max distance (armed)
@@ -12823,7 +12877,27 @@ Net.sendJoinInfo(
         const followAim = (followTurret && typeof this._dynTurretTarget === 'number' && isFinite(this._dynTurretTarget))
           ? this._dynTurretTarget
           : angle + Math.PI;
-        const ahead = followTurret ? D * 0.55 : (topDown ? 0 : D * 0.18);
+        /* HOW FAR PAST THE TANK THE VIEW IS AIMED, IN WORLD UNITS.
+
+           This was `D * 0.55` -- a fixed fraction of the zoom STOP's distance,
+           which put the look target 21 units past the hull at the default stop
+           and 41 at the widest one. The result is the tank pushed far down the
+           screen: at a steep pitch it sat at half height, and half height on a
+           phone is underneath the joysticks and the HP bar. That is the
+           "camera looks somewhere else, I cannot see my tank" report, and it got
+           worse the further the player zoomed out.
+
+           The offset is now derived from the lens instead of the zoom: a fixed
+           fraction of the half field of view is a fixed fraction of the screen,
+           so the hull lands just below centre at every stop and every pitch
+           angle. `viewDist` (the camera's real distance to the tank) is the
+           right denominator, and 0.34 of the half-FOV leaves a little more of
+           the field visible ahead than behind, which is what an aiming camera
+           wants without dropping the tank out of frame. */
+        const halfFovRad = ((this.camera && this.camera.fov) || 55) * Math.PI / 360;
+        const ahead = followTurret
+          ? viewDist * Math.tan(halfFovRad * 0.34)
+          : (topDown ? 0 : D * 0.18);
         const lookTarget = this._stratLookTarget.set(
           t.x + Math.sin(followAim) * ahead,
           tankY + 0.5,
@@ -12862,7 +12936,7 @@ Net.sendJoinInfo(
           this._snapCameraNext = false;
           this.camera.position.copy(camTarget);
         } else {
-          this.camera.position.lerp(camTarget, CONFIG.CAM_LERP);
+          this.camera.position.lerp(camTarget, this._camLerpK(dt));
         }
         const floor = this._worldFloorY() + 1.2;
         if(this.cameraMode === 'strategic'){

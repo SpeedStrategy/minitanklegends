@@ -20095,3 +20095,199 @@ body:not(.is-phone-layout) #menu-tank .tm-spray-card{
    the whole screen for the entire vote, not just the reveal beat. The reveal
    dims the losers inline from _finalize(), so the resting state is opaque. */
 #map-vote-overlay .mv-card{ opacity:1; }
+
+/* ============================================================================
+   BATTLE CONTROLS 3.0 — 2026-11-28
+
+   Three fixes on top of 2.0, all of them reported from a phone:
+
+     1. SUPER AND GEAR WERE UNCLICKABLE. Both were parked at right:34px /
+        bottom:206px, which is directly over the aim joystick (266px tall, 42px
+        off the bottom), and the stick is z-index 100 while the slots had no
+        stacking of their own — so the ring sat on top of the buttons and ate
+        every tap. They now sit ABOVE the stick on the 45° line from the
+        bottom-right corner, in their own stacking layer, and each has a hit
+        area larger than its face that still cannot touch the other's.
+
+     2. THE STICKS WERE BLURRING THE GAME. A 266px backdrop-filter over the
+        WebGL canvas re-blurs that patch of the frame on the compositor for as
+        long as the battle runs — the single most expensive thing on a phone
+        HUD, and it scaled with the doubled size. They are drawn with gradients
+        and hard shadows instead, which cost nothing per frame.
+
+     3. THE MAP/MENU SLOTS WERE PLATES. Two 80px amber-and-blue tiles in the
+        top-left, competing with everything else on screen. They are now just
+        the white icon, with the PC key cap (M / TAB) in the corner of the
+        slot's own hit area.
+   ============================================================================ */
+
+/* ---- Map / menu: white icon, no plate, key cap in the hitbox corner ---- */
+body #minimap-btn, body #menu-btn{
+  width:84px !important;
+  height:84px !important;
+  left:14px !important;
+  border-radius:18px !important;
+  background:none !important;
+  border:0 !important;
+  box-shadow:none !important;
+  -webkit-backdrop-filter:none !important;
+  backdrop-filter:none !important;
+  transform:none !important;
+  transition:background .15s ease, box-shadow .15s ease !important;
+}
+body #minimap-btn{ top:14px !important; }
+body #menu-btn{ top:102px !important; }
+body #minimap-btn svg, body #menu-btn svg{
+  width:50px !important;
+  height:50px !important;
+  display:block;
+  filter:
+    drop-shadow(0 2px 0 rgba(0,0,0,.85))
+    drop-shadow(0 0 6px rgba(0,0,0,.65));
+}
+body #minimap-btn:hover, body #menu-btn:hover{
+  background:rgba(255,255,255,.12) !important;
+  box-shadow:inset 0 0 0 2px rgba(255,255,255,.35) !important;
+}
+/* Sit ON the corner of the hit area, not hanging off the corner of the icon. */
+.map-key-hint{
+  bottom:2px;
+  right:2px;
+  width:24px;
+  height:24px;
+  border-radius:7px;
+  background:#0b0c0e;
+  border:2px solid rgba(255,255,255,.9);
+  color:#fff;
+  font-size:10px;
+  font-weight:800;
+  letter-spacing:0;
+}
+
+/* ---- Joysticks: flat white cartoon rings, no per-frame blur ---- */
+.joystick-container .joystick-outer{
+  border:8px solid #0b0c0e;
+  background:
+    /* the fat inner target ring that makes it read as a comic dial */
+    radial-gradient(circle at 50% 50%,
+      rgba(255,255,255,0) 53%, #0b0c0e 54%, #0b0c0e 58%, rgba(11,12,14,0) 59%),
+    radial-gradient(circle at 50% 24%,
+      #ffffff 0%, #f4f6f9 42%, #dbe0e6 70%, #b2b9c2 100%);
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  box-shadow:
+    0 0 0 5px #ffffff,
+    inset 0 -12px 0 rgba(11,12,14,.12),
+    inset 0 14px 0 rgba(255,255,255,.75),
+    0 11px 0 #0b0c0e,
+    0 17px 26px rgba(0,0,0,.42);
+}
+.joystick-container .joystick-outer::before{
+  inset:22%;
+  background:
+    linear-gradient(#0b0c0e,#0b0c0e) center / 5px 36% no-repeat,
+    linear-gradient(#0b0c0e,#0b0c0e) center / 36% 5px no-repeat;
+  opacity:.35;
+}
+.joystick-container .joystick-knob{
+  background:
+    radial-gradient(circle at 36% 24%,
+      #ffffff 0%, #fdfefe 26%, #e5e9ee 60%, #bcc4cd 100%);
+  border:6px solid #0b0c0e;
+  box-shadow:
+    0 9px 0 #0b0c0e,
+    0 13px 18px rgba(0,0,0,.35),
+    inset 0 7px 0 rgba(255,255,255,.95),
+    inset 0 -9px 0 rgba(11,12,14,.10);
+}
+.joystick-container .joystick-knob::after{
+  inset:31%;
+  background:#9aa2ac;
+  border:3px solid #0b0c0e;
+  opacity:.55;
+}
+#joystick-turret.stick-aim .joystick-outer{
+  box-shadow:
+    0 0 0 6px #ffffff,
+    0 11px 0 #0b0c0e,
+    0 0 34px rgba(255,255,255,.75),
+    0 17px 26px rgba(0,0,0,.42);
+}
+#joystick-turret.stick-cancel .joystick-outer{
+  background:
+    radial-gradient(circle at 50% 50%,
+      rgba(255,255,255,0) 53%, #0b0c0e 54%, #0b0c0e 58%, rgba(11,12,14,0) 59%),
+    radial-gradient(circle at 50% 24%, #ffd9d9 0%, #ff9d9d 48%, #ff5b5b 100%);
+  box-shadow:
+    0 0 0 6px #ff5b5b,
+    0 11px 0 #0b0c0e,
+    0 0 30px rgba(255,91,91,.6),
+    0 17px 26px rgba(0,0,0,.42);
+}
+
+/* ---- Super + gear: own layer, generous hit areas that cannot meet ----
+   The invisible `::after` is a hit pad, not decoration: it belongs to the
+   BUTTON, so a tap just outside the visible disc still fires the button. Each
+   pad is 12px (28px of pads in the 28px gap) on desktop and 16px (32px in the
+   36px gap) on touch, so the two can never overlap each other or the joystick. */
+#super-wrap, #gear-wrap{ z-index:130; }
+#super-btn, #gear-btn{ position:relative; }
+#super-btn::after, #gear-btn::after{
+  content:'';
+  position:absolute;
+  inset:-12px;
+  border-radius:50%;
+  pointer-events:auto;
+}
+/* Touch gets the wider pad: the two slots there are 36px apart, so 16px each
+   still leaves 4px between the pads. The desk-bound pair is only 28px apart and
+   sits near the window's left edge on a narrow screen, so it keeps 12px. */
+body.is-mobile #super-btn::after, body.is-mobile #gear-btn::after{ inset:-16px; }
+
+/* The raised layer has one price: #esc-menu sits at z-index 100 (the joystick's
+   level), so a 130 button would float over the pause card. A modal must outrank
+   the HUD, so the pause menu goes above the ability layer instead. `!important`
+   is load-bearing: index.html carries style="z-index:100" inline on #esc-menu. */
+#esc-menu{ z-index:140 !important; }
+
+/* Desktop: keep the cluster beside the HP bar; the gear's gap grows from 8px to
+   28px so the two 12px hit pads cannot touch (24px of pads, 28px of gap). */
+#gear-wrap{
+  left:calc(50% - (var(--hud-bar-w) / 2) - var(--hud-super-gap) - var(--hud-super) - 28px - var(--hud-gear));
+}
+
+/* Touch: the 45° line out of the bottom-right corner.
+   --abil-d is the distance at which that line has cleared the aim stick: the
+   stick's 42px bottom offset plus its real height (published by input.js) plus
+   a 14px breathing space. Right and bottom are the SAME number, which is what
+   puts the super button on the diagonal; the gear drops in below it and a step
+   to the left, with 36px between their faces so the expanded pads stay apart. */
+/* The second term is a guard for very short viewports (an ultra-wide phone in
+   landscape lays the 1280-wide page out only ~400px tall): the cluster would be
+   pushed off the top edge, so it is capped at 58% of the height instead. On any
+   ordinary window the cap is never reached and the two distances stay equal. */
+:root{ --abil-d: min(calc(42px + var(--stick-size, 254px) + 20px), 58vh); }
+
+body.is-mobile #super-wrap:not(.hidden){
+  display:block !important;
+  left:auto !important;
+  right:var(--abil-d) !important;
+  bottom:var(--abil-d) !important;
+  width:92px !important;
+  height:92px !important;
+  z-index:130 !important;
+  touch-action:none;
+}
+body.is-mobile #super-btn .super-label{ font-size:13px; }
+body.is-mobile #gear-wrap:not(.hidden){
+  display:block !important;
+  left:auto !important;
+  right:calc(var(--abil-d) + 30px) !important;
+  bottom:calc(var(--abil-d) - 108px) !important;
+  width:72px !important;
+  height:72px !important;
+  z-index:129 !important;
+  touch-action:none;
+}
+body.is-mobile #gear-btn .gear-label{ font-size:11px; }
+body.is-mobile #gear-btn .gear-icon{ font-size:22px; }
