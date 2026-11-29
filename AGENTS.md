@@ -983,3 +983,31 @@ distance of moving him".
   the nearest visible enemy and fires there, so the crosshair solve steps aside
   while it runs.
 - PC is untouched: the solved pitch is applied for `touchPointer` only.
+
+---
+
+## 2026-11-29 — THE CAMERA ARRIVES AT A SPAWN, IT DOES NOT TRAVEL TO IT
+
+Reported as "my camera spawns in another place, I don't see my tank in the
+centre, and I need to reload — and even then it is not 100%". The follow camera
+eases toward the tank every frame (`camera.position.lerp(camTarget, _camLerpK)`),
+which is correct ONLY when the camera already starts near it. At a spawn it does
+not: the camera is wherever the menu or the previous battle left it, and on a
+slow load the hull exists for seconds before the intro starts.
+
+Rules now in `js/game.js`, all of them one line, none of them optional:
+
+1. `_snapCameraNext = true` on the first spawn alignment (`_alignSpawns`, only
+   while `_spawnsAligned` is false), in `_spawnLocal`, and on a local tank's
+   respawn. `_updateCountdownCamera` consumes it as well as the battle camera,
+   so the countdown cannot spend its intro crossing the arena either.
+2. Both camera rigs also snap when the camera is more than
+   `Math.max(camDist * 2, 120)` from its target. That is not a camera move, it
+   is the tank appearing somewhere else — a map change, a recovered hull, or a
+   load that stalled with a stale pose. It cannot fire during normal play: a
+   following camera stays within one view distance.
+
+Verified by forcing the camera to (0, 33, -80) with the tank ~490 units away and
+stepping one frame: the camera lands on its target and the hull projects to
+NDC (0, -0.12) — centred, just below middle. A nearby camera (12 units off)
+still eases instead of snapping.

@@ -5503,6 +5503,11 @@ class Game {
       ? tank._spawnHeading
       : (tank.team === 'blue' ? 0 : Math.PI);
     tank.respawn(this.world, this, {x: sp.x, y: sp.y, z: sp.z, heading});
+    /* BACK ON THE SPAWN PAD: the camera was at the place the tank died, which
+       on a big map is several hundred units away. Easing there runs the view
+       across the whole arena for a second; snapping puts the player behind
+       their own hull on the frame the hull appears. */
+    if(tank === this.localTank) this._snapCameraNext = true;
     // Fixed spawn point = easy to camp, so hand out the same shield the
     // initial spawn gets (countdown / _spawnInvuln).
     tank._spawnInvuln = cfg.spawnShield || 3;
@@ -8453,6 +8458,16 @@ Net.sendJoinInfo(
     }
     this._strategicCamAngle = me.heading + Math.PI;
     this.camAngle = this._strategicCamAngle;
+    /* FIRST ALIGNMENT SNAPS THE CAMERA. The view is eased toward the tank every
+       frame (a lerp is what stops it jittering with the hull), and easing is
+       only correct when the camera is already somewhere sensible. At match
+       start it is not: the camera still sits wherever the menu or the previous
+       battle left it, which can be most of a map away from the spawn the player
+       just got. On a slow load the tank also exists for seconds before the
+       intro starts, so that wrong view is on screen while the map is still
+       settling -- the reported "camera spawns somewhere else, I cannot see my
+       tank". One snap on the first alignment, then easing as normal. */
+    if(!this._spawnsAligned) this._snapCameraNext = true;
     if(this._matchStartDelay <= 0 && !this._cinematicPhase) this._spawnsAligned = true;
   }
 
@@ -9097,6 +9112,9 @@ Net.sendJoinInfo(
 
   _spawnLocal(px, pz, pheading, py){
     this.camAngle = Math.PI + (this.settings.camRotation || 0);
+    /* A new hull is a new place in the world; the camera has to arrive, not
+       travel. See the note in _alignSpawns. */
+    this._snapCameraNext = true;
     const def = TANKS[this.settings.selectedTank] || TANKS.coolbuddy;
     const sp = (px != null && pz != null) ? {x:px, z:pz} : this.world.randomSpawn();
     const localId = this.mode === 'host' ? 'host-player' : 'local';
@@ -10005,7 +10023,10 @@ Net.sendJoinInfo(
       /* Same floor clamp as the play camera: spectating a tank that has fallen
          out of the world must not take the view with it. */
       this._clampCameraTarget(camTarget);
-      const camLim = (this.world && this.world.half || 75) - 8;
+      /* And the limit contains the watched tank, for the same reason it does in
+         the play camera: a stale `world.half` must not aim the view at the
+         arena centre while spectating a tank at its edge. */
+      const camLim = Math.max((this.world && this.world.half || 75) - 8, Math.abs(t.x) + 8, Math.abs(t.z) + 8);
       camTarget.x = Math.max(-camLim, Math.min(camLim, camTarget.x));
       camTarget.z = Math.max(-camLim, Math.min(camLim, camTarget.z));
       this.camera.position.lerp(camTarget, CONFIG.CAM_LERP);
@@ -11554,10 +11575,25 @@ Net.sendJoinInfo(
        _clampCameraTarget. The countdown camera follows the same tank and needs
        the same protection. */
     this._clampCameraTarget(camTarget);
-    const camLim = (this.world && this.world.half || 500) - 8;
+    /* THE LIMIT HAS TO INCLUDE THE TANK. `world.half` is the arena's half
+       width and it is only known once the map has finished loading; while that
+       is happening it is still the PREVIOUS map's number (or the fallback), so
+       a tank at z=400 on a map whose half was still 75 got its camera clamped
+       to z=67 -- hundreds of units away, looking at the arena from the middle
+       with the player's tank nowhere on screen. The clamp never moves the
+       camera in front of its own tank now, whatever the world says. */
+    const camLim = Math.max((this.world && this.world.half || 500) - 8, Math.abs(t.x) + 8, Math.abs(t.z) + 8);
     camTarget.x = Math.max(-camLim, Math.min(camLim, camTarget.x));
     camTarget.z = Math.max(-camLim, Math.min(camLim, camTarget.z));
-    this.camera.position.lerp(camTarget, this._camLerpK(dt, 0.5));
+    /* THE TELEPORT RULE, same as the battle camera: ease from a nearby pose,
+       snap from another postcode. A fresh spawn can be a whole map away from
+       where the menu left the camera, and easing that crosses the arena. */
+    if(this._snapCameraNext || this.camera.position.distanceTo(camTarget) > Math.max((this.camDist || 80) * 2, 120)){
+      this._snapCameraNext = false;
+      this.camera.position.copy(camTarget);
+    } else {
+      this.camera.position.lerp(camTarget, this._camLerpK(dt, 0.5));
+    }
     this.camera.lookAt(lookX, Math.max(tankY, this._worldFloorY() + 1.2), lookZ);
   }
   /* Smooth orbit: front ? right side ? behind (always looking at the tank) */
@@ -13173,7 +13209,10 @@ Net.sendJoinInfo(
       this._clampCameraTarget(camTarget);
       // Never let the camera cross a border wall (keeps walls out of view)
       if(this.cameraMode !== 'dynamic'){
-        const camLim = (this.world && this.world.half || 75) - 8;
+        /* See the countdown camera: the limit must contain the tank, or a
+           stale `world.half` during a map load clamps the view to the arena
+           centre while the hull is at the edge of the map. */
+        const camLim = Math.max((this.world && this.world.half || 75) - 8, Math.abs(t.x) + 8, Math.abs(t.z) + 8);
         camTarget.x = Math.max(-camLim, Math.min(camLim, camTarget.x));
         camTarget.z = Math.max(-camLim, Math.min(camLim, camTarget.z));
       }
@@ -13189,8 +13228,17 @@ Net.sendJoinInfo(
       } else {
         /* A tank that was just recovered from 15,000 units down leaves the
            camera that far away, and a lerp would spend several seconds crawling
-           back up through the terrain. Snapped once, then eased as normal. */
-        if(this._snapCameraNext){
+           back up through the terrain. Snapped once, then eased as normal.
+
+           THE SAME RULE, DERIVED FROM THE PICTURE RATHER THAN A FLAG: anything
+           more than two view distances out is not a camera move, it is a
+           tank that appeared somewhere else — a spawn, a respawn on the other
+           side of the map, a map change, a load that stalled with the camera
+           still at the menu's position. Flags cover the cases we know about;
+           this covers the ones we do not, and it can never fire during normal
+           play because a following camera stays within one view distance. */
+        const farOff = this.camera.position.distanceTo(camTarget) > Math.max(this.camDist * 2, 120);
+        if(this._snapCameraNext || farOff){
           this._snapCameraNext = false;
           this.camera.position.copy(camTarget);
         } else {
