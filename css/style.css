@@ -20291,3 +20291,183 @@ body.is-mobile #gear-wrap:not(.hidden){
 }
 body.is-mobile #gear-btn .gear-label{ font-size:11px; }
 body.is-mobile #gear-btn .gear-icon{ font-size:22px; }
+
+/* ============================================================================
+   BATTLE CONTROLS 2.2 — GUNSIGHT STICKS (2026-11-29, owner request)
+
+   "joysticks should have shooting topic/style and use green with dark gray
+   colors instead of whiteblack"
+
+   The battle sticks were white dials with a black outline and a white knob —
+   the same white/grey the whole HUD wears, which is exactly what made them
+   read as generic control rings instead of the thing you shoot with. They are
+   a GUNSIGHT now: a dark grey dial face, a green reticle (rings, crosshair,
+   cardinal ticks) and a green-lit knob, with the cartoon black outline and the
+   hard offset shadow kept so they still sit in this game's art.
+
+   Only the two battle sticks and the super aim stick change. The rest of the
+   HUD keeps its white/grey plates: the palette contrast is the point, the aim
+   controls are the one green thing on screen.
+
+   Kept from 2.1 on purpose:
+     * the 8 px black outline and `0 11px 0 #0b0c0e` hard shadow,
+     * `backdrop-filter:none` — the blur cost a frame on phones (see pass 113),
+     * the fat inner target ring, which is what makes it read as a comic dial,
+     * the label chips under each stick.
+   ============================================================================ */
+
+:root{
+  --stk-ink:#0b0c0e;          /* the same cartoon outline the HUD uses */
+  --stk-face-hi:#3d444c;      /* dial face, top */
+  --stk-face:#2b3138;         /* ...middle */
+  --stk-face-lo:#171a1e;      /* ...bottom */
+  --stk-lip:#343b43;          /* the ring outside the black frame (was white) */
+  --stk-green:#5ed36a;        /* reticle */
+  --stk-green-soft:rgba(94,211,106,.55);
+  --stk-green-glow:rgba(94,211,106,.65);
+  --stk-green-deep:#3f9a4b;
+}
+
+/* ---- the dial: dark grey face, green gunsight rings ---- */
+.joystick-container .joystick-outer{
+  border:8px solid var(--stk-ink);
+  background:
+    /* inner gunsight ring */
+    radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 50%, var(--stk-green) 51%, var(--stk-green) 55%,
+      rgba(0,0,0,0) 56%),
+    /* outer ring just inside the frame */
+    radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 76%, var(--stk-green-soft) 77%, var(--stk-green-soft) 80%,
+      rgba(0,0,0,0) 81%),
+    /* the dial face */
+    radial-gradient(circle at 50% 22%,
+      var(--stk-face-hi) 0%, var(--stk-face) 46%, var(--stk-face-lo) 100%);
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+  box-shadow:
+    0 0 0 5px var(--stk-lip),
+    inset 0 -12px 0 rgba(0,0,0,.38),
+    inset 0 12px 0 rgba(255,255,255,.05),
+    0 11px 0 var(--stk-ink),
+    0 17px 26px rgba(0,0,0,.42);
+}
+
+/* ---- the reticle: green crosshair, centre dot, four cardinal ticks ---- */
+.joystick-container .joystick-outer::before{
+  content:'';
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+  background:
+    /* plus */
+    linear-gradient(var(--stk-green),var(--stk-green)) center / 3px 54% no-repeat,
+    linear-gradient(var(--stk-green),var(--stk-green)) center / 54% 3px no-repeat,
+    /* centre dot */
+    radial-gradient(circle, var(--stk-green) 0 26%, rgba(0,0,0,0) 27%) center / 46% 46% no-repeat,
+    /* 12 / 3 / 6 / 9 o'clock ticks, near the rim */
+    linear-gradient(var(--stk-green),var(--stk-green)) 50% 7%  / 3px 8%  no-repeat,
+    linear-gradient(var(--stk-green),var(--stk-green)) 93% 50%  / 8% 3px  no-repeat,
+    linear-gradient(var(--stk-green),var(--stk-green)) 50% 93%  / 3px 8%  no-repeat,
+    linear-gradient(var(--stk-green),var(--stk-green)) 7% 50%   / 8% 3px  no-repeat;
+  opacity:.55;
+  pointer-events:none;
+}
+
+/* ---- the knob: dark grey cap, green rim, green lit centre ---- */
+.joystick-container .joystick-knob{
+  background:
+    radial-gradient(circle at 36% 24%,
+      #565f68 0%, var(--stk-face-hi) 30%, var(--stk-face) 66%, var(--stk-face-lo) 100%);
+  border:6px solid var(--stk-ink);
+  box-shadow:
+    0 0 0 4px var(--stk-green-deep),
+    0 9px 0 var(--stk-ink),
+    0 13px 18px rgba(0,0,0,.35),
+    inset 0 7px 0 rgba(255,255,255,.10),
+    inset 0 -9px 0 rgba(0,0,0,.40);
+}
+.joystick-container .joystick-knob::after{
+  content:'';
+  position:absolute;
+  inset:31%;
+  border-radius:50%;
+  background:var(--stk-green);
+  border:3px solid var(--stk-ink);
+  opacity:.95;
+  box-shadow:0 0 12px var(--stk-green-glow), inset 0 2px 0 rgba(255,255,255,.35);
+}
+
+/* ---- label chips: dark plate, green lettering ---- */
+#joystick-move .joystick-outer::after,
+#joystick-turret .joystick-outer::after{
+  font-family:'Fredoka',sans-serif;
+  font-size:13px;
+  font-weight:700;
+  letter-spacing:3px;
+  color:var(--stk-green);
+  background:linear-gradient(180deg, #333a41 0%, #1b1f23 100%);
+  border:3px solid var(--stk-ink);
+  border-radius:9px;
+  box-shadow:0 4px 0 rgba(0,0,0,.55), inset 0 0 0 2px rgba(94,211,106,.30);
+  padding:2px 12px;
+  transform:translate(-50%, 14px);
+  text-shadow:0 0 10px rgba(94,211,106,.45);
+  opacity:1;
+}
+
+/* ---- armed (release to fire) and cancel ---- */
+#joystick-turret.stick-aim .joystick-outer{
+  background:
+    radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 50%, var(--stk-green) 51%, var(--stk-green) 55%,
+      rgba(0,0,0,0) 56%),
+    radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 76%, var(--stk-green) 77%, var(--stk-green) 80%,
+      rgba(0,0,0,0) 81%),
+    radial-gradient(circle at 50% 22%, #4a5450 0%, #2d3a31 52%, #16241a 100%);
+  box-shadow:
+    0 0 0 6px var(--stk-green),
+    0 11px 0 var(--stk-ink),
+    0 0 34px var(--stk-green-glow),
+    0 17px 26px rgba(0,0,0,.42);
+}
+#joystick-turret.stick-cancel .joystick-outer{
+  background:
+    radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 50%, #c0453f 51%, #c0453f 55%, rgba(0,0,0,0) 56%),
+    radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 76%, rgba(192,69,63,.55) 77%, rgba(192,69,63,.55) 80%,
+      rgba(0,0,0,0) 81%),
+    radial-gradient(circle at 50% 22%, #3a2a2a 0%, #2a1c1c 52%, #170f10 100%);
+  box-shadow:
+    0 0 0 6px #c0453f,
+    0 11px 0 var(--stk-ink),
+    0 0 30px rgba(192,69,63,.55),
+    0 17px 26px rgba(0,0,0,.42);
+}
+
+/* ---- super aim stick: same reticle language, one ring ---- */
+.super-stick-ui{
+  border:4px solid var(--stk-ink);
+  background:
+    radial-gradient(circle at 50% 50%,
+      rgba(0,0,0,0) 62%, var(--stk-green-soft) 63%, var(--stk-green-soft) 67%,
+      rgba(0,0,0,0) 68%),
+    radial-gradient(circle at 50% 40%, rgba(43,49,56,.92) 0%, rgba(23,26,30,.92) 100%);
+  box-shadow:0 0 0 3px var(--stk-lip), 0 8px 0 rgba(0,0,0,.5);
+}
+.super-stick-knob{
+  background:radial-gradient(circle at 36% 26%, #4c545d 0%, var(--stk-face) 60%, var(--stk-face-lo) 100%);
+  border:4px solid var(--stk-ink);
+  box-shadow:0 0 0 4px var(--stk-green-deep), 0 6px 0 rgba(0,0,0,.45), 0 0 14px var(--stk-green-glow);
+}
+.super-stick-ui.cancel{
+  border-color:#c0453f;
+  background:radial-gradient(circle, rgba(120,30,26,.55) 0%, rgba(26,16,16,.85) 100%);
+  box-shadow:0 0 0 3px rgba(192,69,63,.55), 0 8px 0 rgba(0,0,0,.5);
+}
+.super-stick-ui.cancel .super-stick-knob{
+  background:radial-gradient(circle at 36% 26%, #7a3a36 0%, #c0453f 100%);
+  box-shadow:0 0 0 4px rgba(192,69,63,.5), 0 6px 0 rgba(0,0,0,.45);
+}
