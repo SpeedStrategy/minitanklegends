@@ -1011,3 +1011,30 @@ Verified by forcing the camera to (0, 33, -80) with the tank ~490 units away and
 stepping one frame: the camera lands on its target and the hull projects to
 NDC (0, -0.12) — centred, just below middle. A nearby camera (12 units off)
 still eases instead of snapping.
+
+---
+
+## 2026-11-29 — PHONE DRIVING IS EIGHT DIRECTIONS (owner instruction)
+
+"there is a driving joystick so now there is 360 let's say points but can you
+leave only 8 ... 8 parts by 45 degree angle ... forward, forwardleft
+forwardright right left rightback leftback back but do not change visual design"
+
+`Input.getTouchInput()` (js/input.js) snaps the DRIVE stick's direction to the
+nearest of eight 45° sectors and hands the tank that sector as a BUTTON: the
+axis goes to ±1, scaled by how far the stick is pushed, so the thumb still sets
+speed. Up is throttle +1, right is turn −1, and the four diagonals are both at
+full value. The knob is NOT snapped and nothing in the CSS changed — the knob
+still follows the finger, only the command to the tank is quantised.
+
+Two details that are load-bearing:
+
+* **Hysteresis, 7°.** Without it a thumb resting on a sector border re-picks a
+  direction every frame and the hull shakes. A sector has to be left by more
+  than `DRIVE_STEP/2 + DRIVE_HYST` before its neighbour takes over.
+* **`_driveSector` resets to null at rest**, so the next drag starts from
+  whichever way the thumb is actually pointing instead of the last sector.
+
+The AIM stick is untouched: it is the mouse-like pointer (see MOBILE AIM IS A
+POINTER). Keep the two sticks' behaviour separate — the drive is discrete, the
+aim is continuous.

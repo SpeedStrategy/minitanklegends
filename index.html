@@ -520,9 +520,14 @@
                    map pictures are real top-down renders: sun shadows, cropped
                    to the floor each map is played on, with the void around
                    them in one dark grey instead of black or dark green.
+           v0.43 = phone driving is eight directions instead of 360 degrees:
+                   the drive stick snaps to 45-degree sectors (forward,
+                   forward-left, forward-right, left, right, back-left,
+                   back-right, back) and the push distance still sets how hard
+                   you drive.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.33</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.43</div>
 
     </div>
 
@@ -2924,7 +2929,7 @@
       'js/tank-paints.js?v=20261113b',
       'js/projectile.js?v=20261121b',
       'js/bullet-trail.js?v=20260929a',
-      'js/input.js?v=20261128b',
+      'js/input.js?v=20261129a',
       'js/bot-nav.js?v=20261026f',
       'js/bot.js?v=20261124b',
       /* net.js BEFORE matchmaking.js. matchmaking.js binds itself to Net's
