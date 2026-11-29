@@ -931,3 +931,36 @@ with `window.__perfStats()` and the in-battle overlay (`L<n>` and `60 cap`
 suffixes), and prefer counters (draw calls, programs, passes) over wall-clock
 frame times, which in a headless/preview tab are paced by the compositor and
 tell you nothing.
+
+---
+
+## 2026-11-28 - MOBILE AIM IS A POINTER (`js/game.js`, `js/input.js`, `js/config.js`)
+
+Owner instruction: "make for mobile the same aiming system as for pc, that they
+could aim in z axis too ... add second crosshair like on pc and do not limit
+distance of moving him".
+
+- The right stick is no longer a bearing. `Input.getTouchInput()` now also
+  returns `turretX/turretY` (the knob's own -1..1 position, dead zone and max
+  clamp already applied), and `Game._update`'s touch branch integrates them into
+  `_touchCrossX/_touchCrossY` at `CONFIG.TOUCH_AIM_PX_PER_S` (1150 px/s at full
+  deflection). The crosshair is clamped ONLY to the screen edge and it KEEPS its
+  position when the finger lifts - do not reintroduce a radius clamp or a reset
+  on release.
+- The gun follows that crosshair through `_solveShotAim(t, false, yaw, ndcX,
+  ndcY)` - the same raycast the PC mouse uses - and on touch its solved pitch is
+  written to `_aimPitch` (the value `_tankPitch` fires with and the input message
+  carries to the host). Skipped when `shotAim.failed` so a ray that leaves the
+  world holds the last elevation instead of dropping to level.
+- Two marks, as on a PC: the aim ring is `#strategic-reticle` moved by
+  `_placeTouchRing()` (called every frame from the touch branch, and from
+  `_placeFollowRing()` when follow-turret is on), and `#impact-reticle` marks
+  where the shell actually lands.
+- Follow-turret must NOT chase the solved aim on touch: aim -> camera -> ray ->
+  aim is the same feedback loop the dynamic camera documents. The camera is held
+  where it is (`_dynTurretTarget = camAngle + PI`) and the finger aims inside
+  that view.
+- The quick-tap assist keeps the OLD touch solve (`_tapShotAim`): it turns onto
+  the nearest visible enemy and fires there, so the crosshair solve steps aside
+  while it runs.
+- PC is untouched: the solved pitch is applied for `touchPointer` only.

@@ -914,6 +914,16 @@ class Input {
       throttle,
       turn,
       turretRelAngle,
+      /* THE STICK'S OWN POSITION, -1..1 on each axis.
+
+         turretRelAngle is an ANGLE (where the knob points), which is all the
+         old "aim in the direction of the stick" system needed. The crosshair
+         needs the knob's own x/y instead: it is dragged at a speed proportional
+         to how far the finger is from the centre, which is what makes a stick
+         behave like a mouse. Read straight from the joystick so the dead zone
+         and the max-distance clamp it already applies are respected. */
+      turretX: turret.x || 0,
+      turretY: turret.y || 0,
       armed,
       isTouch: this.isTouchDevice,
     };

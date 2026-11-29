@@ -2549,9 +2549,14 @@ class Game {
       if(this._stratReticle){
         this._stratReticle.style.display = '';
         if(follow) this._placeFollowRing();
+        else if(this._touchAiming) this._placeTouchRing(true);
         else {
           this._stratReticle.style.left = (this.input.mouse.x || innerWidth/2) + 'px';
           this._stratReticle.style.top  = (this.input.mouse.y || innerHeight/2) + 'px';
+          /* Keep the change-cache honest: the ring was just written from the
+             pointer, so the touch placer must not skip its next write because
+             it still remembers the old position. */
+          this._ringX = -1; this._ringY = -1;
         }
       }
     } else if(this._stratReticle){
@@ -2602,9 +2607,31 @@ class Game {
      the viewport centre, so the ring and the dot are always the same mark seen
      two ways. Written only when the position actually changes — this runs every
      frame, and a style write per frame is a style recalculation per frame. */
+  /* THE SAME RING, MOVED BY THE STICK.
+
+     On a phone there is no OS pointer to park it under, so the ring is placed
+     on the crosshair the right stick drags (see the touch branch of _update).
+     `force` is for the single write after the ring is (re)shown: the position
+     cache cannot be trusted then, because the element may have been moved by
+     the pointer path in between. */
+  _placeTouchRing(force){
+    const r = this._stratReticle;
+    if(!r) return;
+    const x = Math.round(innerWidth * 0.5 + (this._touchCrossX || 0));
+    const y = Math.round(innerHeight * 0.5 + (this._touchCrossY || 0));
+    if(!force && x === this._ringX && y === this._ringY) return;
+    this._ringX = x; this._ringY = y;
+    r.style.left = x + 'px';
+    r.style.top  = y + 'px';
+  }
+
   _placeFollowRing(){
     const r = this._stratReticle;
     if(!r) return;
+    /* A phone's ring belongs to the finger, not to the gun's projection: follow
+       turret would park it on the barrel's line, which is somewhere the player
+       never pointed. */
+    if(this._touchAiming){ this._placeTouchRing(); return; }
     const x = Math.round(innerWidth * 0.5 + (this._crosshairX || 0));
     const y = Math.round(innerHeight * 0.5 + (this._crosshairY || 0));
     if(x === this._ringX && y === this._ringY) return;
@@ -8745,6 +8772,13 @@ Net.sendJoinInfo(
       this.camDist = CONFIG.CAM_DIST;
     }
     this._aimPitch = 0;
+    /* A new match starts with the aim centred: the crosshair belongs to the
+       battle that placed it, and carrying one over would open every match with
+       the gun already swung off to wherever the last one ended. */
+    this._touchCrossX = 0;
+    this._touchCrossY = 0;
+    this._touchAiming = false;
+    this._ringX = -1; this._ringY = -1;
     // Apply the camera layout's cursor/reticle now, not on the first settings save.
     try { this._updateCrosshair(); } catch(e){}
     this.casings = [];
@@ -10927,7 +10961,7 @@ Net.sendJoinInfo(
     const o = this._cgpRay.ray.origin, d = this._cgpRay.ray.direction;
     const pw = this.physicsWorld;
     this._aimClamped = false;
-    if(!pw || typeof RAPIER === 'undefined' || !RAPIER.Ray || d.y >= -0.01) return { pitch: 0, yaw: null };
+    if(!pw || typeof RAPIER === 'undefined' || !RAPIER.Ray || d.y >= -0.01) return { pitch: 0, yaw: null, failed: true };
     /* Start below the sky: maps carry domes in their collision mesh. */
     const startY = Math.min(o.y, t.root.position.y + 45);
     const k = (startY - o.y) / d.y;
@@ -10967,7 +11001,7 @@ Net.sendJoinInfo(
     const cast = this._castRayPastFaded(pw,
       { x: o.x + d.x * k, y: startY, z: o.z + d.z * k },
       { x: d.x, y: d.y, z: d.z }, 500, pred);
-    if(!cast) return { pitch: 0, yaw: null };
+    if(!cast) return { pitch: 0, yaw: null, failed: true };
     const px = cast.x, py = cast.y, pz = cast.z;
     /* WAS THAT POINT A HULL? Read from the tanks themselves rather than from
        the collider handle, so this cannot depend on how Rapier reports its hit.
@@ -12008,42 +12042,48 @@ Net.sendJoinInfo(
           turn = 0;
         }
 
-        /* Turret: aim from the stick, in WORLD space while the stick is held.
+        /* THE RIGHT STICK IS A MOUSE.
 
-           This used to be recomputed against the LIVE camera bearing every
-           frame (`camAngle + PI - relAngle`). That is fine as long as the camera
-           never moves -- and it is exactly why "Camera > Follow turret" did
-           nothing on a phone: the follow camera reads its bearing from
-           _dynTurretTarget, which only a MOUSE ever wrote, so on touch the one
-           input that could move the view never moved and the camera stayed
-           parked on whatever bearing it was born with.
+           It used to be a BEARING: push the stick 40 degrees left and the gun
+           pointed 40 degrees left of wherever the camera happened to be. That
+           leaves no way to aim up or down at all -- elevation came from
+           _solveShotAim's touch branch, which snapped onto an enemy within
+           ~8 degrees of the stick's line or else the ground a fixed 45 units
+           ahead. On a phone the player could point the gun around the compass
+           and nothing else. Meanwhile on a PC the cursor is a POINT: whatever
+           it covers -- near ground, far hill, the top of a turret -- is what
+           the gun is solved to, and the shell's elevation falls out of it.
 
-           Feeding the stick's angle back into a camera that follows it would
-           spin forever (rotate the view, the aim moves with it, rotate again).
-           So the camera's bearing is LATCHED when the stick is taken: the stick
-           then means one absolute world direction for as long as it is held,
-           and the follow camera can swing behind that direction and settle. Let
-           go and press again and it re-anchors to where the view is pointing,
-           which is what makes "push up = aim where I am looking" keep working. */
+           So the stick now drags the same kind of point. It is a RATE control,
+           exactly like a mouse on a desk: the further the knob sits from the
+           centre, the faster the crosshair travels (TOUCH_AIM_PX_PER_S at full
+           deflection). It is not clamped to a ring or a radius -- it travels
+           over the whole screen, corner to corner, and it STAYS where it was
+           left when the finger lifts, so the next drag carries on from there
+           instead of yanking the aim back to the middle.
+
+           The gun then follows the crosshair through the very same solve the
+           mouse uses (see the shotAim block below): bearing AND elevation, on
+           tanks and terrain alike. Nothing here writes turretAngle, so there is
+           no second source of aim to disagree with it. */
         if(this.input._turretJoystick && this.input._turretJoystick.active){
-          if(!this._touchAimLatch){
-            this._touchAimLatch = true;
-            this._touchAimBase = (typeof this.camAngle === 'number' && isFinite(this.camAngle))
-              ? this.camAngle : Math.PI;
-          }
-          turretAngle = this._touchAimBase + Math.PI - (touchInput.turretRelAngle || 0);
-          /* Only while the follow camera is on: this is the bearing it chases.
-             In the fixed strategic camera the value is unused and writing it
-             would keep the aim pointed at a stale bearing after release. */
-          if(this._turretFollow() && typeof turretAngle === 'number' && isFinite(turretAngle)){
-            this._dynTurretTarget = turretAngle;
-          }
-        } else {
-          this._touchAimLatch = false;
-          if(this._superStickAim !== undefined && this._superStickAim !== null){
-            turretAngle = this._superStickAim;
-          }
+          const hw = Math.max(1, innerWidth * 0.5), hh = Math.max(1, innerHeight * 0.5);
+          const rate = (CONFIG.TOUCH_AIM_PX_PER_S || 1150);
+          this._touchCrossX = Math.max(-hw, Math.min(hw,
+            (this._touchCrossX || 0) + (touchInput.turretX || 0) * rate * dt));
+          this._touchCrossY = Math.max(-hh, Math.min(hh,
+            (this._touchCrossY || 0) + (touchInput.turretY || 0) * rate * dt));
         }
+        this._touchAiming = true;
+        /* The crosshair IS the aim now; this is only here so the value is a
+           number (and so the super aim stick can override it, which is its
+           whole job). */
+        turretAngle = this.localTank.turretAngle;
+        if(this._superStickAim !== undefined && this._superStickAim !== null){
+          turretAngle = this._superStickAim;
+        }
+        /* The ring the player aims with, moved every frame it changes. */
+        try { this._ensureStrategicReticle(); this._placeTouchRing(); } catch(e){}
 
         // Fire only when knob is dragged to max distance (armed)
         /* Mobile fire rule: dragging only aims. Letting go while aimed fires one
@@ -12051,6 +12091,10 @@ Net.sendJoinInfo(
            is a stream, so it burns for as long as you aim. */
         if(touchInput.quickTap) this._beginTapShot();
         const tapShot = this._tickTapShot();
+        /* A tap-to-assist shot runs its own aim (it turns onto the nearest
+           visible enemy and fires when the gun is there), so the crosshair must
+           not talk over it -- see the shotAim block below. */
+        this._tapShotAim = !!tapShot;
         if(tapShot){
           if(tapShot.angle !== null) turretAngle = tapShot.angle;
           fire = tapShot.fire;
@@ -12069,6 +12113,7 @@ Net.sendJoinInfo(
         handbrake = false;
       } else {
         // Desktop: tank-relative controls
+        this._touchAiming = false;
         throttle = (this.input.pressed('forward')?1:0) - (this.input.pressed('backward')?1:0);
         /* Positive turn raises heading, which is counter-clockwise from above. */
         turn = (this.input.pressed('left')?1:0) - (this.input.pressed('right')?1:0);
@@ -12236,13 +12281,28 @@ Net.sendJoinInfo(
          horizontal offset is derived from the turret bearing, so feeding it
          back into the yaw would close the camera-aim loop that made the turret
          spin forever. Pitch does not move the camera, so it is safe to solve. */
+      const touchPointer = !!(touchInput && touchInput.isTouch);
       const isFollowAim = (this.cameraMode === 'dynamic' || this._turretFollow()) &&
-                          !(touchInput && touchInput.isTouch);
-      const shotAim = isFollowAim
-        ? this._solveShotAim(this.localTank, false, turretAngle,
-            (this._crosshairX || 0) / Math.max(1, innerWidth * 0.5),
-            -(this._crosshairY || 0) / Math.max(1, innerHeight * 0.5))
-        : this._solveShotAim(this.localTank, !!(touchInput && touchInput.isTouch), turretAngle);
+                          !touchPointer;
+      /* ONE SOLVE, THREE WAYS OF ASKING IT WHERE TO LOOK.
+
+         cursor cameras ask about the OS pointer (no NDC handed in -- the solve
+         reads input.mouse), relative-aim cameras ask about the on-screen
+         crosshair they park, and a phone asks about the crosshair the stick
+         drags. All three end in the same raycast against the same world, so a
+         phone and a PC aim at a tank by the same rule. */
+      const _cwX = touchPointer ? (this._touchCrossX || 0) : (this._crosshairX || 0);
+      const _cwY = touchPointer ? (this._touchCrossY || 0) : (this._crosshairY || 0);
+      const shotAim = this._tapShotAim
+        /* The quick-tap assist keeps the OLD touch solve: it turns itself onto
+           the nearest enemy and fires there, and its returned angle is applied
+           above. Solving the crosshair here would fight that every frame. */
+        ? this._solveShotAim(this.localTank, true, turretAngle)
+        : ((isFollowAim || touchPointer)
+            ? this._solveShotAim(this.localTank, false, turretAngle,
+                _cwX / Math.max(1, innerWidth * 0.5),
+                -_cwY / Math.max(1, innerHeight * 0.5))
+            : this._solveShotAim(this.localTank, false, turretAngle));
       /* THE YAW FROM THE CURSOR RAY IS CURSOR-MODE ONLY.
 
          _solveShotAim casts from the mouse NDC through the live camera and
@@ -12268,7 +12328,43 @@ Net.sendJoinInfo(
          then follow that absolute bearing and settle, because the bearing no
          longer moves when the camera does. */
       const cursorAim = this.cameraMode !== 'dynamic' && !this._turretFollow();
-      if(cursorAim && shotAim.yaw !== null && !(touchInput && touchInput.isTouch)) turretAngle = shotAim.yaw;
+      if(cursorAim && shotAim.yaw !== null && !touchPointer) turretAngle = shotAim.yaw;
+      /* THE CROSSHAIR'S OWN ELEVATION, ON EVERY SCREEN.
+
+         _solveShotAim works out the pitch of whatever the crosshair covers --
+         near ground gives a shallow shot, a hull or a hill further out gives a
+         raised one. It was computed on a PC and then DROPPED: only the yaw was
+         used, so the cursor cameras aimed horizontally however the crosshair
+         was placed, and a phone had no vertical aim at all. The solved pitch is
+         the fired pitch now, which is what makes "aim up and down" true on both.
+
+         Skipped when the solve failed (the ray left the world's upwards limit
+         or hit nothing at all): a failed solve must HOLD the last elevation, not
+         silently drop the gun back to level mid-drag. */
+      /* TOUCH ONLY: the mouse keeps its own pitch (mouse-Y in the relative-aim
+         cameras, level in the free-cursor ones), so nothing about a PC's aim
+         changes here. A phone had NO pitch input at all -- this is the one that
+         gives it the crosshair's elevation. */
+      if(touchPointer && !shotAim.failed && typeof shotAim.pitch === 'number'){
+        this._aimPitch = shotAim.pitch;
+      }
+      if(touchPointer && !shotAim.failed && shotAim.yaw !== null && isFinite(shotAim.yaw)){
+        turretAngle = shotAim.yaw;
+        /* THE VIEW DOES NOT CHASE THE TOUCH CROSSHAIR.
+
+           "Follow turret" makes the camera chase _dynTurretTarget. On a PC that
+           is safe because the aim comes from the MOUSE, not from the view. Here
+           the aim comes from a ray cast THROUGH the view, so pointing the target
+           at the solved yaw would close the exact loop the dynamic camera
+           documents: aim turns the camera, the camera moves the ray, the ray
+           moves the aim. On a phone the camera is therefore held where it is
+           and the finger moves the crosshair inside that view; the camera's own
+           drag/swipe still turns the world when the player wants to look
+           elsewhere. */
+        if(this._turretFollow() && typeof this.camAngle === 'number' && isFinite(this.camAngle)){
+          this._dynTurretTarget = this.camAngle + Math.PI;
+        }
+      }
       /* ONE PITCH FOR THE BARREL, THE LINE AND THE SHELL. Free-cursor cameras
          already fire the solved pitch; relative-aim cameras now do the same,
          and `_gunPitch` is the value the barrel animation reads. */

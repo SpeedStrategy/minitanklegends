@@ -512,9 +512,13 @@
            v0.13 = the performance pass: the quality ladder (effects before
                    blur), the 60 Hz pacer on fast displays, no shader-error
                    stalls at load and no per-frame array in the battle loop.
+           v0.23 = phone aiming is a pointer now: the right stick drags the
+                   crosshair over the whole screen (up and down too), the gun
+                   solves its bearing AND elevation from it, and the aim ring
+                   plus the impact crosshair both show.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.13</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.23</div>
 
     </div>
 
@@ -2876,7 +2880,7 @@
     const GAME_SCRIPTS = [
       'js/toon.js?v=20261127a',
       'js/xray.js?v=20261008p',
-      'js/config.js?v=20261127a',
+      'js/config.js?v=20261128a',
       'js/vfx.js?v=1787330007',
       'js/fireball.js?v=20260929m',
       'js/mortar-blast.js?v=20261006a',
@@ -2916,7 +2920,7 @@
       'js/tank-paints.js?v=20261113b',
       'js/projectile.js?v=20261121b',
       'js/bullet-trail.js?v=20260929a',
-      'js/input.js?v=20261128a',
+      'js/input.js?v=20261128b',
       'js/bot-nav.js?v=20261026f',
       'js/bot.js?v=20261124b',
       /* net.js BEFORE matchmaking.js. matchmaking.js binds itself to Net's
@@ -3009,7 +3013,7 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261128f',
+      'js/game.js?v=20261129a',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',

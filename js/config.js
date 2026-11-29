@@ -210,6 +210,13 @@ const CONFIG = {
   AIM_PITCH_CURSOR_PX: 120,    // screen px the crosshair rides per full UP pitch (floor)
   AIM_PITCH_CURSOR_FRAC: 0.42, // ...but at least this share of the screen height
 
+  /* HOW FAST THE RIGHT STICK DRAGS THE CROSSHAIR, in screen px per second at
+     full deflection. The stick is a pointer on a phone (see Game._update), so
+     this is the "mouse speed": 1150 px/s crosses a 900 px tall screen in about
+     eight tenths of a second, slow enough to place a shot on a turret at range
+     and fast enough to swing onto a tank behind you. */
+  TOUCH_AIM_PX_PER_S: 1150,
+
   // Shells fly this far, whatever the tank def says ("remove the range limits")
   // 500m firing distance - shell deleted when it flies off the map
   SHELL_MAX_RANGE: 500,
