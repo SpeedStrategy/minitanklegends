@@ -2722,6 +2722,13 @@ grp.traverse(o => {
     }
     mesh.material = Toon.mat({ color: 0xffffff, map: out, side: THREE.DoubleSide });
     if(mesh.material) mesh.material.needsUpdate = true;
+    /* WHICH MESHES ARE THE FLOOR is knowledge only this function has, and one
+       other thing needs it: tools/minimap-capture.mjs crops each map picture to
+       the ground it finds here, so the picture is the field the players drive
+       on instead of the field plus the map's decorative base plate. Marked on
+       the mesh, so the capture reads it back rather than guessing again. */
+    mesh.userData = mesh.userData || {};
+    mesh.userData.tkGround = true;
   }
 
   /* Is this texture a ground MASK? Sampled on a 48x48 copy — enough to know
@@ -2928,7 +2935,11 @@ grp.traverse(o => {
     const pic = this._minimapImage;
     const rect = this._minimapRect;
     if(pic && rect && pic.complete && pic.naturalWidth > 0){
-      ctx.fillStyle = '#22301e';
+      /* The border around the picture: dark grey, not the old dark green. One
+         neutral colour on the panel, the vote card and the pictures' own void
+         (tools/minimap-capture.mjs stamps the same value into the pixels), so
+         a map's out-of-bounds area always looks like the same place. */
+      ctx.fillStyle = '#2b3034';
       ctx.fillRect(0, 0, w, h);
       /* The picture covers its OWN square of the world (a map does not fill
          the whole kill boundary — several are a third of it and parked off

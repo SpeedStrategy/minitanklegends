@@ -90,7 +90,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
-<link rel="stylesheet" href="css/style.css?v=20261129a">
+<link rel="stylesheet" href="css/style.css?v=20261129b">
 <link rel="stylesheet" href="css/ui-pro.css?v=20261127e">
   <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261121d">
   <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
@@ -516,9 +516,13 @@
                    crosshair over the whole screen (up and down too), the gun
                    solves its bearing AND elevation from it, and the aim ring
                    plus the impact crosshair both show.
+           v0.33 = the battle sticks are green gunsights on dark grey, and the
+                   map pictures are real top-down renders: sun shadows, cropped
+                   to the floor each map is played on, with the void around
+                   them in one dark grey instead of black or dark green.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.23</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.33</div>
 
     </div>
 
@@ -2899,7 +2903,7 @@
       'js/tank-pick.js?v=20261127a',
       'js/water-shader.js?v=20260929a',
       'js/water-tsl.js?v=20260926a',
-      'js/world.js?v=20261128c',
+      'js/world.js?v=20261129a',
       /* BEFORE tank.js: Tank._drawHp calls HPBarStyles.draw for the nameplate,
          and falls back to a plain solid bar if the module is not there yet. The
          style preview page loads this same file to render the five options. */

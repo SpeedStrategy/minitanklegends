@@ -999,7 +999,7 @@ input:focus{border-color:var(--accent)}
 
   align-items:center;justify-content:center;z-index:30}
 
-#bigmap-canvas{max-width:90vw;max-height:90vh;border:2px solid var(--accent);border-radius:10px;background:#0c1a0c}
+#bigmap-canvas{max-width:90vw;max-height:90vh;border:2px solid var(--accent);border-radius:10px;background:#2b3034}
 
 #bigmap-close{position:absolute;top:20px;right:24px;width:42px;height:42px;border-radius:50%;
 

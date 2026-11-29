@@ -877,6 +877,25 @@ after changing a map, the ground rule, or the roster, regenerate them with
 to paste into the game console on a local `python -m http.server 8123` page).
 Don't hand-edit those images; a stale one is a black-and-white floor on screen.
 
+**What the picture has to be (2026-11-29).** A top-down render of the real map,
+not a diagram of it: no shadowless flat colour and no map sitting in its own
+base plate. So the capture
+  1. crops to the floor the ground rule found — `_recolorGroundMask` marks the
+     meshes it recolours with `userData.tkGround`, and the picture frames those
+     (falling back to the whole model when the floor is under 60% of it),
+  2. scans the render once and trims to whatever is not void grey, so a floor
+     mesh that reaches past the visible map cannot leave the map an island,
+  3. renders with the shadow map ON, from the map's own sun dropped to a 46°
+     elevation (a chase camera's 60° casts nothing you can see from above) and
+     with the hemisphere/fill lights halved for the shot, because ambient is
+     what flattens a top-down picture,
+  4. stamps anything that renders pure black to the void grey `#2b3034`, and
+     uses that same value as the clear colour, the in-battle canvas fill
+     (`World.renderToCanvas`) and `#bigmap-canvas`'s CSS background.
+The rect in `<id>.json` always travels with the picture: it is what puts tank
+icons, the zone and the airdrop on the right pixels, so a crop that misses it is
+a map that points at the wrong tank.
+
 ---
 
 ## 2026-11-28 — THE VERSION STAMP (user instruction)
