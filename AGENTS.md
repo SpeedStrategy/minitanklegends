@@ -1106,3 +1106,19 @@ Fed by `this._touchDrive` (written only in the touch branch) and shown only when
 - `Game._maybeSelfHeal(count)`, called from the three FREEZE-GUARD handlers,
   heals on the THIRD consecutive frame failure — one bad frame stays invisible,
   three means the loop is running on the state that killed it.
+
+### 5. The aim button is a yellow crosshair (2026-11-30, later the same day)
+
+"look it should use darkgray and yellow colors and be minimalistic ... aiming
+button is filled in yellow with crosshair icon made of darker yellow and frame
+of joystick dark gray with 30% opacity".
+
+`css/style.css` section "BATTLE CONTROLS 2.3" (the last block in the file)
+overrides **`#joystick-turret` only**: 4 px `rgba(38,42,48,.30)` frame, flat
+`#f7cf3d` knob with no rim, and a `#c0910f` crosshair painted into
+`.joystick-knob-icon` (four ticks + a centre point, all percentage-sized so it
+scales with the stick). The 2.2 green reticle rings, dial ticks, black rim and
+offset shadow are switched off for this stick with `content:none` /`box-shadow:
+none`, not deleted — the DRIVE stick and the super aim stick still use 2.2, so
+leave those rules alone. `TouchJoystick` builds the empty `.joystick-knob-icon`
+child for both sticks; only the turret has CSS for it.

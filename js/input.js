@@ -84,6 +84,12 @@ class TouchJoystick {
     const knobSize = Math.round(joySize * 0.38);
     this.knob.style.width = knobSize + 'px';
     this.knob.style.height = knobSize + 'px';
+    /* An empty child the stylesheet can draw into. The aim stick's knob paints
+       a crosshair here (BATTLE CONTROLS 2.3); the drive stick's stays empty,
+       and an unstyled empty div costs nothing. */
+    this.knobIcon = document.createElement('div');
+    this.knobIcon.className = 'joystick-knob-icon';
+    this.knob.appendChild(this.knobIcon);
     this.outer.appendChild(this.knob);
 
     this._half = joySize / 2;

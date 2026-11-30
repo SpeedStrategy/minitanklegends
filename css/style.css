@@ -20478,3 +20478,95 @@ body.is-mobile #gear-btn .gear-icon{ font-size:22px; }
   background:radial-gradient(circle at 36% 26%, #7a3a36 0%, #c0453f 100%);
   box-shadow:0 0 0 4px rgba(192,69,63,.5), 0 6px 0 rgba(0,0,0,.45);
 }
+
+/* ============================================================================
+   BATTLE CONTROLS 2.3 — THE AIM BUTTON IS A YELLOW CROSSHAIR (2026-11-30)
+
+   "look it should use darkgray and yellow colors and be minimalistic so i want
+   shape of it very similar like in brawl stars game so basically aiming button
+   is filled in yellow with crosshair icon made of darker yellow and frame of
+   joystick dark gray with 30% opacity"
+
+   The aim stick is the one control the player looks AT while aiming, so it is
+   painted like the thing it does: a flat yellow button with a darker-yellow
+   crosshair on it, sitting in a thin dark grey frame at 30% opacity so the map
+   stays readable underneath. Everything from 2.2 that only existed to make the
+   dial look like a gunsight is switched off here — the green reticle rings, the
+   cardinal ticks on the dial, the black rim, the hard offset shadow, the lit
+   green centre. Minimal is the instruction.
+
+   Scoped to #joystick-turret on purpose: the DRIVE stick keeps its 2.2 skin
+   (the owner asked for that one separately, and a screen with two identical
+   sticks is worse than two that say what they do). The super aim stick keeps
+   the same language it had.
+   ============================================================================ */
+
+:root{
+  --aim-yellow:#f7cf3d;        /* the button */
+  --aim-yellow-deep:#c0910f;   /* the crosshair on it */
+  --aim-frame:rgba(38,42,48,.30);   /* dark grey frame, 30% as asked */
+}
+
+/* ---- frame: thin dark grey ring, translucent, no glow ---- */
+#joystick-turret .joystick-outer{
+  border:4px solid var(--aim-frame);
+  background:rgba(30,33,38,.10);
+  box-shadow:none;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+/* the dial's green reticle (rings + crosshair + ticks) had its turn */
+#joystick-turret .joystick-outer::before{ content:none; }
+
+/* ---- button: flat yellow, no rim, no inner dot ---- */
+#joystick-turret .joystick-knob{
+  background:var(--aim-yellow);
+  border:0;
+  box-shadow:0 4px 0 rgba(0,0,0,.20);
+}
+#joystick-turret .joystick-knob::after{ content:none; }
+
+/* ---- the crosshair: four ticks and a centre point, in darker yellow ----
+   Gaps are the shape: bars that reach the middle read as a plus sign, bars that
+   stop short read as a sight. Sizes are percentages of the knob, so it scales
+   with the stick on every phone. */
+#joystick-turret .joystick-knob-icon{
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+  pointer-events:none;
+  background:
+    radial-gradient(circle, var(--aim-yellow-deep) 0 9%, rgba(0,0,0,0) 10%) center / 100% 100% no-repeat,
+    linear-gradient(var(--aim-yellow-deep),var(--aim-yellow-deep)) center 8%  / 3px 20% no-repeat,
+    linear-gradient(var(--aim-yellow-deep),var(--aim-yellow-deep)) center 72% / 3px 20% no-repeat,
+    linear-gradient(var(--aim-yellow-deep),var(--aim-yellow-deep)) 8%  center / 20% 3px no-repeat,
+    linear-gradient(var(--aim-yellow-deep),var(--aim-yellow-deep)) 72% center / 20% 3px no-repeat;
+}
+
+/* ---- label chip: dark plate, yellow lettering ---- */
+#joystick-turret .joystick-outer::after{
+  color:var(--aim-yellow);
+  background:rgba(24,26,30,.55);
+  border:0;
+  box-shadow:none;
+  text-shadow:none;
+}
+
+/* ---- states: aiming opens the frame a little, the centre cancels ---- */
+#joystick-turret.stick-aim .joystick-outer{
+  border-color:rgba(38,42,48,.55);
+  background:rgba(247,207,61,.08);
+  box-shadow:0 0 0 3px rgba(247,207,61,.30);
+}
+#joystick-turret.stick-aim .joystick-knob{
+  box-shadow:0 4px 0 rgba(0,0,0,.20), 0 0 18px rgba(247,207,61,.50);
+}
+#joystick-turret.stick-cancel .joystick-outer{
+  border-color:rgba(192,69,63,.45);
+  background:rgba(192,69,63,.06);
+  box-shadow:none;
+}
+#joystick-turret.stick-cancel .joystick-knob{
+  background:rgba(247,207,61,.45);
+  box-shadow:0 4px 0 rgba(0,0,0,.14);
+}
