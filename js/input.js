@@ -895,27 +895,31 @@ class Input {
     const move = this._moveJoystick ? this._moveJoystick.getValue() : {x:0, y:0, firing:false};
     const turret = this._turretJoystick ? this._turretJoystick.getValue() : {x:0, y:0, firing:false};
 
-    /* THE DRIVE STICK HAS EIGHT DIRECTIONS, NOT 360 DEGREES.
+    /* THE DRIVE STICK HAS TWELVE DIRECTIONS, NOT 360 DEGREES.
 
        A thumb is not a mouse. The stick used to hand the tank every degree the
        thumb drifted to, so driving straight wobbled with the hand and holding
        a turn was impossible -- the hull took a new heading on every jitter.
        The direction the stick is pushed is now snapped to the nearest of
-       EIGHT 45-degree sectors: forward, forward-left, forward-right, right,
-       left, back-right, back-left, back. Each sector is a BUTTON: its axes go
-       to full throttle / full turn, and the stick's DISTANCE scales that (push
-       half way, drive half as hard), so speed control is still in the thumb.
+       TWELVE 30-degree sectors: straight forward, back, left and right, the
+       four 45-degree diagonals, and a sector between each of those and the
+       axis next to it. Every sector drives at FULL speed along its own
+       direction -- the dominant axis is always 1, so a 30-degree push turns a
+       little while keeping the forward speed of a straight push -- and the
+       stick's DISTANCE scales all of it (push half way, drive half as hard),
+       so speed control is still in the thumb.
 
        Nothing visual changes: the knob still follows the finger exactly. Only
        what the tank is told is quantised.
 
        Hysteresis is load-bearing. Without it a thumb resting on a sector
        border re-picks a direction every frame and the tank shakes; a sector
-       has to be left by more than 7 degrees past its edge before its
+       has to be left by more than 6 degrees past its 15-degree edge before its
        neighbour takes over. The sector resets to null at rest, so the next
        drag starts from whichever way the thumb is actually pointing. */
-    const DRIVE_STEP = Math.PI / 4;
-    const DRIVE_HYST = 7 * Math.PI / 180;
+    const DRIVE_SECTORS = 12;
+    const DRIVE_STEP = (Math.PI * 2) / DRIVE_SECTORS;
+    const DRIVE_HYST = 6 * Math.PI / 180;
     let throttle = -move.y;
     let turn = -move.x;
     const driveMag = Math.hypot(move.x, move.y);
@@ -927,11 +931,14 @@ class Input {
         const d = Math.atan2(Math.sin(ang - cur * DRIVE_STEP), Math.cos(ang - cur * DRIVE_STEP));
         if(Math.abs(d) < DRIVE_STEP / 2 + DRIVE_HYST) idx = cur;
       }
-      this._driveSector = ((idx % 8) + 8) % 8;
+      this._driveSector = ((idx % DRIVE_SECTORS) + DRIVE_SECTORS) % DRIVE_SECTORS;
       const a = this._driveSector * DRIVE_STEP;
-      /* round() of cos/sin at a 45-degree multiple is exactly -1, 0 or 1. */
-      const sx = Math.round(Math.cos(a));
-      const sy = Math.round(Math.sin(a));
+      let sx = Math.cos(a), sy = Math.sin(a);
+      /* Normalise so the DOMINANT axis is exactly 1: a 30-degree sector keeps
+         full throttle and adds 0.577 of turn, a 45-degree one is 1 and 1.
+         (Rounding cos/sin to 0/1 only worked for multiples of 45 degrees.) */
+      const dom = Math.max(Math.abs(sx), Math.abs(sy));
+      if(dom > 1e-6){ sx /= dom; sy /= dom; }
       throttle = -sy * driveMag;
       turn = -sx * driveMag;
     } else {

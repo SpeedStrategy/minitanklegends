@@ -7489,9 +7489,16 @@ html, body {
    crosshair while the world is what is under the pointer — open the settings
    and a real cursor comes back for the panel elements only. */
 body.strategic-mode:not(:has(.menu:not(.hidden))) #game-root canvas{ cursor: none !important; }
-/* The aim reticle belongs to the battlefield: never over a menu, never on touch. */
-body:has(.menu:not(.hidden)) #strategic-reticle,
-body.is-mobile #strategic-reticle{ display: none !important; }
+/* The aim reticle belongs to the battlefield: never over a menu.
+
+   IT USED TO BE HIDDEN ON TOUCH ENTIRELY ("never on touch"), because the
+   phone drove a stick and aimed a bearing and had no crosshair to park a ring
+   on. That is no longer true: since v0.53 the ring IS the phone's aim mark -
+   it follows the fire stick and comes home to the tank on release - so
+   `body.is-mobile` may not hide it any more, or the crosshair the player is
+   told to aim with is built, positioned, and invisible. Menus and overlays
+   still hide it (the rule further down covers every one of them). */
+body:has(.menu:not(.hidden)) #strategic-reticle{ display: none !important; }
 /* The brawl camera never rotates, so the on-screen rotate buttons have nothing to do. */
 body.strategic-mode .cam-rotate-btns{ display: none !important; }
 .crosshair-mode.ctrl-held #game-root canvas{ cursor: default !important; }

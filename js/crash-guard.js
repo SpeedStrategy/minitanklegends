@@ -55,10 +55,15 @@
   var BOOT_AUTO_RELOAD_MS = 45000;
   /* Reloading again before this has passed would just loop. */
   var AUTO_RELOAD_COOLDOWN_MS = 180000;
+  /* How long the self-repair message stays up before the reload. Long enough
+     for the player to see the game doing something about it, short enough not
+     to feel like another stall. */
+  var HEAL_DELAY_MS = 1400;
   var STORE_KEY = 'mtl_crash_autoreload';
 
   var el = null, titleEl = null, subEl = null, spinEl = null, styleDone = false;
   var shown = false, sticky = false;
+  var healTimer = 0;
   var bootDone = false;
   var bootAt = Date.now();
   var watchdog = 0;
@@ -219,6 +224,53 @@
     try { el.classList.remove('cg-on'); } catch (e) {}
   }
 
+  /* SELF-REPAIR: WAIT A MOMENT, THEN RELOAD ON OUR OWN.
+
+     The owner's report was the sequence "a menu appears saying something went
+     wrong, and after it my map does not visually load". That is the worst of
+     both worlds: the game admitted it was broken and then let the player carry
+     on in the broken state — a battle with no map, a HUD over nothing.
+
+     A game that is broken should not be played. So a failure discovered while
+     a battle is running now reloads by itself: it says what it is doing, waits
+     just over a second (a reload fired inside a throwing frame can race the
+     very state that broke, and the player deserves to see that something is
+     happening), and then reloads fresh. SessionGuard's resume puts the player
+     back into the match they were in, so "heals itself" means "you are in your
+     battle again", not "you are at the menu".
+
+     One repair per cooldown, shared with the boot watchdog: a page that breaks
+     again immediately afterwards gets the message with its buttons instead of
+     a reload loop. */
+  function heal(reason) {
+    if (healTimer) return;
+    if (!autoReloadAllowed()) {
+      show(reason || 'The game hit a problem it could not get past. Reload to continue.');
+      return;
+    }
+    markAutoReload();
+    build();
+    shown = true;
+    sticky = true;
+    lastReason = reason || '';
+    setText(reason || 'The game hit a problem. Fixing it for you — one moment.');
+    try { el.classList.add('cg-on'); } catch (e) {}
+    try { console.warn('[crash-guard] self-repair: reloading in ' + HEAL_DELAY_MS + 'ms'); } catch (e) {}
+    healTimer = setTimeout(function () {
+      healTimer = 0;
+      reloadFresh();
+    }, HEAL_DELAY_MS);
+  }
+
+  /* Is there a battle on screen to save? Only a match is worth interrupting;
+     an error in a menu keeps the message it always had. */
+  function inBattle() {
+    try {
+      var G = (window.Menu && Menu.game) || window.Game;
+      return !!(G && G.running);
+    } catch (e) { return false; }
+  }
+
   /* Called by the game once the menu is genuinely on screen. Stops the stall
      watchdog for this load. */
   function booted() {
@@ -294,6 +346,13 @@
     }
     errorCount++;
     if (errorCount < 2) return;
+    /* Two failures in ten seconds while a match is running is a broken game, not
+       a nag: repair it rather than hand the player a reload button over a dead
+       battlefield. Outside a battle the message is the right answer. */
+    if (inBattle()) {
+      heal('The battle hit an error. Fixing it for you — one moment.');
+      return;
+    }
     show('The game hit an unexpected error. Reload to continue.');
   }
 
@@ -315,6 +374,7 @@
     show: show,
     hide: hide,
     booted: booted,
+    heal: heal,
     reload: reloadFresh,
     isShown: function () { return shown; }
   };

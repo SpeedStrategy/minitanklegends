@@ -90,7 +90,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
-<link rel="stylesheet" href="css/style.css?v=20261129b">
+<link rel="stylesheet" href="css/style.css?v=20261130a">
 <link rel="stylesheet" href="css/ui-pro.css?v=20261127e">
   <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261121d">
   <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
@@ -525,9 +525,14 @@
                    forward-left, forward-right, left, right, back-left,
                    back-right, back) and the push distance still sets how hard
                    you drive.
+           v0.53 = twelve drive directions (30-degree sectors) with heading
+                   arrows on the ground, a Brawl-Stars aim ring that follows
+                   the thumb and comes home to the tank on release, and a game
+                   that repairs itself (reload + resume) instead of leaving a
+                   battle with no map on screen.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.43</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.53</div>
 
     </div>
 
@@ -2728,7 +2733,7 @@
        panel the game used to pin over the bottom of the screen: one blurred
        overlay, a small spinner and one line of white bold black-outlined text,
        always dismissible. -->
-  <script src="js/crash-guard.js?v=20261127a"></script>
+  <script src="js/crash-guard.js?v=20261130a"></script>
 
   <!-- three.js bootstrap: expose THREE (with the addon classes the game
        expects on it) and then load the game scripts in their original order.
@@ -2929,7 +2934,7 @@
       'js/tank-paints.js?v=20261113b',
       'js/projectile.js?v=20261121b',
       'js/bullet-trail.js?v=20260929a',
-      'js/input.js?v=20261129a',
+      'js/input.js?v=20261130a',
       'js/bot-nav.js?v=20261026f',
       'js/bot.js?v=20261124b',
       /* net.js BEFORE matchmaking.js. matchmaking.js binds itself to Net's
@@ -3022,7 +3027,7 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261129e',
+      'js/game.js?v=20261130b',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',

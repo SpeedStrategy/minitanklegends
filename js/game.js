@@ -1808,6 +1808,10 @@ class Game {
     // line toward the crosshair. Built once, positioned every frame.
     this._initAimChevrons();
 
+    // Heading arrows for the phone's drive stick: '>' marks in front of the
+    // hull, or a rotation arc beside it when it is turning on the spot.
+    this._initDriveGuide();
+
     // Number sprites for each marker
     this._aimLabels = [];
     for(let i=1; i<=maxMarks; i++){
@@ -1835,6 +1839,130 @@ class Game {
      than a static ruler. Texture is drawn once on a canvas because a THREE
      line primitive can't be wider than 1 px; sprites give the marks real
      size and smooth scale-ups during the "gun is lagging" glow. */
+  /* HEADING ARROWS FOR THE DRIVE STICK (owner instruction).
+
+     "add > and it should show which direction you are heading but if you
+     rotate in place so use that refresh icon these arrows should appear in
+     front of that tank side to which tank is rotating or moving".
+
+     The stick is twelve discrete directions (Input.getTouchInput), and a thumb
+     on a phone cannot see which of them it just picked. So the tank shows it:
+     three chevrons march out of the nose along the direction of TRAVEL -- out
+     of the back when reversing -- and when the hull is turning on the spot,
+     where there is no travel to point along, a rotation arc appears on the SIDE
+     THE NOSE IS SWINGING TOWARD instead.
+
+     Flat planes lying on the ground rather than sprites: the camera is
+     top-down, and a billboard would keep a fixed screen orientation while the
+     hull turned under it. rotation.x = -PI/2 lays the plane down, and the z
+     spin below is the only thing that changes per frame. Drawn with depth
+     testing off so a slope or the tank's own shadow can never eat them; the
+     marks sit outside the hull footprint, so nothing real is hidden. */
+  _initDriveGuide(){
+    if(this._driveGuide) return;
+    const tex = (draw) => {
+      const c = document.createElement('canvas');
+      c.width = 64; c.height = 64;
+      const g = c.getContext('2d');
+      g.lineCap = 'round'; g.lineJoin = 'round';
+      /* Black first and thicker: the marks are drawn over grass, rock and
+         shadow, and white alone disappears on a pale map. */
+      draw(g, 13, '#0b0c0e');
+      draw(g, 7, '#ffffff');
+      const t = new THREE.CanvasTexture(c);
+      t.anisotropy = 1;
+      return t;
+    };
+    const chevTex = tex((g, w, col) => {
+      g.strokeStyle = col; g.lineWidth = w;
+      g.beginPath(); g.moveTo(13, 43); g.lineTo(32, 19); g.lineTo(51, 43); g.stroke();
+    });
+    const turnTex = tex((g, w, col) => {
+      g.strokeStyle = col; g.lineWidth = w;
+      /* Three quarters of a circle with the head at the top: reads as a
+         rotation rather than as a direction of travel. */
+      g.beginPath(); g.arc(32, 32, 17, Math.PI * 0.35, Math.PI * 1.72); g.stroke();
+      g.beginPath(); g.moveTo(13, 15); g.lineTo(30, 11); g.lineTo(27, 28); g.closePath(); g.stroke();
+    });
+    const mk = (t) => {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({
+        map: t, transparent: true, depthTest: false, depthWrite: false,
+        toneMapped: false, opacity: 0.9, side: THREE.DoubleSide,
+      }));
+      m.rotation.x = -Math.PI / 2;
+      m.visible = false;
+      m.renderOrder = 996;
+      m.frustumCulled = false;
+      this.scene.add(m);
+      return m;
+    };
+    this._driveArrows = [mk(chevTex), mk(chevTex), mk(chevTex)];
+    this._driveTurn = [mk(turnTex), mk(turnTex)];
+    this._driveGuide = true;
+  }
+
+  /* Position the heading arrows for this frame. Cheap by construction: six
+     hidden meshes and a handful of trig, and every one of them is skipped as
+     soon as the stick is at rest (or the player is not on a phone). */
+  _updateDriveGuide(){
+    const arrows = this._driveArrows;
+    if(!arrows || !this._driveTurn) return;
+    const t = this.localTank;
+    const d = this._touchDrive;
+    const live = !!(t && t.alive && !t.dying && d && this.running &&
+                    !this._cinematicPhase && this._matchStartDelay <= 0 &&
+                    this.input && this.input.isTouchDevice);
+    if(!live){
+      for(const a of arrows) if(a.visible) a.visible = false;
+      for(const a of this._driveTurn) if(a.visible) a.visible = false;
+      return;
+    }
+    const thr = Math.max(-1, Math.min(1, d.throttle || 0));
+    const trn = Math.max(-1, Math.min(1, d.turn || 0));
+    const h = t.heading || 0;
+    const fx = Math.sin(h), fz = Math.cos(h);
+    /* The hull's own "right" axis, the same one Tank._engine turns toward on a
+       positive turn: the nose swings that way, so the arc belongs there. */
+    const rx = Math.cos(h), rz = -Math.sin(h);
+    const y = (t.y || 0) + 0.9;
+    const dir = thr >= 0 ? 1 : -1;
+    const alpha = Math.min(1, 0.3 + 0.7 * Math.max(Math.abs(thr), Math.abs(trn)));
+
+    const chevOn = Math.abs(thr) > 0.1;
+    for(let i = 0; i < arrows.length; i++){
+      const a = arrows[i];
+      if(!chevOn){ if(a.visible) a.visible = false; continue; }
+      const dist = (t.colHalfL || 3) + 1.6 + i * 2.4;
+      a.position.set(t.x + fx * dist * dir, y, t.z + fz * dist * dir);
+      /* Texture-up is the plane's local +Y. After the -90 X tilt a z-spin of
+         heading + PI points it along the nose; a reversing hull needs one more
+         half turn, so the chevrons point where the tank is actually going. */
+      a.rotation.z = h + Math.PI + (dir < 0 ? Math.PI : 0);
+      const s = 2.1 - i * 0.35;
+      a.scale.set(s, s, 1);
+      a.material.opacity = alpha * (1 - i * 0.2);
+      a.visible = true;
+    }
+
+    /* Turning on the spot: no travel to point along, so the arc shows the swing
+       instead, on the side the nose is heading for. Mirrored, not re-drawn, for
+       the other direction. */
+    const spinOn = Math.abs(trn) > 0.1 && Math.abs(thr) < 0.5;
+    const arc = this._driveTurn[0];
+    this._driveTurn[1].visible = false;
+    if(spinOn){
+      const side = trn > 0 ? 1 : -1;
+      const off = (t.colHalfW || 2) + 2.3;
+      arc.position.set(t.x + rx * off, y, t.z + rz * off);
+      arc.rotation.z = h + Math.PI;
+      arc.scale.set(3.0 * side, 3.0, 1);
+      arc.material.opacity = Math.min(1, 0.35 + 0.65 * Math.abs(trn));
+      arc.visible = true;
+    } else if(arc.visible){
+      arc.visible = false;
+    }
+  }
+
   _initAimChevrons(){
     this._aimChevrons = [];
     try {
@@ -8793,6 +8921,8 @@ Net.sendJoinInfo(
     this._touchCrossX = 0;
     this._touchCrossY = 0;
     this._touchAiming = false;
+    this._touchAimLive = false;
+    this._touchDrive = null;
     this._ringX = -1; this._ringY = -1;
     // Apply the camera layout's cursor/reticle now, not on the first settings save.
     try { this._updateCrosshair(); } catch(e){}
@@ -10153,8 +10283,30 @@ Net.sendJoinInfo(
           console.error('[FREEZE-GUARD] fallback _step threw (frame ' + this._stepErrs + '):', e);
           try { if(window.__mtlMark) window.__mtlMark('battle:frame-error'); } catch(e2){}
         }
+        this._maybeSelfHeal(this._stepErrs);
       }
     }, 16);
+  }
+
+  /* A FRAME THAT KEEPS THROWING IS A BROKEN GAME, NOT A BAD FRAME.
+
+     The guards above keep the picture alive through a single failure, which is
+     right -- one bad frame out of sixty is invisible. Three in a row is not: the
+     loop is now running on stale state, and the state the update died on is
+     usually exactly the state the next frame dies on too. The player then owns a
+     game that draws but cannot be played, which is the report this answers.
+
+     So the third failure hands the match to CrashGuard's self-repair: it says
+     so, waits a moment, reloads, and SessionGuard walks the player back into
+     the battle they were in. One repair per cooldown, so a genuinely unfixable
+     crash still ends on a message instead of a reload loop. */
+  _maybeSelfHeal(count){
+    if(count !== 3) return;
+    try {
+      if(window.CrashGuard && typeof CrashGuard.heal === 'function'){
+        CrashGuard.heal('The battle kept hitting an error. Fixing it for you — one moment.');
+      }
+    } catch(e){ /* the repair must never be the thing that throws */ }
   }
 
   _stopLoopFallback(){
@@ -10218,6 +10370,7 @@ Net.sendJoinInfo(
         console.error('[FREEZE-GUARD] _step threw (frame ' + this._stepErrs + '):', e);
         try { if(window.__mtlMark) window.__mtlMark('battle:frame-error'); } catch(e2){}
       }
+      this._maybeSelfHeal(this._stepErrs);
     }
     /* The pacer's clock: only a frame that actually ran may move it, or a
        skipped callback would be counted as drawn and the gate would stay shut. */
@@ -10444,6 +10597,7 @@ Net.sendJoinInfo(
             console.error('[FREEZE-GUARD] _update threw (frame ' + this._updateErrs + '):', e);
             try { if(window.__mtlMark) window.__mtlMark('battle:update-error'); } catch(e2){}
           }
+          this._maybeSelfHeal(this._updateErrs);
         }
       } else if(!this._cinematicPhase && this._matchStartDelay > 0){
         // Countdown phase: allow camera rotation via mouse drag + keyboard
@@ -12090,27 +12244,52 @@ Net.sendJoinInfo(
            it covers -- near ground, far hill, the top of a turret -- is what
            the gun is solved to, and the shell's elevation falls out of it.
 
-           So the stick now drags the same kind of point. It is a RATE control,
-           exactly like a mouse on a desk: the further the knob sits from the
-           centre, the faster the crosshair travels (TOUCH_AIM_PX_PER_S at full
-           deflection). It is not clamped to a ring or a radius -- it travels
-           over the whole screen, corner to corner, and it STAYS where it was
-           left when the finger lifts, so the next drag carries on from there
-           instead of yanking the aim back to the middle.
+           So the stick drags the same kind of point -- but it must feel like a
+           MARK, not like a cursor sliding on ice.
 
-           The gun then follows the crosshair through the very same solve the
-           mouse uses (see the shotAim block below): bearing AND elevation, on
-           tanks and terrain alike. Nothing here writes turretAngle, so there is
-           no second source of aim to disagree with it. */
-        if(this.input._turretJoystick && this.input._turretJoystick.active){
-          const hw = Math.max(1, innerWidth * 0.5), hh = Math.max(1, innerHeight * 0.5);
-          const rate = (CONFIG.TOUCH_AIM_PX_PER_S || 1150);
-          this._touchCrossX = Math.max(-hw, Math.min(hw,
-            (this._touchCrossX || 0) + (touchInput.turretX || 0) * rate * dt));
-          this._touchCrossY = Math.max(-hh, Math.min(hh,
-            (this._touchCrossY || 0) + (touchInput.turretY || 0) * rate * dt));
-        }
+           TWO PASSES GOT THIS WRONG, IN OPPOSITE DIRECTIONS.
+
+           The first made the stick a RATE control: the knob's offset integrated
+           into an x/y velocity at 1150 px/s. The mark then crawled behind the
+           thumb, kept travelling after the thumb stopped, and stayed wherever
+           the last drag abandoned it -- usually off the edge of the view, so
+           the crosshair "disappears" and the aim slides like ice.
+
+           The second (this one) makes it a POSITION control, the way a Brawl
+           Stars aim drag behaves. Stick pushed 60% right and a little up? The
+           ring IS 60% of AIM_R right and a little up, this frame, with only a
+           light 40 ms smoothing so it does not crawl in steps. The ring lives
+           inside a disc of AIM_R around the hull -- 42% of the shorter screen
+           side -- so it can never leave the view whatever the thumb does, and
+           the moment the finger lifts it comes HOME to the hull instead of
+           sitting where it was left.
+
+           The gun is solved from the ring (the same raycast the mouse uses,
+           see the shotAim block below) ONLY WHILE THE FINGER IS ACTUALLY
+           AIMING. A ring parked on the hull would cast into the ground under
+           the tank and give the turret a direction the player never asked for;
+           on release the gun HOLDS the bearing it was left on, which is what
+           "I shot there, keep pointing there" means. */
+        const aimStick = this.input._turretJoystick;
+        const aimHeld = !!(aimStick && aimStick.active);
+        /* 0.42 of the short side: the whole disc stays on screen in both
+           orientations, and the impact mark it casts stays visible too. */
+        const aimR = Math.max(60, Math.min(innerWidth, innerHeight) * 0.42);
+        const aimDX = aimHeld ? (touchInput.turretX || 0) * aimR : 0;
+        const aimDY = aimHeld ? (touchInput.turretY || 0) * aimR : 0;
+        /* 1 - exp(-k*dt): a lerp that is the same speed at 30 fps and 120 fps.
+           26 is ~40 ms to the finger, 10 is ~250 ms to glide home. */
+        const aimK = 1 - Math.exp(-(aimHeld ? 26 : 10) * Math.max(0.001, dt));
+        this._touchCrossX = (this._touchCrossX || 0) + (aimDX - (this._touchCrossX || 0)) * aimK;
+        this._touchCrossY = (this._touchCrossY || 0) + (aimDY - (this._touchCrossY || 0)) * aimK;
+        /* The stick's own dead zone decides when the ring is "aiming": inside
+           it the ring is at the hull and the gun holds its last bearing. */
+        this._touchAimLive = aimHeld && !!touchInput.aiming;
         this._touchAiming = true;
+        /* What the drive stick is asking for, for the heading arrows (see
+           _updateDriveGuide). Written here because this is where the snapped
+           sector becomes throttle/turn. */
+        this._touchDrive = { throttle, turn };
         /* The crosshair IS the aim now; this is only here so the value is a
            number (and so the super aim stick can override it, which is its
            whole job). */
@@ -12118,8 +12297,22 @@ Net.sendJoinInfo(
         if(this._superStickAim !== undefined && this._superStickAim !== null){
           turretAngle = this._superStickAim;
         }
-        /* The ring the player aims with, moved every frame it changes. */
-        try { this._ensureStrategicReticle(); this._placeTouchRing(); } catch(e){}
+        /* The ring the player aims with, moved every frame it changes.
+
+           IT ALSO HAS TO BE VISIBLE. _updateCrosshair only shows the ring for
+           the relative-aim cameras, so a phone whose match landed on the
+           strategic stop had it built, positioned and display:none -- the
+           crosshair the player is told to aim with was simply not on screen.
+           The ring is the phone's aim mark in every camera layout, so it is
+           forced up here and left for _updateCrosshair to hide again when the
+           battle ends. */
+        try {
+          this._ensureStrategicReticle();
+          if(this._stratReticle && this._stratReticle.style.display === 'none'){
+            this._stratReticle.style.display = '';
+          }
+          this._placeTouchRing();
+        } catch(e){}
 
         // Fire only when knob is dragged to max distance (armed)
         /* Mobile fire rule: dragging only aims. Letting go while aimed fires one
@@ -12150,6 +12343,8 @@ Net.sendJoinInfo(
       } else {
         // Desktop: tank-relative controls
         this._touchAiming = false;
+        this._touchAimLive = false;
+        this._touchDrive = null;
         throttle = (this.input.pressed('forward')?1:0) - (this.input.pressed('backward')?1:0);
         /* Positive turn raises heading, which is counter-clockwise from above. */
         turn = (this.input.pressed('left')?1:0) - (this.input.pressed('right')?1:0);
@@ -12381,10 +12576,14 @@ Net.sendJoinInfo(
          cameras, level in the free-cursor ones), so nothing about a PC's aim
          changes here. A phone had NO pitch input at all -- this is the one that
          gives it the crosshair's elevation. */
-      if(touchPointer && !shotAim.failed && typeof shotAim.pitch === 'number'){
+      /* Only while the finger is aiming (see the aim block above): a ring at
+         rest sits on the hull and would solve a bearing out of the ground
+         under the tank. */
+      const touchSolve = touchPointer && !!this._touchAimLive;
+      if(touchSolve && !shotAim.failed && typeof shotAim.pitch === 'number'){
         this._aimPitch = shotAim.pitch;
       }
-      if(touchPointer && !shotAim.failed && shotAim.yaw !== null && isFinite(shotAim.yaw)){
+      if(touchSolve && !shotAim.failed && shotAim.yaw !== null && isFinite(shotAim.yaw)){
         turretAngle = shotAim.yaw;
         /* THE VIEW DOES NOT CHASE THE TOUCH CROSSHAIR.
 
@@ -13304,6 +13503,9 @@ Net.sendJoinInfo(
       try { FogOfWar.update(this, dt); } catch(e){ if(!this._fogErrLogged){ this._fogErrLogged = true; console.warn('Fog:', e); } }
     }
     try { this._updateAimLine(); } catch(e){ if(!this._aimErrLogged){ this._aimErrLogged = true; console.warn('Aim line:', e); } }
+    /* Cosmetic, like the aim line: a failure here must never take the frame
+       down with it. */
+    try { this._updateDriveGuide(); } catch(e){ if(!this._driveGuideErrLogged){ this._driveGuideErrLogged = true; console.warn('Drive guide:', e); } }
     /* Ground-targeted super aim ring + dashed tether. Visual only; the super
        itself is still triggered and cast by the existing super code. */
     try { this._updateSuperAimViz(dt); } catch(e){ if(!this._superVizErrLogged){ this._superVizErrLogged = true; console.warn('Super aim viz:', e); } }

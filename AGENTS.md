@@ -961,11 +961,15 @@ distance of moving him".
 
 - The right stick is no longer a bearing. `Input.getTouchInput()` now also
   returns `turretX/turretY` (the knob's own -1..1 position, dead zone and max
-  clamp already applied), and `Game._update`'s touch branch integrates them into
-  `_touchCrossX/_touchCrossY` at `CONFIG.TOUCH_AIM_PX_PER_S` (1150 px/s at full
-  deflection). The crosshair is clamped ONLY to the screen edge and it KEEPS its
-  position when the finger lifts - do not reintroduce a radius clamp or a reset
-  on release.
+  clamp already applied), and `Game._update`'s touch branch turns them into
+  `_touchCrossX/_touchCrossY`.
+- **SUPERSEDED 2026-11-30 (owner instruction).** This first shipped as a RATE
+  control (`TOUCH_AIM_PX_PER_S`, 1150 px/s, no radius, position kept on
+  release) and the owner rejected it: the crosshair slid "like ice", left the
+  view and never came back to the tank. See "THE AIM RING FOLLOWS THE FINGER"
+  at the end of this file — the mark is a POSITION control inside a disc, and
+  it comes home on release. Do not restore the rate control. `TOUCH_AIM_PX_PER_S`
+  is now unused (kept only so an old settings object cannot break).
 - The gun follows that crosshair through `_solveShotAim(t, false, yaw, ndcX,
   ndcY)` - the same raycast the PC mouse uses - and on touch its solved pitch is
   written to `_aimPitch` (the value `_tankPitch` fires with and the input message
@@ -1038,3 +1042,67 @@ Two details that are load-bearing:
 The AIM stick is untouched: it is the mouse-like pointer (see MOBILE AIM IS A
 POINTER). Keep the two sticks' behaviour separate — the drive is discrete, the
 aim is continuous.
+
+---
+
+## 2026-11-30 — TWELVE DIRECTIONS, A RING THAT FOLLOWS THE THUMB, HEADING ARROWS, SELF-REPAIR
+
+Owner instruction (one message, four things): "make sure after i think game
+crashed ... game actually heals itself u would better wait one more second
+instead of playing broken game"; "aiming: i want the same like in brawl stars it
+actually follows where you aim ... now there is one but he disappears of my view
+the movement of him is like sliding on ice it does not return in your tank after
+you release joystick"; "make 12 driving rotation buttons/points instead of 8";
+"add > and it should show which direction you are heading but if you rotate in
+place so use that refresh icon these arrows should appear in front of that tank
+side to which tank is rotating or moving".
+
+### 1. Twelve drive directions (`js/input.js`, `Input.getTouchInput`)
+
+`DRIVE_SECTORS = 12`, 30° apart, 6° of hysteresis past each sector's 15° edge,
+`_driveSector` cleared at rest. The sector's own unit vector is normalised so
+the DOMINANT axis is exactly 1 (a 30° push = full throttle + 0.577 turn, 45° /
+60° stay distinguishable) and multiplied by the stick's distance, so speed is
+still the thumb's. `Math.round(cos)` is gone — it only produced 0/±1 for
+multiples of 45°.
+
+### 2. The aim ring follows the finger (`js/game.js`, `js/css`)
+
+- `_touchCrossX/_touchCrossY` are now a POSITION control: the ring sits at
+  `stick × AIM_R` (0.42 of the shorter screen side, so it can never leave the
+  view), with `1 - exp(-26*dt)` smoothing (~40 ms) while held and `-10*dt`
+  (~250 ms) to glide home on release. The old rate control is gone.
+- The gun is solved from the ring only while `_touchAimLive` (finger down and
+  the stick past its own 0.3 dead zone). At rest the ring is on the hull, and
+  solving there would raycast into the ground under the tank; instead the turret
+  HOLDS the bearing it was left on.
+- `css/style.css` used to carry `body.is-mobile #strategic-reticle{display:none}`
+  ("never on touch"). That hid the phone's aim mark completely — the ring was
+  built, positioned and invisible. Mobile now hides it under menus/overlays
+  only (the later rule already does that), and the touch branch forces it up.
+
+### 3. Heading arrows (`Game._initDriveGuide`, `_updateDriveGuide`)
+
+Three flat chevrons in front of the nose along the direction of TRAVEL (behind
+the tank when reversing), and one rotation arc beside the hull on the side the
+nose swings toward when turning with little throttle. Flat planes, not sprites:
+the camera is top-down and a billboard keeps its screen orientation while the
+hull turns under it. `rotation.x = -PI/2` lays the plane down and
+`rotation.z = heading + PI` (+PI more in reverse) points texture-up along the
+nose — verified numerically (dot of the transformed +Y with the forward vector
+= 1). depthTest is OFF so slopes cannot eat them; they sit outside the hull.
+Fed by `this._touchDrive` (written only in the touch branch) and shown only when
+`input.isTouchDevice` and a match is live.
+
+### 4. The game repairs itself (`js/crash-guard.js`, `js/game.js`)
+
+- `CrashGuard.heal(reason)`: shows one short line, waits 1.4 s, then reloads
+  fresh (`?fresh=`). One repair per cooldown, shared with the boot watchdog, so
+  an unfixable crash still ends on a message instead of a reload loop.
+  SessionGuard's resume walks the player back into their match.
+- Two uncaught errors in ten seconds **while a battle is running** now heal
+  instead of only offering a RELOAD button; outside a battle the message is
+  unchanged.
+- `Game._maybeSelfHeal(count)`, called from the three FREEZE-GUARD handlers,
+  heals on the THIRD consecutive frame failure — one bad frame stays invisible,
+  three means the loop is running on the state that killed it.
