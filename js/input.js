@@ -670,6 +670,10 @@ class Input {
       try {
         document.documentElement.style.setProperty('--stick-size', (this._turretJoystick._size || 254) + 'px');
       } catch(e){}
+
+      /* Both sticks exist now: dress them in whatever shapes and colours the
+         player picked in Combat -> Stick Style. */
+      try { this.applyStickAppearance(this.settings); } catch(e){}
       
       // Camera rotation touch buttons (for phone)
       let camBtns = document.getElementById('cam-rotate-btns');
@@ -783,6 +787,28 @@ class Input {
     const a = this._camSwipeAccumY || 0;
     this._camSwipeAccumY = 0;
     return a;
+  }
+
+  /* PUT THE CHOSEN STICK SHAPES ON THE REAL STICKS.
+
+     Combat -> Stick Style lets the driving and shooting sticks wear different
+     shapes and colours. The shapes are pure CSS (`[data-skin]` + `--sk-col`,
+     see BATTLE CONTROLS 2.4 at the end of css/style.css), so applying one is
+     two attributes on two elements: the elements carry the skin, the stylesheet
+     draws it. Called when the sticks are built and on every settings change,
+     so a colour picked in the menu is already true in the next battle. */
+  applyStickAppearance(settings){
+    const s = settings || this.settings || {};
+    const skins = ['crosshair', 'pad', 'ring', 'octagon', 'dual'];
+    const pick = (v, d) => (skins.indexOf(v) >= 0 ? v : d);
+    const col = (v, d) => (/^#[0-9a-f]{6}$/i.test(v || '') ? v : d);
+    const set = (el, skin, color) => {
+      if(!el) return;
+      el.dataset.skin = skin;
+      el.style.setProperty('--sk-col', color);
+    };
+    set(document.getElementById('joystick-move'), pick(s.stickDriveSkin, 'dual'), col(s.stickDriveColor, '#5ed36a'));
+    set(document.getElementById('joystick-turret'), pick(s.stickAimSkin, 'crosshair'), col(s.stickAimColor, '#f7cf3d'));
   }
 
   setJoysticksVisible(visible){

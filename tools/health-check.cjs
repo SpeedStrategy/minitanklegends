@@ -28,7 +28,7 @@ const checks = [
       .every(id => v.includes("id: '" + id + "',") && v.includes('assets/maps/previews/' + id + '.webp'))],
   ['html kickers',             (/gm-card-kicker/.test(i))],
   ['html title accent',        /gm-title-accent/.test(i)],
-  ['html css version bump',    /css\/style\.css\?v=2026(1018[b-z]|10(19|[23]\d)[a-z]|11\d\d[a-z])/.test(i)],
+  ['html css version bump',    /css\/style\.css\?v=2026(1018[b-z]|10(19|[23]\d)[a-z]|1[12]\d\d[a-z])/.test(i)],
   ['css GM 2.0 block',         /GM 2.0/.test(c)],
   ['css searchlight',          /gmSearchlight/.test(c)]
 ];

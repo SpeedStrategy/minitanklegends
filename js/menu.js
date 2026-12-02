@@ -136,6 +136,7 @@ const Menu = {
     try { this._checkDailyClanXP(); } catch(e){ console.warn('checkDailyClanXP failed:', e); }
     try { this._wireButtons(); } catch(e){ console.error('Menu._wireButtons failed:', e); }
     try { this._renderBinds(); } catch(e){}
+    try { this._renderJoystickSettings(); } catch(e){ console.warn('[settings] sticks:', e); }
     try { this._renderAimSettings(); } catch(e){}
     try { this._renderViewSettings(); } catch(e){}
     try { this._renderXraySettings(); } catch(e){}
@@ -1716,6 +1717,7 @@ const Menu = {
       this.settings = resetSettings();
       saveSettings(this.settings);
       this._renderBinds();
+      this._renderJoystickSettings();
       this._renderAimSettings();
       this._renderViewSettings();
       this._renderXraySettings();
@@ -2952,6 +2954,134 @@ const Menu = {
     }
   },
 
+  /* ---------- stick style (Combat): five shapes, two sticks, any colour ----------
+
+     The owner asked for the pads themselves to be configurable: "prepare 5
+     actually different but still cartoon styles but change shape to and make
+     them see it visually and allow to select different styles for driving and
+     shooting and make every your created style to support color changing".
+
+     So each tile below IS the shape it picks — the preview is built from the
+     same CSS the battle stick uses (.skpre mirrors .joystick-outer/.joystick-knob
+     through the skin rules in css/style.css), not a picture of it. Two
+     independent slots (driving, shooting) and one colour each, because the two
+     sticks do different jobs and the aim one is the control you look at. */
+  _stickSkins(){
+    return [
+      ['crosshair', 'Crosshair', 'flat disc with a sight'],
+      ['pad', 'Pad', 'soft square, big knob'],
+      ['ring', 'Ring', 'thin outline, small knob'],
+      ['octagon', 'Octagon', 'eight-sided frame'],
+      ['dual', 'Gunsight', 'double ring dial'],
+    ];
+  },
+
+  _renderJoystickSettings(){
+    const wrap = document.getElementById('joystick-settings');
+    if(!wrap) return;
+    const s = this.settings;
+    const skins = this._stickSkins();
+    const known = (v, d) => (skins.some(k => k[0] === v) ? v : d);
+    const dSkin = known(s.stickDriveSkin, 'dual');
+    const aSkin = known(s.stickAimSkin, 'crosshair');
+    const dCol = s.stickDriveColor || '#5ed36a';
+    const aCol = s.stickAimColor || '#f7cf3d';
+    const row = (slot, title, sub, cur, col) => `
+      <div class="sk-row" data-slot="${slot}">
+        <div class="sk-row-head">
+          <b>${title}</b><span>${sub}</span>
+          <label class="sk-colour" title="Colour">
+            <input type="color" data-skcolour="${slot}" value="${col}">
+            <i style="background:${col}"></i>
+          </label>
+        </div>
+        <div class="sk-tiles">
+          ${skins.map(([id, name, note]) => `
+            <button type="button" class="sk-tile${cur === id ? ' active' : ''}" data-skskin="${id}" data-slot="${slot}" title="${name} - ${note}">
+              <span class="skpre" data-skin="${id}" style="--sk-col:${col}">
+                <span class="skpre-outer"><span class="skpre-knob"><span class="skpre-icon"></span></span></span>
+              </span>
+              <span class="sk-name">${name}</span>
+            </button>`).join('')}
+        </div>
+      </div>`;
+    wrap.innerHTML = row('drive', 'DRIVING', 'left stick', dSkin, dCol)
+      + row('aim', 'SHOOTING', 'right stick', aSkin, aCol)
+      + `<p class="set-hint">These previews are the real shapes. The stick in battle is the one picked here, in the colour picked here.</p>`;
+
+    wrap.querySelectorAll('[data-skskin]').forEach(el => {
+      el.onclick = () => {
+        if(el.dataset.slot === 'drive') this.settings.stickDriveSkin = el.dataset.skskin;
+        else this.settings.stickAimSkin = el.dataset.skskin;
+        saveSettings(this.settings);
+        try { Audio.click(); } catch(e){}
+        this._renderJoystickSettings();
+        this.applyStickStyle();
+      };
+    });
+    wrap.querySelectorAll('[data-skcolour]').forEach(el => {
+      el.oninput = () => {
+        if(el.dataset.skcolour === 'drive') this.settings.stickDriveColor = el.value;
+        else this.settings.stickAimColor = el.value;
+        saveSettings(this.settings);
+        this.applyStickStyle();
+        /* Recolour the previews in place instead of rebuilding the panel: a
+           rebuild would close the open colour picker mid-drag. */
+        const rowEl = wrap.querySelector('.sk-row[data-slot="' + el.dataset.skcolour + '"]');
+        if(rowEl){
+          rowEl.querySelectorAll('.skpre').forEach(p => p.style.setProperty('--sk-col', el.value));
+          const sw = rowEl.querySelector('.sk-colour i');
+          if(sw) sw.style.background = el.value;
+        }
+      };
+    });
+  },
+
+  /* Push the chosen skins onto the two real battle sticks. Safe any time: the
+     elements only exist once a touch build has created them. */
+  applyStickStyle(){
+    try {
+      const g = this.game || (window.Menu && Menu.game);
+      if(g && g.input && g.input.applyStickAppearance) g.input.applyStickAppearance(this.settings);
+    } catch(e){ /* a menu tweak must never break the page */ }
+  },
+
+  /* ---------- generic card splitter for the flat panels ----------
+
+     Two of the panels are single runs of labels and controls (camera, other).
+     Turning each run into a card by hand would mean rewriting two long template
+     strings; instead every group is already introduced by a `<label>`, so the
+     panel is split on those and the label becomes the card's title. `map` maps
+     a heading to a group name, and headings that map to the SAME group stay in
+     one card (Angle / Zoom / Motion are three cards, not six). */
+  _cardifySettings(wrap, map){
+    if(!wrap || !map) return;
+    const keys = Object.keys(map).sort((x, y) => y.length - x.length);
+    const kids = Array.from(wrap.children);
+    let cur = null, curGroup = null;
+    const cards = [];
+    kids.forEach(node => {
+      let group = null;
+      if(node.tagName === 'LABEL'){
+        const txt = (node.textContent || '').replace(/\s+/g, ' ').trim();
+        const key = keys.find(k => txt.indexOf(k) === 0);
+        if(key) group = map[key];
+      }
+      if(group && group !== curGroup){
+        cur = document.createElement('section');
+        cur.className = 'set-card';
+        const h = document.createElement('h3');
+        h.className = 'set-card-title';
+        h.textContent = group;
+        cur.appendChild(h);
+        cards.push(cur);
+        curGroup = group;
+      }
+      if(cur) cur.appendChild(node);
+    });
+    cards.forEach(c => wrap.appendChild(c));
+  },
+
   _renderAimSettings(){
     const wrap = document.getElementById('aim-settings');
     if(!wrap) return;
@@ -3370,6 +3500,10 @@ const Menu = {
     const tabs = document.querySelectorAll('#menu-settings .settings-tab');
     tabs.forEach((tab, i) => {
       if(tab.dataset.iconDone === '1') return;
+      /* A tab authored with its own icon, label and sub-label keeps them. The
+         rework in v0.73 draws its own (CONTROLS / COMBAT / CAMERA / ...), and
+         this decorator used to flatten them into an index + svg + label. */
+      if(tab.querySelector('.st-txt')){ tab.dataset.iconDone = '1'; return; }
       tab.dataset.iconDone = '1';
       const key = tab.dataset.tab || 'other';
       /* The authored labels are "-- Controls --" etc.; the dashes were the old
@@ -3398,6 +3532,11 @@ const Menu = {
     const host = document.querySelector('#menu-settings .settings-content');
     if(obs) obs.disconnect();
     panels.forEach(panel => {
+      /* A panel laid out BY HAND (Combat, Camera, Other in Settings 3.0) brings
+         its own cards, and several of its children are un-wrapped display:contents
+         grids. Regrouping those would wrap the grid itself in a card and nest
+         frames inside frames, so it is left alone. */
+      if(panel.dataset && panel.dataset.layout === 'cards') return;
       /* THE ROWS ARE ONE LEVEL DOWN IN MOST PANELS.
 
          Every render function writes into a named wrapper (#aim-settings,
@@ -3536,11 +3675,16 @@ const Menu = {
           this._renderCamSettings();
         };
       });
+      const card = document.getElementById('card-touch-cam');
+      if(card) card.classList.remove('is-empty');
       return;
     }
     /* Desktop: the brawl camera never rotates, so the rotation options this
-       section used to hold have nothing to steer. Zoom lives in Camera above. */
+       section used to hold have nothing to steer. Zoom lives in Camera above.
+       The card is emptied AND hidden — an empty titled box is worse than no box. */
     wrap.innerHTML = '';
+    const card = document.getElementById('card-touch-cam');
+    if(card) card.classList.add('is-empty');
   },
 
   /* The camera is the fixed brawl view (config.js CAMERA_STOPS), so the only
@@ -3651,13 +3795,21 @@ const Menu = {
         this._renderCameraSettings();
       };
     });
-    wrap.querySelectorAll('[data-camstage]').forEach(el=>{
+          wrap.querySelectorAll('[data-camstage]').forEach(el=>{
       el.onclick = ()=>{
         this.settings.cameraStage = +el.dataset.camstage;
         saveSettings(this.settings);
         if(this.game) this.game.applySettings(this.settings);
         this._renderCameraSettings();
       };
+    });
+    this._cardifySettings(wrap, {
+      'Camera Angle': 'ANGLE',
+      'Wheel Zoom Changes': 'ZOOM',
+      'Camera Rotation': 'ZOOM',
+      'Camera Zoom': 'ZOOM',
+      'Motion Blur': 'MOTION',
+      'Trail Style': 'MOTION',
     });
   },
 
@@ -3913,6 +4065,26 @@ const Menu = {
         this._renderOtherSettings();
       };
     });
+    /* Each run of labels becomes its own card (see _cardifySettings). */
+    this._cardifySettings(wrap, {
+      'Offline play': 'OFFLINE',
+      'Tutorial': 'TUTORIAL',
+      'Camera sensitivity': 'FEEL',
+      'Screen shake strength': 'FEEL',
+      'Muzzle effects': 'FEEL',
+      'Night mode': 'LOOK',
+      'FPS counter': 'HUD',
+      'Graphics backend': 'RENDERER',
+      'Live render test': 'RENDERER',
+    });
+    /* NETWORK. _renderNetSettings has always existed and the P2P choice has
+       always been saved, but its host element was never in the markup, so the
+       option could not be reached at all. It lives in its own card here. */
+    const netCard = document.createElement('section');
+    netCard.className = 'set-card';
+    netCard.innerHTML = '<h3 class="set-card-title">NETWORK</h3><div id="net-settings"></div>';
+    wrap.appendChild(netCard);
+    try { this._renderNetSettings(); } catch(e){ console.warn('[settings] net:', e); }
   },
 
   /* ---------- offline pack (Settings -> Other) ---------- */

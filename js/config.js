@@ -1818,6 +1818,14 @@ function loadSettings(){
       aimLineDesign:  s.aimLineDesign || 'professional',
       aimLineStyle:   (['fade','breakup','taper','dots','zigzag','wedge','pulse'].includes(s.aimLineStyle)) ? s.aimLineStyle : 'fade',
       ricochetIndicator: s.ricochetIndicator !== false,
+      /* THE TWO BATTLE STICKS. Five shapes, chosen per stick, each drawn in
+         whatever colour the player picked (Combat -> Stick Style). Allow-listed
+         like every other enumerated value: a stale or hand-edited id must land
+         on a shape the stylesheet actually has, not on an invisible stick. */
+      stickDriveSkin:  (['crosshair','pad','ring','octagon','dual'].includes(s.stickDriveSkin)) ? s.stickDriveSkin : 'dual',
+      stickAimSkin:    (['crosshair','pad','ring','octagon','dual'].includes(s.stickAimSkin)) ? s.stickAimSkin : 'crosshair',
+      stickDriveColor: /^#[0-9a-f]{6}$/i.test(s.stickDriveColor || '') ? s.stickDriveColor : '#5ed36a',
+      stickAimColor:   /^#[0-9a-f]{6}$/i.test(s.stickAimColor || '') ? s.stickAimColor : '#f7cf3d',
       /* See-through the occluded part of a tank, in white stripes.
          `xrayStyle` is allow-listed rather than passed through: it is baked
          into the material as a compile-time branch, so a stale or hand-edited
@@ -1938,6 +1946,7 @@ function loadSettings(){
   }catch(e){
     return {binds:defaults(), selectedTank:'coolbuddy', playerName:generatePlayerName(), playerClan:'', cash:0, coins:0, gold:0,
             aimLineOpacity:CONFIG.AIM_LINE_OPACITY, aimLineColor:CONFIG.AIM_LINE_COLOR, aimLineDesign:'default', aimLineStyle:'fade',
+            stickDriveSkin:'dual', stickAimSkin:'crosshair', stickDriveColor:'#5ed36a', stickAimColor:'#f7cf3d',
             viewRangeOpacity:CONFIG.VIEW_RANGE_OPACITY, viewRangeColor:CONFIG.VIEW_RANGE_COLOR,
             viewRangeWidth:CONFIG.VIEW_RANGE_WIDTH, graphicsQuality:'default', camRotation:0, camMode:'arrows', pinchZoom:true, ricochetIndicator:true,
             xrayEnabled:true, xrayStyle:'stripes', xrayOpacity:0.22, xrayColor:'#ffffff', xrayScope:'all',

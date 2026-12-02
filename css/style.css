@@ -20570,3 +20570,266 @@ body.is-mobile #gear-btn .gear-icon{ font-size:22px; }
   background:rgba(247,207,61,.45);
   box-shadow:0 4px 0 rgba(0,0,0,.14);
 }
+
+/* ============================================================================
+   BATTLE CONTROLS 2.4 — FIVE STICK SHAPES, ANY COLOUR (2026-11-30)
+
+   "prepare 5 actually different but still cartoon styles but change shape to
+   and make them see it visually and allow to select different styles for
+   driving and shooting and make every your created style to support color
+   changing".
+
+   Each stick carries `data-skin` (crosshair / pad / ring / octagon / dual) and a
+   `--sk-col` custom property. Everything below is drawn from those two, so a
+   colour picked in Combat -> Stick Style recolours the whole stick with no
+   re-render: the frame, the accent ring, the knob and the sight all read
+   `var(--sk-col)`.
+
+   The `#joystick-move[...]` / `#joystick-turret[...]` ids are deliberate: the
+   2.2/2.3 skins are written with the same id weight, and this block sits after
+   them, so a chosen skin wins and the old look remains as the fallback for a
+   page that never applied one.
+   ============================================================================ */
+
+/* ---- everything the old skins drew is switched off, then redrawn ---- */
+:is(#joystick-move, #joystick-turret)[data-skin] .joystick-outer{
+  box-shadow:none;
+  -webkit-backdrop-filter:none;
+  backdrop-filter:none;
+}
+:is(#joystick-move, #joystick-turret)[data-skin] .joystick-outer::before,
+:is(#joystick-move, #joystick-turret)[data-skin] .joystick-knob::after{
+  content:none;
+}
+:is(#joystick-move, #joystick-turret)[data-skin] .joystick-knob-icon{
+  background:none;
+}
+
+/* ---- 1. CROSSHAIR: flat disc, sight on the button ---- */
+:is(#joystick-move, #joystick-turret)[data-skin="crosshair"] .joystick-outer{
+  border:4px solid rgba(38,42,48,.35);
+  background:rgba(30,33,38,.16);
+  border-radius:50%;
+}
+:is(#joystick-move, #joystick-turret)[data-skin="crosshair"] .joystick-knob{
+  background:var(--sk-col, #f7cf3d);
+  border:0;
+  border-radius:50%;
+  box-shadow:0 4px 0 rgba(0,0,0,.20);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="crosshair"] .joystick-knob-icon{
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+  background:
+    radial-gradient(circle, #10120f 0 9%, rgba(0,0,0,0) 10%) center / 100% 100% no-repeat,
+    linear-gradient(#10120f,#10120f) center 8%  / 3px 20% no-repeat,
+    linear-gradient(#10120f,#10120f) center 72% / 3px 20% no-repeat,
+    linear-gradient(#10120f,#10120f) 8%  center / 20% 3px no-repeat,
+    linear-gradient(#10120f,#10120f) 72% center / 20% 3px no-repeat;
+  opacity:.42;
+}
+
+/* ---- 2. PAD: soft square base, big round button ---- */
+:is(#joystick-move, #joystick-turret)[data-skin="pad"] .joystick-outer{
+  border:4px solid rgba(38,42,48,.40);
+  border-radius:30%;
+  background:
+    radial-gradient(circle at 50% 22%, rgba(255,255,255,.07), rgba(0,0,0,0) 70%),
+    rgba(30,33,38,.20);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="pad"] .joystick-knob{
+  width:46% !important;
+  height:46% !important;
+  background:radial-gradient(circle at 34% 26%, rgba(255,255,255,.35), rgba(0,0,0,0) 62%), var(--sk-col, #f7cf3d);
+  border:0;
+  border-radius:50%;
+  box-shadow:0 5px 0 rgba(0,0,0,.22);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="pad"] .joystick-knob-icon{
+  position:absolute;
+  inset:30%;
+  border-radius:50%;
+  border:3px solid rgba(0,0,0,.22);
+  background:none;
+}
+
+/* ---- 3. RING: outline only, small button ---- */
+:is(#joystick-move, #joystick-turret)[data-skin="ring"] .joystick-outer{
+  border:3px solid var(--sk-col, #f7cf3d);
+  border-radius:50%;
+  background:rgba(20,22,26,.10);
+  box-shadow:0 0 0 2px rgba(11,12,14,.35);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="ring"] .joystick-knob{
+  width:26% !important;
+  height:26% !important;
+  background:var(--sk-col, #f7cf3d);
+  border:0;
+  border-radius:50%;
+  box-shadow:0 3px 0 rgba(0,0,0,.22);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="ring"] .joystick-knob-icon{ background:none; }
+
+/* ---- 4. OCTAGON: eight-sided coloured frame, dark field ---- */
+:is(#joystick-move, #joystick-turret)[data-skin="octagon"] .joystick-outer{
+  border:0;
+  border-radius:0;
+  background:var(--sk-col, #f7cf3d);
+  clip-path:polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
+  box-shadow:none;
+}
+:is(#joystick-move, #joystick-turret)[data-skin="octagon"] .joystick-outer::before{
+  content:'';
+  position:absolute;
+  inset:7px;
+  clip-path:polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
+  background:rgba(24,27,31,.86);
+  pointer-events:none;
+}
+:is(#joystick-move, #joystick-turret)[data-skin="octagon"] .joystick-knob{
+  background:var(--sk-col, #f7cf3d);
+  border:0;
+  border-radius:50%;
+  box-shadow:0 4px 0 rgba(0,0,0,.25);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="octagon"] .joystick-knob-icon{
+  position:absolute;
+  inset:34%;
+  border-radius:50%;
+  background:rgba(11,12,14,.35);
+}
+
+/* ---- 5. DUAL: the gunsight dial, in the player's colour ---- */
+:is(#joystick-move, #joystick-turret)[data-skin="dual"] .joystick-outer{
+  border:7px solid #0b0c0e;
+  border-radius:50%;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 50%, var(--sk-col, #5ed36a) 51%, var(--sk-col, #5ed36a) 55%, rgba(0,0,0,0) 56%),
+    radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 76%, var(--sk-col, #5ed36a) 77%, var(--sk-col, #5ed36a) 80%, rgba(0,0,0,0) 81%),
+    radial-gradient(circle at 50% 22%, #3d444c 0%, #2b3138 46%, #171a1e 100%);
+  box-shadow:
+    0 0 0 5px #343b43,
+    0 11px 0 #0b0c0e,
+    0 17px 26px rgba(0,0,0,.42);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="dual"] .joystick-outer::before{
+  content:'';
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+  background:
+    linear-gradient(var(--sk-col, #5ed36a), var(--sk-col, #5ed36a)) center / 3px 50% no-repeat,
+    linear-gradient(var(--sk-col, #5ed36a), var(--sk-col, #5ed36a)) center / 50% 3px no-repeat,
+    radial-gradient(circle, var(--sk-col, #5ed36a) 0 22%, rgba(0,0,0,0) 23%) center / 40% 40% no-repeat;
+  opacity:.55;
+  pointer-events:none;
+}
+:is(#joystick-move, #joystick-turret)[data-skin="dual"] .joystick-knob{
+  background:radial-gradient(circle at 36% 24%, #565f68 0%, #3d444c 30%, #2b3138 66%, #171a1e 100%);
+  border:6px solid #0b0c0e;
+  border-radius:50%;
+  box-shadow:0 0 0 4px var(--sk-col, #5ed36a), 0 9px 0 #0b0c0e, 0 13px 18px rgba(0,0,0,.35);
+}
+:is(#joystick-move, #joystick-turret)[data-skin="dual"] .joystick-knob::after{
+  content:'';
+  position:absolute;
+  inset:30%;
+  border-radius:50%;
+  background:var(--sk-col, #5ed36a);
+  border:3px solid #0b0c0e;
+}
+
+/* ---- states, in the player's colour: aiming opens up, the centre cancels ---- */
+:is(#joystick-move, #joystick-turret)[data-skin].stick-aim .joystick-outer{
+  box-shadow:0 0 0 4px var(--sk-col, #f7cf3d), 0 0 26px color-mix(in srgb, var(--sk-col, #f7cf3d) 55%, transparent);
+}
+:is(#joystick-move, #joystick-turret)[data-skin].stick-cancel .joystick-outer{
+  box-shadow:0 0 0 4px rgba(192,69,63,.55);
+}
+
+/* ============================================================================
+   THE SAME FIVE SHAPES AT PREVIEW SIZE (Combat -> Stick Style)
+
+   A tile in the settings screen is not a picture of the stick, it is the stick:
+   the same shapes, redrawn at 54 px so the choice is visible before a battle.
+   Kept as a separate set on purpose - the real sticks are sized in pixels by
+   TouchJoystick and these are pure percentages.
+   ============================================================================ */
+.skpre{
+  position:relative;
+  display:block;
+  width:54px;
+  height:54px;
+  flex:0 0 auto;
+}
+.skpre-outer{
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  box-sizing:border-box;
+}
+.skpre-knob{
+  position:relative;
+  width:38%;
+  height:38%;
+  border-radius:50%;
+  box-sizing:border-box;
+}
+.skpre-icon{
+  position:absolute;
+  inset:0;
+  border-radius:50%;
+}
+
+.skpre[data-skin="crosshair"] .skpre-outer{ border:3px solid rgba(38,42,48,.5); background:rgba(30,33,38,.22); }
+.skpre[data-skin="crosshair"] .skpre-knob{ background:var(--sk-col, #f7cf3d); box-shadow:0 3px 0 rgba(0,0,0,.22); }
+.skpre[data-skin="crosshair"] .skpre-icon{
+  background:
+    radial-gradient(circle, #10120f 0 10%, rgba(0,0,0,0) 11%) center / 100% 100% no-repeat,
+    linear-gradient(#10120f,#10120f) center 6%  / 2px 20% no-repeat,
+    linear-gradient(#10120f,#10120f) center 74% / 2px 20% no-repeat,
+    linear-gradient(#10120f,#10120f) 6%  center / 20% 2px no-repeat,
+    linear-gradient(#10120f,#10120f) 74% center / 20% 2px no-repeat;
+  opacity:.42;
+}
+
+.skpre[data-skin="pad"] .skpre-outer{ border:3px solid rgba(38,42,48,.5); border-radius:30%; background:rgba(30,33,38,.24); }
+.skpre[data-skin="pad"] .skpre-knob{ width:46%; height:46%; background:var(--sk-col, #f7cf3d); box-shadow:0 3px 0 rgba(0,0,0,.24); }
+.skpre[data-skin="pad"] .skpre-icon{ inset:30%; border:2px solid rgba(0,0,0,.22); background:none; }
+
+.skpre[data-skin="ring"] .skpre-outer{ border:3px solid var(--sk-col, #f7cf3d); background:rgba(20,22,26,.12); }
+.skpre[data-skin="ring"] .skpre-knob{ width:26%; height:26%; background:var(--sk-col, #f7cf3d); box-shadow:0 2px 0 rgba(0,0,0,.24); }
+.skpre[data-skin="ring"] .skpre-icon{ background:none; }
+
+.skpre[data-skin="octagon"] .skpre-outer{
+  background:var(--sk-col, #f7cf3d);
+  clip-path:polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
+  border:0;
+}
+.skpre[data-skin="octagon"] .skpre-outer::after{
+  content:'';
+  position:absolute;
+  inset:5px;
+  clip-path:polygon(30% 0, 70% 0, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0 70%, 0 30%);
+  background:rgba(24,27,31,.86);
+}
+.skpre[data-skin="octagon"] .skpre-knob{ background:var(--sk-col, #f7cf3d); box-shadow:0 3px 0 rgba(0,0,0,.25); z-index:1; }
+.skpre[data-skin="octagon"] .skpre-icon{ inset:34%; background:rgba(11,12,14,.35); }
+
+.skpre[data-skin="dual"] .skpre-outer{
+  border:5px solid #0b0c0e;
+  background:
+    radial-gradient(circle at 50% 50%, rgba(0,0,0,0) 50%, var(--sk-col, #5ed36a) 51%, var(--sk-col, #5ed36a) 57%, rgba(0,0,0,0) 58%),
+    radial-gradient(circle at 50% 22%, #3d444c 0%, #2b3138 46%, #171a1e 100%);
+  box-shadow:0 0 0 3px #343b43;
+}
+.skpre[data-skin="dual"] .skpre-knob{
+  background:radial-gradient(circle at 36% 24%, #565f68 0%, #2b3138 66%, #171a1e 100%);
+  border:4px solid #0b0c0e;
+  box-shadow:0 0 0 3px var(--sk-col, #5ed36a);
+}
+.skpre[data-skin="dual"] .skpre-icon{ inset:30%; background:var(--sk-col, #5ed36a); border:2px solid #0b0c0e; }

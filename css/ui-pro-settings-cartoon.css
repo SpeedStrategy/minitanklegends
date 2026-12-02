@@ -495,3 +495,642 @@
 #clan-intro .ci-foot{ border-top: 3px solid #000; }
 #clan-intro .ci-go{ border-radius: 10px; }
 #clan-intro .ci-alt{ border-radius: 10px; }
+/* ============================================================================
+   SETTINGS 3.0 — FIVE SECTIONS, EACH ONE ITS OWN (2026-11-30, owner request)
+
+   "rework settings: fully ... make sure every section and setting stay but css
+   style and layouts all that visual stuff you need to rework that each section
+   was actually separated not like now in every section there is options from
+   controls section ... use game style ... extremely stylized but not overfilled"
+
+   What changed and why:
+     * five tabs, one subject each - CONTROLS (keys only), COMBAT (the things you
+       touch in a fight: stick shapes, aiming, x-ray, view range), CAMERA,
+       GRAPHICS, OTHER. The pinch-zoom control that used to sit inside Controls
+       now lives in Camera, where it belongs.
+     * every group inside a tab is a CARD with its own title, so nothing is one
+       long undifferentiated column.
+     * the art is the game's own: charcoal panels, 3 px black outlines, hard
+       offset shadows and the same yellow the aim button uses, over a hatched
+       backdrop. Two accent colours only, no gradients on text, no glow soup.
+
+   Loaded last of the settings sheets (see index.html), so it supersedes
+   ui-pro.css and ui-pro-settings-cartoon.css without deleting either.
+   ============================================================================ */
+
+#menu-settings{
+  --set-ink:#0b0c0e;
+  --set-panel:#23272c;
+  --set-panel-2:#2b3138;
+  --set-line:#171b20;
+  --set-text:#eaeef3;
+  --set-dim:#98a4b1;
+  --set-hi:#f7cf3d;
+  --set-hi-deep:#c0910f;
+  align-items:stretch;
+  justify-content:center;
+  padding:12px;
+  background:
+    repeating-linear-gradient(135deg, rgba(255,255,255,.022) 0 14px, rgba(0,0,0,0) 14px 28px),
+    radial-gradient(circle at 50% 0%, #2f353c 0%, #1b1f24 58%, #12161a 100%);
+}
+
+#menu-settings .menu-card{
+  width:min(1240px, 97vw);
+  max-width:1240px;
+  max-height:calc(100vh - 24px);
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  padding:16px 16px 12px;
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.05), rgba(0,0,0,0) 120px),
+    var(--set-panel);
+  border:3px solid var(--set-ink);
+  border-radius:18px;
+  box-shadow:0 10px 0 rgba(0,0,0,.55), 0 26px 60px rgba(0,0,0,.5);
+  color:var(--set-text);
+}
+
+/* ---- header: title plate + the two actions ---- */
+#menu-settings h2{
+  margin:0;
+  font-family:'Lilita One','Fredoka',sans-serif;
+  font-size:26px;
+  letter-spacing:3px;
+  color:#fff;
+  text-shadow:0 3px 0 var(--set-ink);
+}
+#menu-settings h2::before{ content:none; }
+#menu-settings .settings-topbar{
+  display:flex;
+  gap:8px;
+  margin-left:auto;
+  align-self:flex-start;
+}
+#menu-settings .settings-btn{
+  padding:10px 18px;
+  border-radius:12px;
+  border:3px solid var(--set-ink);
+  background:var(--set-panel-2);
+  color:#e7ecf2;
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-weight:700;
+  font-size:13px;
+  letter-spacing:1.2px;
+  box-shadow:0 4px 0 var(--set-ink);
+  transition:transform .1s, box-shadow .1s, background .12s;
+}
+#menu-settings .settings-btn:hover{ transform:translateY(-2px); box-shadow:0 6px 0 var(--set-ink); background:#343b43; }
+#menu-settings .settings-btn:active{ transform:translateY(2px); box-shadow:0 1px 0 var(--set-ink); }
+#menu-settings .settings-btn-primary{
+  background:linear-gradient(180deg, #ffdb63 0%, var(--set-hi) 45%, #e0a80f 100%);
+  color:#231a05;
+  box-shadow:0 4px 0 var(--set-ink), inset 0 2px 0 rgba(255,255,255,.55);
+}
+#menu-settings .settings-btn-primary:hover{ background:linear-gradient(180deg,#ffe382,#ffd54a 45%,#e8b415); }
+
+/* ---- shell: tab rail + content ---- */
+#menu-settings .settings-layout{
+  display:grid;
+  grid-template-columns:220px minmax(0,1fr);
+  gap:14px;
+  min-height:0;
+  flex:1;
+}
+
+#menu-settings .settings-tabs{
+  display:flex;
+  flex-direction:column;
+  gap:8px;
+  width:auto;
+  padding:0;
+  border:0;
+  background:none;
+  overflow:visible;
+}
+#menu-settings .settings-tab{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  padding:10px 12px;
+  border-radius:14px;
+  border:3px solid var(--set-ink);
+  background:var(--set-panel-2);
+  color:#cfd8e2;
+  box-shadow:0 4px 0 var(--set-ink);
+  cursor:pointer;
+  transition:transform .1s, box-shadow .1s, background .12s, color .12s;
+}
+#menu-settings .settings-tab:hover{ transform:translateY(-2px); box-shadow:0 6px 0 var(--set-ink); background:#343b43; }
+#menu-settings .settings-tab:active{ transform:translateY(2px); box-shadow:0 1px 0 var(--set-ink); }
+#menu-settings .settings-tab .st-ico{
+  display:grid;
+  place-items:center;
+  width:30px;
+  height:30px;
+  flex:0 0 auto;
+  border-radius:9px;
+  background:#1a1e23;
+  border:2px solid var(--set-ink);
+  color:var(--set-hi);
+  font-size:16px;
+  line-height:1;
+}
+#menu-settings .settings-tab .st-txt{ display:flex; flex-direction:column; gap:1px; min-width:0; }
+#menu-settings .settings-tab .st-txt b{
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:13px;
+  font-weight:700;
+  letter-spacing:1.6px;
+  color:inherit;
+}
+#menu-settings .settings-tab .st-txt em{
+  font-style:normal;
+  font-size:10.5px;
+  letter-spacing:.4px;
+  color:var(--set-dim);
+}
+#menu-settings .settings-tab.active{
+  background:linear-gradient(180deg,#ffdb63,#f7cf3d 55%,#e0a80f);
+  color:#231a05;
+  box-shadow:0 4px 0 var(--set-ink), inset 0 2px 0 rgba(255,255,255,.5);
+}
+#menu-settings .settings-tab.active .st-ico{ background:#231a05; color:var(--set-hi); }
+#menu-settings .settings-tab.active .st-txt em{ color:#5a4408; }
+
+#menu-settings .settings-content{
+  min-width:0;
+  overflow-y:auto;
+  padding:2px 6px 8px 2px;
+  scrollbar-width:thin;
+  scrollbar-color:#4a5560 transparent;
+}
+#menu-settings .tab-content{ display:none; }
+#menu-settings .tab-content.active{
+  display:grid;
+  grid-template-columns:repeat(auto-fit, minmax(330px,1fr));
+  gap:12px;
+  align-content:start;
+}
+
+/* ---- the card: one idea per box ---- */
+#menu-settings .set-card{
+  position:relative;
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  padding:14px 14px 16px;
+  border-radius:14px;
+  border:3px solid var(--set-ink);
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.045), rgba(0,0,0,0) 90px),
+    #262b31;
+  box-shadow:0 5px 0 rgba(0,0,0,.45);
+  min-width:0;
+}
+#menu-settings .set-card-wide{ grid-column:1 / -1; }
+#menu-settings .set-card.is-empty{ display:none; }
+#menu-settings .set-card-title{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin:0;
+  font-family:'Lilita One','Fredoka',sans-serif;
+  font-size:15px;
+  letter-spacing:2.2px;
+  color:#fff;
+  text-shadow:0 2px 0 var(--set-ink);
+}
+#menu-settings .set-card-title::before{
+  content:'';
+  width:8px;
+  height:20px;
+  border-radius:3px;
+  background:var(--set-hi);
+  border:2px solid var(--set-ink);
+  box-shadow:0 2px 0 rgba(0,0,0,.4);
+}
+#menu-settings .set-card-sub,
+#menu-settings .set-hint{
+  margin:0;
+  font-size:11.5px;
+  line-height:1.55;
+  color:var(--set-dim);
+}
+
+/* ---- controls inside a card ---- */
+#menu-settings label{
+  display:block;
+  margin:0;
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:12px;
+  font-weight:600;
+  letter-spacing:.8px;
+  color:#dbe4ee;
+}
+#menu-settings label input[type="checkbox"]{
+  width:18px;
+  height:18px;
+  margin-right:8px;
+  vertical-align:-3px;
+  accent-color:var(--set-hi);
+}
+#menu-settings .hint{
+  margin:0;
+  font-size:11px;
+  line-height:1.55;
+  color:var(--set-dim);
+}
+#menu-settings .seg{
+  display:grid;
+  grid-auto-flow:column;
+  grid-auto-columns:1fr;
+  gap:6px;
+  margin:0;
+}
+#menu-settings .seg-opt{
+  display:grid;
+  place-items:center;
+  padding:9px 6px;
+  min-height:38px;
+  border-radius:10px;
+  border:3px solid var(--set-ink);
+  background:#1e2328;
+  color:#c9d3de;
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:12px;
+  font-weight:600;
+  letter-spacing:.5px;
+  text-align:center;
+  cursor:pointer;
+  box-shadow:0 3px 0 var(--set-ink);
+  transition:transform .1s, box-shadow .1s, background .12s, color .12s;
+}
+#menu-settings .seg-opt:hover{ transform:translateY(-2px); box-shadow:0 5px 0 var(--set-ink); background:#2c333a; }
+#menu-settings .seg-opt:active{ transform:translateY(2px); box-shadow:0 1px 0 var(--set-ink); }
+#menu-settings .seg-opt.active{
+  background:linear-gradient(180deg,#ffdb63,var(--set-hi) 55%,#e0a80f);
+  color:#231a05;
+  box-shadow:0 3px 0 var(--set-ink), inset 0 2px 0 rgba(255,255,255,.5);
+}
+
+#menu-settings input[type="range"]{
+  -webkit-appearance:none;
+  appearance:none;
+  width:100%;
+  height:16px;
+  margin:0;
+  border-radius:9px;
+  border:3px solid var(--set-ink);
+  background:linear-gradient(180deg,#151a1f,#1d232a);
+  box-shadow:inset 0 3px 6px rgba(0,0,0,.5);
+  cursor:pointer;
+}
+#menu-settings input[type="range"]::-webkit-slider-thumb{
+  -webkit-appearance:none;
+  appearance:none;
+  width:26px;
+  height:26px;
+  border-radius:50%;
+  border:3px solid var(--set-ink);
+  background:radial-gradient(circle at 36% 30%, #ffe9a3, var(--set-hi) 60%, #d8a30c 100%);
+  box-shadow:0 3px 0 rgba(0,0,0,.45);
+  margin-top:-2px;
+}
+#menu-settings input[type="range"]::-moz-range-thumb{
+  width:22px;
+  height:22px;
+  border-radius:50%;
+  border:3px solid var(--set-ink);
+  background:var(--set-hi);
+  box-shadow:0 3px 0 rgba(0,0,0,.45);
+}
+#menu-settings input[type="color"]{
+  width:48px;
+  height:36px;
+  padding:0;
+  border:3px solid var(--set-ink);
+  border-radius:10px;
+  background:#151a1f;
+  box-shadow:0 3px 0 var(--set-ink);
+  cursor:pointer;
+}
+#menu-settings input[type="color"]::-webkit-color-swatch-wrapper{ padding:3px; }
+#menu-settings input[type="color"]::-webkit-color-swatch{ border:0; border-radius:6px; }
+
+/* the bind chips and the style pickers already have shapes of their own; they
+   only need to sit in the new card instead of on a flat column */
+#menu-settings .bind-row,
+#menu-settings .bind-item{ border-radius:10px; }
+#menu-settings .aim-styles-btn{
+  justify-self:start;
+  padding:8px 16px;
+  border-radius:10px;
+  border:3px solid var(--set-ink);
+  background:#1e2328;
+  color:#dbe4ee;
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-weight:700;
+  font-size:12px;
+  letter-spacing:1px;
+  box-shadow:0 3px 0 var(--set-ink);
+  cursor:pointer;
+}
+#menu-settings .aim-styles-panel{
+  display:grid;
+  grid-template-columns:repeat(auto-fit, minmax(120px,1fr));
+  gap:8px;
+}
+#menu-settings .aim-style-card{
+  padding:8px;
+  border-radius:12px;
+  border:3px solid var(--set-ink);
+  background:#1c2126;
+  box-shadow:0 3px 0 var(--set-ink);
+  cursor:pointer;
+  transition:transform .1s, box-shadow .1s;
+}
+#menu-settings .aim-style-card:hover{ transform:translateY(-2px); box-shadow:0 5px 0 var(--set-ink); }
+#menu-settings .aim-style-card.active{
+  border-color:var(--set-hi);
+  box-shadow:0 3px 0 var(--set-ink), inset 0 0 0 2px var(--set-hi);
+}
+#menu-settings .aim-style-canvas{ width:100%; height:44px; display:block; }
+#menu-settings .aim-style-name{
+  display:block;
+  margin-top:6px;
+  font-size:11px;
+  letter-spacing:.6px;
+  color:#cfd8e2;
+  text-align:center;
+}
+
+/* ---- Stick Style card ---- */
+#menu-settings .sk-row{ display:flex; flex-direction:column; gap:8px; }
+#menu-settings .sk-row + .sk-row{
+  margin-top:4px;
+  padding-top:12px;
+  border-top:2px dashed rgba(255,255,255,.10);
+}
+#menu-settings .sk-row-head{ display:flex; align-items:center; gap:10px; }
+#menu-settings .sk-row-head b{
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:12.5px;
+  letter-spacing:1.6px;
+  color:#fff;
+}
+#menu-settings .sk-row-head span{ font-size:11px; color:var(--set-dim); }
+#menu-settings .sk-colour{
+  position:relative;
+  margin-left:auto;
+  width:40px;
+  height:32px;
+  flex:0 0 auto;
+  cursor:pointer;
+}
+#menu-settings .sk-colour input[type="color"]{
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  opacity:0;
+  cursor:pointer;
+}
+#menu-settings .sk-colour i{
+  display:block;
+  width:100%;
+  height:100%;
+  border-radius:10px;
+  border:3px solid var(--set-ink);
+  box-shadow:0 3px 0 var(--set-ink), inset 0 2px 0 rgba(255,255,255,.35);
+}
+#menu-settings .sk-tiles{
+  display:grid;
+  grid-template-columns:repeat(5, minmax(0,1fr));
+  gap:8px;
+}
+#menu-settings .sk-tile{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  gap:6px;
+  padding:10px 4px 8px;
+  border-radius:12px;
+  border:3px solid var(--set-ink);
+  background:#1c2126;
+  box-shadow:0 3px 0 var(--set-ink);
+  cursor:pointer;
+  transition:transform .1s, box-shadow .1s, background .12s;
+}
+#menu-settings .sk-tile:hover{ transform:translateY(-2px); box-shadow:0 5px 0 var(--set-ink); background:#252b31; }
+#menu-settings .sk-tile.active{
+  background:#2f353b;
+  box-shadow:0 3px 0 var(--set-ink), inset 0 0 0 2px var(--set-hi);
+}
+#menu-settings .sk-name{
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:10.5px;
+  font-weight:600;
+  letter-spacing:.4px;
+  color:#c7d1db;
+  text-align:center;
+}
+#menu-settings .sk-tile.active .sk-name{ color:var(--set-hi); }
+
+/* ---- back control at the end of the scrolling column ---- */
+#menu-settings #settings-back{
+  grid-column:1 / -1;
+  justify-self:start;
+  margin-top:4px;
+}
+
+/* ---- phone layout: rail becomes a scrolling strip ---- */
+@media (max-width: 900px){
+  #menu-settings .menu-card{ padding:12px 10px 10px; max-height:calc(100dvh - 16px); }
+  #menu-settings .settings-layout{
+    grid-template-columns:minmax(0,1fr);
+    grid-template-rows:auto minmax(0,1fr);
+    gap:10px;
+  }
+  #menu-settings .settings-tabs{
+    flex-direction:row;
+    overflow-x:auto;
+    overflow-y:hidden;
+    padding-bottom:4px;
+  }
+  #menu-settings .settings-tab{ flex:0 0 auto; padding:8px 10px; }
+  #menu-settings .settings-tab .st-txt em{ display:none; }
+  #menu-settings .tab-content.active{ grid-template-columns:minmax(0,1fr); }
+  #menu-settings .seg{ grid-auto-flow:row; grid-template-columns:repeat(auto-fit, minmax(84px,1fr)); }
+  #menu-settings .sk-tiles{ grid-template-columns:repeat(5, minmax(0,1fr)); gap:6px; }
+  #menu-settings .skpre{ width:44px; height:44px; }
+}
+
+@media (prefers-reduced-motion: reduce){
+  #menu-settings .settings-btn,
+  #menu-settings .settings-tab,
+  #menu-settings .seg-opt,
+  #menu-settings .sk-tile,
+  #menu-settings .aim-style-card{ transition:none; }
+}
+
+/* panels that are pure containers contribute their cards to the tab grid */
+#menu-settings #tab-camera > #camera-settings,
+#menu-settings #tab-other > #other-settings{ display:contents; }
+
+/* title on the left, the two actions on the right, one row */
+#menu-settings .menu-card{ position:relative; }
+#menu-settings .settings-topbar{ position:absolute; top:14px; right:16px; margin:0; }
+#menu-settings h2{ padding-right:260px; }
+@media (max-width:700px){
+  #menu-settings .settings-topbar{ position:static; margin-left:auto; }
+  #menu-settings h2{ padding-right:0; }
+}
+
+/* ---- nothing is allowed to widen the column and slide off the card ---- */
+#menu-settings .settings-content{ overflow-x:hidden; }
+#menu-settings .tab-content.active{
+  grid-template-columns:repeat(auto-fit, minmax(min(100%, 330px), 1fr));
+  max-width:100%;
+}
+#menu-settings .tab-content.active > *{ min-width:0; }
+#menu-settings .seg{
+  grid-auto-flow:row;
+  grid-template-columns:repeat(auto-fit, minmax(0, 1fr));
+}
+#menu-settings .seg-opt{ min-width:0; overflow-wrap:anywhere; padding-left:4px; padding-right:4px; }
+#menu-settings .set-card,
+#menu-settings .sk-tiles,
+#menu-settings .sk-tile,
+#menu-settings .sk-row{ min-width:0; }
+#menu-settings .sk-name{ overflow-wrap:anywhere; }
+
+/* ---- one-line skin names, and a rail that does not show a grey trough ---- */
+#menu-settings .sk-name{ font-size:9.5px; white-space:nowrap; overflow-wrap:normal; }
+#menu-settings .settings-tabs{ scrollbar-width:none; }
+#menu-settings .settings-tabs::-webkit-scrollbar{ height:0; }
+@media (max-width: 520px){
+  #menu-settings .sk-tiles{ gap:5px; }
+  #menu-settings .sk-tile{ padding:8px 2px 6px; }
+  #menu-settings .sk-name{ font-size:8.5px; letter-spacing:0; }
+  #menu-settings .skpre{ width:40px; height:40px; }
+}
+
+/* ============================================================================
+   LAST WORD ON THE CARD'S INNARDS.
+
+   ui-pro.css still carries an older blue-accent settings theme whose selectors
+   reach one level deeper (#menu-settings .set-card .seg-opt …), so a few of its
+   rules beat the cartoon shell above on specificity, not on order. These are the
+   same declarations at the same depth, so the game's charcoal + yellow wins
+   wherever a card is involved.
+   ============================================================================ */
+#menu-settings .set-card{
+  border:3px solid var(--set-ink);
+  box-shadow:0 5px 0 rgba(0,0,0,.45);
+}
+#menu-settings .set-card::before{ content:none; }
+#menu-settings .set-card:hover{
+  border-color:var(--set-ink);
+  background:
+    linear-gradient(180deg, rgba(255,255,255,.045), rgba(0,0,0,0) 90px),
+    #262b31;
+  box-shadow:0 5px 0 rgba(0,0,0,.45);
+  transform:none;
+}
+#menu-settings .set-card:not(:hover),#menu-settings .set-card:hover{
+  background-color:#262b31;
+}
+#menu-settings .set-card label{
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:12px;
+  font-weight:600;
+  letter-spacing:.8px;
+  text-transform:none;
+  color:#dbe4ee;
+}
+#menu-settings .set-card label b,
+#menu-settings .set-card label span{ color:#fff; }
+#menu-settings .set-card-toggle label,
+#menu-settings .set-card label:has(input[type="checkbox"]){
+  font-size:12px;
+  letter-spacing:.3px;
+  color:#dbe4ee;
+}
+#menu-settings .set-card .hint,
+#menu-settings .set-card .set-hint{
+  font-size:11.5px;
+  color:var(--set-dim);
+}
+#menu-settings .set-card .seg{
+  display:grid;
+  grid-template-columns:repeat(auto-fit, minmax(0, 1fr));
+  gap:6px;
+  margin:0;
+}
+#menu-settings .set-card .seg-opt{
+  padding:9px 6px;
+  min-height:38px;
+  border-radius:10px;
+  border:3px solid var(--set-ink);
+  background:#1e2328;
+  color:#c9d3de;
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:12px;
+  font-weight:600;
+  letter-spacing:.5px;
+  box-shadow:0 3px 0 var(--set-ink);
+  transition:transform .1s, box-shadow .1s, background .12s, color .12s;
+}
+#menu-settings .set-card .seg-opt:hover{
+  border-color:var(--set-ink);
+  color:#fff;
+  background:#2c333a;
+  transform:translateY(-2px);
+  box-shadow:0 5px 0 var(--set-ink);
+}
+#menu-settings .set-card .seg-opt.active{
+  background:linear-gradient(180deg,#ffdb63,var(--set-hi) 55%,#e0a80f);
+  border-color:var(--set-ink);
+  color:#231a05;
+  font-weight:700;
+  box-shadow:0 3px 0 var(--set-ink), inset 0 2px 0 rgba(255,255,255,.5);
+  transform:none;
+}
+#menu-settings .set-card .aim-styles-btn{
+  align-self:flex-start;
+  border-radius:10px;
+  padding:8px 16px;
+  border:3px solid var(--set-ink);
+  background:#1e2328;
+  color:#dbe4ee;
+  font-family:'Fredoka','Nunito',sans-serif;
+  font-size:12px;
+  font-weight:700;
+  letter-spacing:1px;
+  box-shadow:0 3px 0 var(--set-ink);
+}
+#menu-settings .set-card .aim-styles-btn:hover{ background:#2c333a; }
+#menu-settings .set-card .settings-action-row{
+  border-radius:12px;
+  background:#1e2328;
+  border:2px dashed rgba(255,255,255,.12);
+}
+#menu-settings .set-card .bind-row,
+#menu-settings .set-card [class*="bind"]{ color:#cfe0f2; }
+#menu-settings .set-card input[type="color"]{
+  width:48px;
+  height:36px;
+  border:3px solid var(--set-ink);
+  border-radius:10px;
+  background:#151a1f;
+  box-shadow:0 3px 0 var(--set-ink);
+}
+#menu-settings .sk-colour input[type="color"]{
+  width:100%;
+  height:100%;
+  border:0;
+  box-shadow:none;
+  opacity:0;
+}

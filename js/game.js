@@ -2544,6 +2544,9 @@ class Game {
   applySettings(s){
     this.settings = s;
     this.camMode = s.camMode || 'arrows';
+    /* A stick shape or colour picked in the menu is true from the next frame,
+       not from the next reload. No-ops where the sticks do not exist. */
+    try { if(this.input && this.input.applyStickAppearance) this.input.applyStickAppearance(s); } catch(e){}
     /* The two-mode camera owns the live cameraMode when it is on: re-derive
        it from the remembered stop so a settings save cannot strand the player
        in the wrong layout. When it is off, the stored preference wins as before. */

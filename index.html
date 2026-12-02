@@ -90,9 +90,9 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
-<link rel="stylesheet" href="css/style.css?v=20261130b">
+<link rel="stylesheet" href="css/style.css?v=20261202a">
 <link rel="stylesheet" href="css/ui-pro.css?v=20261127e">
-  <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261121d">
+  <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261202a">
   <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
 <link rel="stylesheet" href="css/results.css?v=20261121a">
 <link rel="stylesheet" href="css/login-gate.css?v=20261103b">
@@ -534,9 +534,13 @@
                    darker-yellow crosshair in a thin dark grey frame at 30%
                    opacity, minimal like Brawl Stars - while the drive stick
                    keeps its green gunsight skin.
+           v0.73 = SETTINGS was rebuilt as five separate screens (CONTROLS,
+                   COMBAT, CAMERA, GRAPHICS, OTHER) on the cartoon slate, and
+                   COMBAT is new: five joystick skins you pick and colour
+                   separately for driving and for shooting.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.63</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.73</div>
 
     </div>
 
@@ -1138,7 +1142,7 @@
 
         <h2>Settings</h2>
 
-        <div class="settings-topbar">
+                <div class="settings-topbar">
 
           <div class="settings-btn" id="btn-settings-reset">Revert to default</div>
 
@@ -1148,71 +1152,90 @@
 
         <div class="settings-layout">
 
-          <div class="settings-tabs">
+          <!-- FIVE SECTIONS, EACH ONE ITS OWN.
+               Controls used to hold camera options and Combat did not exist at
+               all, so "the thing you press" and "the thing you shoot with" were
+               split across tabs that had nothing to do with either. Now: keys
+               alone live in Controls, everything you touch IN a battle lives in
+               Combat, and each card inside a tab is one idea. -->
+          <nav class="settings-tabs">
 
-            <div class="settings-tab active" data-tab="controls">-- Controls --</div>
+            <div class="settings-tab active" data-tab="controls"><span class="st-ico">&#9000;</span><span class="st-txt"><b>CONTROLS</b><em>keys &amp; binds</em></span></div>
 
-            <div class="settings-tab" data-tab="aim">-- Aim Line --</div>
+            <div class="settings-tab" data-tab="combat"><span class="st-ico">&#9876;</span><span class="st-txt"><b>COMBAT</b><em>sticks, aiming, x-ray</em></span></div>
 
-            <div class="settings-tab" data-tab="view">-- View Range --</div>
+            <div class="settings-tab" data-tab="camera"><span class="st-ico">&#9678;</span><span class="st-txt"><b>CAMERA</b><em>angle, zoom, motion</em></span></div>
 
-            <div class="settings-tab" data-tab="xray">-- X-Ray --</div>
+            <div class="settings-tab" data-tab="graphics"><span class="st-ico">&#9638;</span><span class="st-txt"><b>GRAPHICS</b><em>quality</em></span></div>
 
-            <div class="settings-tab" data-tab="camera">-- Camera --</div>
+            <div class="settings-tab" data-tab="other"><span class="st-ico">&#9881;</span><span class="st-txt"><b>OTHER</b><em>feel &amp; extras</em></span></div>
 
-            <div class="settings-tab" data-tab="graphics">-- Graphics --</div>
-
-            <div class="settings-tab" data-tab="other">-- Other --</div>
-
-          </div>
+          </nav>
 
           <div class="settings-content">
 
-            <div id="tab-controls" class="tab-content active">
+            <div id="tab-controls" class="tab-content active" data-layout="cards">
 
-              <div id="bind-list"></div>
-
-              <div id="cam-settings"></div>
-
-            </div>
-
-            <div id="tab-aim" class="tab-content">
-
-              <div id="aim-settings"></div>
+              <section class="set-card set-card-wide">
+                <h3 class="set-card-title">KEY BINDS</h3>
+                <p class="set-card-sub">Click a key, then press the one you want. These are the desktop controls.</p>
+                <div id="bind-list"></div>
+              </section>
 
             </div>
 
-            <div id="tab-view" class="tab-content">
+            <div id="tab-combat" class="tab-content" data-layout="cards">
 
-              <div id="view-settings"></div>
+              <section class="set-card set-card-wide" id="card-sticks">
+                <h3 class="set-card-title">STICK STYLE</h3>
+                <p class="set-card-sub">Five shapes, and the driving stick and the shooting stick are chosen separately. Every shape takes any colour.</p>
+                <div id="joystick-settings"></div>
+              </section>
+
+              <section class="set-card" id="card-aim">
+                <h3 class="set-card-title">AIMING</h3>
+                <div id="aim-settings"></div>
+              </section>
+
+              <section class="set-card" id="card-xray">
+                <h3 class="set-card-title">X-RAY</h3>
+                <div id="xray-settings"></div>
+              </section>
+
+              <section class="set-card" id="card-view">
+                <h3 class="set-card-title">VIEW RANGE</h3>
+                <div id="view-settings"></div>
+              </section>
 
             </div>
 
-            <div id="tab-xray" class="tab-content">
-
-              <div id="xray-settings"></div>
-
-            </div>
-
-            <div id="tab-camera" class="tab-content">
+            <div id="tab-camera" class="tab-content" data-layout="cards">
 
               <div id="camera-settings"></div>
 
+              <section class="set-card set-card-wide" id="card-touch-cam">
+                <h3 class="set-card-title">TOUCH CAMERA</h3>
+                <div id="cam-settings"></div>
+              </section>
+
             </div>
 
-            <div id="tab-graphics" class="tab-content">
+            <div id="tab-graphics" class="tab-content" data-layout="cards">
 
-              <div id="graphics-settings"></div>
+              <section class="set-card set-card-wide">
+                <h3 class="set-card-title">QUALITY</h3>
+                <div id="graphics-settings"></div>
+              </section>
 
             </div>
 
-            <div id="tab-other" class="tab-content">
+            <div id="tab-other" class="tab-content" data-layout="cards">
 
               <div id="other-settings"></div>
 
             </div>
 
-          <div class="btn btn-back" data-back="menu-main">&lt;- Back</div>
+            <div class="btn btn-back" data-back="menu-main" id="settings-back">&lt;- Back</div>
 
           </div>
 
@@ -1222,9 +1245,7 @@
 
     </div>
 
-
-
-    <div class="menu hidden" id="menu-profile">
+<div class="menu hidden" id="menu-profile">
 
       <div class="profile-overlay">
 
@@ -2898,7 +2919,7 @@
     const GAME_SCRIPTS = [
       'js/toon.js?v=20261127a',
       'js/xray.js?v=20261008p',
-      'js/config.js?v=20261128a',
+      'js/config.js?v=20261202a',
       'js/vfx.js?v=1787330007',
       'js/fireball.js?v=20260929m',
       'js/mortar-blast.js?v=20261006a',
@@ -2938,7 +2959,7 @@
       'js/tank-paints.js?v=20261113b',
       'js/projectile.js?v=20261121b',
       'js/bullet-trail.js?v=20260929a',
-      'js/input.js?v=20261130b',
+      'js/input.js?v=20261202a',
       'js/bot-nav.js?v=20261026f',
       'js/bot.js?v=20261124b',
       /* net.js BEFORE matchmaking.js. matchmaking.js binds itself to Net's
@@ -2969,7 +2990,7 @@
          menu.js because _postMenuShow asks it whether this screen has an
          unseen guide. */
       'js/menu-guides.js?v=20261127b',
-      'js/menu.js?v=20261127f',
+      'js/menu.js?v=20261202a',
       'js/trophy-roadmap.js?v=20261101a',
       /* Tank Research. After menu.js because it walks Menu._COLLECTIONS and
          after config.js/TANKS for the roster; it wires itself on boot. */
@@ -3031,7 +3052,7 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261130b',
+      'js/game.js?v=20261202a',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',

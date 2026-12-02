@@ -1122,3 +1122,71 @@ offset shadow are switched off for this stick with `content:none` /`box-shadow:
 none`, not deleted — the DRIVE stick and the super aim stick still use 2.2, so
 leave those rules alone. `TouchJoystick` builds the empty `.joystick-knob-icon`
 child for both sticks; only the turret has CSS for it.
+---
+
+## 2026-12-02, twenty-first pass (Buffy) — SETTINGS REBUILT AS FIVE SCREENS + COMBAT
+
+Owner request: "rework fully ... make sure every section and setting stay but css
+style and layouts all that visual stuff you need to rework that each section was
+actually seperated not like now in every section there is options from controls
+section", game style, "not overfilled", plus a new COMBAT section (joystick
+style, aiming, x-ray, view range) and "5 actually different but still cartoon
+styles ... allow to select different styles for driving and shotting and make
+every your created style to support color changing".
+
+1. **`index.html`** — `#menu-settings` now holds five authored tabs whose
+   buttons carry `.st-ico` + `.st-txt b/em` (icon + label + one-word subtitle):
+   CONTROLS, COMBAT, CAMERA, GRAPHICS, OTHER. One panel each:
+   `#tab-controls|combat|camera|graphics|other`, every panel tagged
+   `data-layout="cards"` and built from titled cards (KEY BINDS / STICK STYLE /
+   AIMING / X-RAY / VIEW RANGE / CAMERA ANGLE / ZOOM / MOTION / TOUCH CAMERA /
+   QUALITY / OFFLINE / TUTORIAL / FEEL / LOOK / HUD / RENDERER / NETWORK).
+   CONTROLS holds binds only — that was the actual bug: every section used to
+   list the control rows as well.
+2. **The old decorators had to learn to stand down** (`js/menu.js`).
+   `_decorateSettingsTabs` used to rebuild the tab labels from a hardcoded array
+   and flatten anything authored; it now returns early when the tab already has
+   `.st-txt`. `_decorateSettingsCards` re-wrapped hand-laid panels into generic
+   cards; it skips any panel with `panel.dataset.layout === 'cards'`. If you
+   restructure the settings markup again, keep both guards or the new layout is
+   silently rebuilt into the old one.
+3. **`_cardifySettings` / render maps** — `_renderCameraSettings` maps the real
+   settings into the camera cards (Camera Angle → ANGLE, Wheel Zoom → ZOOM,
+   Camera Rotation/Zoom → ZOOM, Motion Blur/Trail Style → MOTION);
+   `_renderOtherSettings` maps OFFLINE/TUTORIAL/FEEL/LOOK/HUD/RENDERER and hosts
+   the existing `#net-settings` inside a NETWORK card. `#camera-settings` and
+   `#other-settings` are bare `display:contents` containers so the cards stay
+   siblings of the grid. `_renderCamSettings` toggles `.is-empty` on
+   `#card-touch-cam` on a device with no touch.
+4. **COMBAT — five joystick skins, picked and coloured separately.**
+   `Menu._stickSkins()` lists `crosshair`, `pad`, `ring`, `octagon`, `dual`
+   ("Gunsight"); `_renderJoystickSettings()` draws two rows (DRIVING /
+   SHOOTING), five tiles each (`data-skskin` + `data-slot`) plus a colour input
+   per row (`data-skcolour`), and saves immediately on click
+   (`saveSettings()`). Defaults: drive `dual`, aim `crosshair`.
+   `Input.applyStickAppearance(settings)` (`js/input.js`, called after the touch
+   sticks are built and from `Game.applySettings`) writes
+   `dataset.skin` + `--sk-col` on `#joystick-move` / `#joystick-turret`. The
+   skins are **pure CSS** — `#joystick-*[data-skin="..."]` rules in
+   `css/style.css` ("BATTLE CONTROLS 2.4"), every colour derived from
+   `--sk-col`, and the picker previews (`.skpre[data-skin]`) duplicate the same
+   shape rules so the tile looks like the real stick. Add a skin by adding a
+   `_stickSkins()` entry + one `[data-skin]` block per side.
+   New saved keys, whitelisted in `js/config.js` (with hex-guarded fallbacks in
+   the catch branch): `stickDriveSkin`, `stickAimSkin`, `stickDriveColor`,
+   `stickAimColor`.
+5. **`css/ui-pro-settings-cartoon.css`** — appended "SETTINGS 3.0": hatched
+   charcoal backdrop, chunky tab rail with an active amber chevron, 2 px black
+   outlines + offset shadows on cards, `.seg/.seg-opt` segmented rows, cartoon
+   range/colour inputs, the `.sk-*` picker, a <=900px rail→strip responsive
+   pass and no-overflow guards. `ui-pro.css` still carries the old blue settings
+   theme whose `#menu-settings .set-card ...` selectors outrank the shell, so
+   the block ends with the same declarations repeated at equal depth — keep
+   that override tail in step with anything you change above it.
+6. Verified in Chromium against the real page: five tabs with their own labels,
+   CONTROLS = 1 card, COMBAT = 4 titled cards, CAMERA = 3 + TOUCH CAMERA,
+   OTHER = 7 incl. NETWORK, zero horizontal overflow at 430x900 and desktop;
+   clicking `pad`+`ring` changed `Menu.settings`, the live stick datasets and
+   `--sk-col`; a colour change repainted the stick and its tile live; after a
+   reload `tankparty_settings` held the chosen pair and the right tiles were
+   active. Version v0.73.
