@@ -60,6 +60,10 @@ function walk(dir, out) {
     }
     if (SKIP_FILES.has(e.name)) continue;
     if (SKIP_EXT.has(path.extname(e.name).toLowerCase())) continue;
+    /* A source backup is never requested by the page, is never safe to serve
+       (a stale copy of a game script next to the real one invites confusion),
+       and used to ride along in the pack as js/game.js.bak.console-applied. */
+    if (e.name.indexOf('.bak') !== -1) continue;
     let st;
     try { st = fs.statSync(p); } catch (err) { continue; }
     if (st.size > MAX_BYTES) continue;

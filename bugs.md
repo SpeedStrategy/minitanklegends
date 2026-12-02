@@ -2,7 +2,8 @@
 
 Everything below is **known and still not fixed** in this repository
 (`C:\Users\Arijus\OneDrive\Desktop\tanklegends`, branch `main`, checked against
-commit `f279a00`, 2026-11-27). Only open items are here; the earlier bug history
+commit `d0748d7`, 2026-12-02, after the v0.84 fix pass). Only open items
+are here; the earlier bug history
 (fixed, reverted and previously reported open items) is archived in
 [`docs/bugs-history.md`](docs/bugs-history.md) with its original numbers.
 
@@ -11,50 +12,15 @@ Severity: **P1** = players hit it now · **P2** = a feature is broken or wrong �
 
 | | Count |
 |---|---|
-| P1 — players hit it now | 3 |
-| P2 — broken or wrong behaviour | 8 |
-| P3 — deploy / repo hygiene | 7 |
+| P1 — players hit it now | 2 |
+| P2 — broken or wrong behaviour | 5 |
+| P3 — deploy / repo hygiene | 5 |
 | Known limits (by design, not bugs) | 2 |
 | Unverified areas (may hide bugs) | 5 |
 
 ---
 
 ## P1 — players hit it now
-
-### 1. Returning browsers can run a mix of two builds (stale cache stamps)
-
-**54 of the 87 stamped `js/` + `css/` files** in `index.html` have a `?v=` older
-than the file's last commit, so a browser that already cached that URL keeps the
-old bytes after a deploy. The page can end up running a half-old build.
-
-Verified by comparing every `?v=` in `index.html` with
-`git log -1 --format=%cs -- <file>`:
-
-| File | Stamp | Last changed |
-|---|---|---|
-| `js/xray.js` | `20261008p` | 2026-11-15 |
-| `js/net.js` | `20261025c` | 2026-11-12 |
-| `js/base-defend.js` | `20261027e` | 2026-11-26 |
-| `js/config.js` | `20261124…` | 2026-11-26 |
-| `js/cartoon-fx.js`, `js/world.js`, `js/projectile.js`, `js/bot.js`, `js/input.js`, `js/tank-styles.js`, ~40 more | 2026-11-19…24 | 2026-11-26 |
-| `css/results.css`, `css/ui-pro-picker.css`, `css/ui-pro-settings-cartoon.css` | `20261121…` | 2026-11-26 |
-| `css/render-live-test.css` | `20261116…` | 2026-11-26 |
-
-Nine files use an epoch-style stamp (`?v=1787330007`, mid-August 2026) that is
-not the `YYYYMMDDx` format the rest of the project and
-`tools/bump-stamps.mjs` use; six of those are older than their file:
-`js/shaders.js`, `js/obj_data.js`, `js/nakama-net.js`, `js/gladiator-map.js`,
-`js/clan-default-layout.js`, `js/auth.js`.
-
-**Why it matters:** this repo has already shipped a build where a cached
-`config.js` without the trophy fields persisted wins as 0, and an old
-`index.html` pointed at a script that no longer existed. A stale stamp is the
-same failure mode, quieter.
-
-**Fix:** stamp every game file with one build value on every deploy (or derive
-it from `git rev-parse --short HEAD`), and make `bump-stamps --check` fail on any
-`?v=` older than the file's last commit. Do not hand-bump only the files a pass
-touched.
 
 ### 2. Multiplayer rubber-banding: the host still drives other players' tanks
 
@@ -96,27 +62,6 @@ instead of looking like lag.
 ---
 
 ## P2 — broken or wrong behaviour
-
-### 4. `GET /api/maps/custom` 404s on every page load
-
-`js/map-voting.js:444` sets `CUSTOM_URL = 'api/maps/custom'` and line 499 calls
-`refreshCustomMaps()` unconditionally at boot. The endpoint exists only on the
-local `server/mpserver.js`; Cloudflare Pages answers 404, so every visit logs a
-failed request.
-
-**Fix:** skip the fetch unless the page is served by the local server (e.g.
-`location.hostname === '127.0.0.1' || location.port`), or ship a static
-`assets/maps/custom/index.json` that Pages can serve.
-
-### 5. Shop editor's default backdrop points at a file that does not exist
-
-`saves/shop.json` has `"backdrop": "assets/shop/background.png"` and
-`js/editor123.js:5957` uses the same string as its placeholder, but
-`assets/shop/background.png` is not in the repo, so a shop using the default
-backdrop requests a missing image.
-
-**Fix:** ship the image, or clear the default so the shop falls back to its
-built-in background.
 
 ### 7. Ten scripts are loaded by nothing; two features are silently dead
 
@@ -162,27 +107,6 @@ parses (`node --check` is clean), so it is a runtime fault, not syntax.
 
 **Fix:** decide whether `/dev/` should exist at all; if yes, rebuild it from
 `js/` + a real owner-authority patch and stamp it; if no, stop publishing it.
-
-### 13. Profile statistics reset on every reload (`stats` is not whitelisted)
-
-`loadSettings()` rebuilds the settings object from a 66-key literal, and
-**`stats` is not one of the keys**. Everything written there is dropped on the
-next load:
-
-- `Menu.bumpStat()` (`js/menu.js:1093`) counts `battles`, `wins` and stamps
-  `createdAt`.
-- The play-time ticker (`js/game.js:10180`) adds `playSec` every second and
-  saves the settings every 60 s.
-- The profile card reads exactly those fields back
-  (`js/menu.js:1316-1328`).
-
-So every launch shows **0 Battles, 0 Victories, 0s play time**, and the
-"Account created" tile reads today's date for guests. This undoes the fix that
-was made for the created-date bug in `docs/bugs-history.md` #69.
-
-**Fix:** add `stats` to the `loadSettings` whitelist and to its catch fallback
-(the same way `trophyCount` and `winBoxes` were added), or move the counters to
-their own storage key.
 
 ### 14. P2P host mode can never be switched on
 
@@ -239,16 +163,6 @@ stale. It also means any file added to the repo is published by default.
 tree (the old `cf-dist` recipe did this), or add an ignore step to
 `tools/build-cloudflare.js` and deploy its output instead of `.`.
 
-### 11. A 703 KB source backup ships and is in the offline pack
-
-`js/game.js.bak.console-applied` (703,714 bytes) is reachable at
-`https://tanklg.pages.dev/js/game.js.bak.console-applied`, has a second copy in
-`cf-dist/js/`, and is listed in `offline-manifest.json`, so every offline-pack
-download fetches it too (manifest: 462 files, 111.5 MB).
-
-**Fix:** delete both copies, add `*.bak*` to the deploy ignore, rebuild the
-manifest, and add a manifest check that rejects backup/source-map files.
-
 ### 12. Dead asset paths left in comments/examples (cosmetic)
 
 `assets/models/model.gltf` (GLTFLoader example), `sounds/ambient.ogg` /
@@ -276,19 +190,6 @@ silently absent:
 
 **Fix:** either add the missing elements or delete the dead lookups; the
 spectator one is the only one with a player-visible consequence.
-
-### 18. Style/paint ownership mirrors are dropped by the settings whitelist
-
-`js/tank-styles.js:588` and `js/shopdata.js:190` push owned styles into
-`s.ownedStyles`; `js/tank-paints.js:197` pushes packs into `s.ownedPaints`. Both
-fields are missing from `loadSettings`, so the mirror is lost on every reload.
-Ownership survives only because the per-feature keys (`tankparty_styles`,
-`tankparty_paints`) are the real stores — but the code comments promise "either
-copy counts", and any path that resets one store while trusting the mirror
-would lose a purchase.
-
-**Fix:** whitelist `ownedStyles` and `ownedPaints` (and their equipped
-companions if they are meant to mirror too), exactly like `ownedSprays`.
 
 ### 19. `settings.playerColor` is read but never written or saved
 

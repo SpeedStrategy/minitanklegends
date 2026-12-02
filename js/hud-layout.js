@@ -368,10 +368,7 @@
         self._els[it.key] = el;
         /* A widget the current tank does not use (gear) is hidden in battle,
            but it still needs a place: show it here. */
-        if (el.classList.contains('hidden')) {
-          el.classList.add('hidden');
-          self._hiddenByUs.push(el);
-        }
+        if (el.classList.contains('hidden')) self._hiddenByUs.push(el);
       });
 
       /* 1. The backdrop + toolbar. */
@@ -609,6 +606,7 @@
         startX: e.clientX, startY: e.clientY,
         cx: r.l + r.w / 2, cy: r.t + r.h / 2,
         W: W, H: H,
+        pointerId: e.pointerId,
         last: { x: this._work[key].x, y: this._work[key].y }
       };
       try { this._els[key].setPointerCapture && this._els[key].setPointerCapture(e.pointerId); } catch (err) {}

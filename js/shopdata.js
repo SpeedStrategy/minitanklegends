@@ -93,6 +93,17 @@ const SHOP_DATA = {
     return true;
   },
 
+  /* assets/shop/background.png was the placeholder default for years but the
+     file was never in the repo, and the local copy of the shop (written to
+     localStorage by saveShopFile) kept handing that path back on every boot,
+     even after saves/shop.json was corrected. The default is "no backdrop",
+     so the built-in background is used and nothing requests a missing file. */
+  _cleanBackdrop(v){
+    if(typeof v !== 'string' || !v) return null;
+    if(v === 'assets/shop/background.png') return null;
+    return v;
+  },
+
   async _loadFromFile(){
     try {
       const resp = await fetch('saves/shop.json');
@@ -101,7 +112,7 @@ const SHOP_DATA = {
       if(data && data.offers && data.offers.length){
         this.offers = this._migrateCurrencies(data.offers).offers;
         this.sections = data.sections || [];
-        this.backdrop = data.backdrop || null;
+        this.backdrop = this._cleanBackdrop(data.backdrop);
         this._loaded = true;
         this.saveShopFile();
         return true;
@@ -115,7 +126,7 @@ const SHOP_DATA = {
       const raw = localStorage.getItem('tankparty_shop');
       if(raw){
         const d = JSON.parse(raw);
-        if(d && d.offers) { this.offers = this._migrateCurrencies(d.offers).offers; this.sections = d.sections || []; this.backdrop = d.backdrop || null; this._loaded = true; }
+        if(d && d.offers) { this.offers = this._migrateCurrencies(d.offers).offers; this.sections = d.sections || []; this.backdrop = this._cleanBackdrop(d.backdrop); this._loaded = true; }
       }
     } catch(e){}
   },

@@ -1272,3 +1272,39 @@ original layout back.
    overlaps and fully on screen; RESET (editor and card) clears the inline
    styles and stores `on:false`; EXIT restores the settings screen with no
    leftover classes on `#hud` or `body`.
+
+## 2026-12-02, twenty-third pass (Buffy) — BUG SWEEP BEFORE PUSHING MAIN
+
+The HUD editor was feature-complete, so this pass worked the open list in
+`bugs.md` instead of adding anything, and fixed the concrete, verifiable items:
+
+1. **`stats` was not whitelisted** in `loadSettings()` — the single reason the
+   profile always read 0 battles / 0 victories / 0s played. Whitelisted and
+   sanitised (`battles`, `wins`, `kills`, `assists`, `damage`, `playSec`,
+   `createdAt`), with the catch fallback updated. `ownedStyles` / `ownedPaints`
+   are whitelisted for the same reason (the ownership mirrors were dropped).
+2. **One cache stamp per build.** `tools/bump-stamps.mjs --all` rewrites every
+   local js/css reference in `index.html` to one stamp; 54 were older than their
+   files and 8 were epoch numbers. The regex now also accepts the leading-slash
+   form (`'/js/login-gate.js?v=...'`), which the old one skipped silently. Run
+   it before every deploy.
+3. **No 404 on boot in production.** `api/maps/custom` is a route of the local
+   match server only; `js/map-voting.js` asks for it only on its default port
+   (18123), not on Cloudflare Pages or a plain static preview.
+4. **Shop backdrop**: `assets/shop/background.png` never existed and the
+   localStorage shop copy kept returning it. `saves/shop.json` is `null` now and
+   `SHOP_DATA._cleanBackdrop()` maps the known-missing default to "no backdrop".
+5. **Published backup removed**: `js/game.js.bak.console-applied` (703 KB, both
+   the root and `cf-dist` copies) is gone and `.bak` names are excluded from
+   `tools/build-offline-manifest.js`, so it cannot ride in the offline pack.
+6. **HUD editor**: the drag record now stores `pointerId` (the capture set in
+   `_beginDrag` was never released), and the dead `classList.add` in `open()` is
+   gone.
+
+Gates: `bump-stamps --check` (BOM, 53 non-ASCII, 89 stamps on 20261202),
+`health-check` (all pass), `deploy-gap-check` (285 files),
+`build-offline-manifest --check` (485 files, 106.6 MB), `node --check` on every
+edited script. In the browser: boot with no failed request, settings opens its
+five tabs, the HUD editor opens with all eight real widgets, a drag moves the
+map button, SAVE persists it, EXIT returns to settings, the card's RESET stores
+`on:false` and clears the inline styles, and profile stats survive a reload.

@@ -90,13 +90,13 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
-<link rel="stylesheet" href="css/style.css?v=20261202a">
-<link rel="stylesheet" href="css/ui-pro.css?v=20261127e">
-  <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261202c">
-  <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
-<link rel="stylesheet" href="css/results.css?v=20261121a">
-<link rel="stylesheet" href="css/login-gate.css?v=20261103b">
-<link rel="stylesheet" href="css/render-live-test.css?v=20261116a">
+<link rel="stylesheet" href="css/style.css?v=20261202d">
+<link rel="stylesheet" href="css/ui-pro.css?v=20261202c">
+  <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261202f">
+  <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261202c">
+<link rel="stylesheet" href="css/results.css?v=20261202c">
+<link rel="stylesheet" href="css/login-gate.css?v=20261202c">
+<link rel="stylesheet" href="css/render-live-test.css?v=20261202c">
 
 <!--
   BOOT ORDER. This runs before the stylesheet, so the very first paint is the
@@ -542,9 +542,14 @@
                    opens a real battlefield photo with the real battle buttons
                    on it, drag them anywhere and size each one, and no two can
                    ever share a hitbox. RESET puts the original back.
+           v0.84 = bug-fix pass: profile battles, victories, kills and play
+                   time survive a reload, owned style and paint mirrors stay
+                   put, every game file carries one build stamp so a returning
+                   browser cannot run half an old build, and the page no longer
+                   asks for a map listing that static hosting does not have.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.83</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.84</div>
 
     </div>
 
@@ -2780,7 +2785,7 @@
        panel the game used to pin over the bottom of the screen: one blurred
        overlay, a small spinner and one line of white bold black-outlined text,
        always dismissible. -->
-  <script src="js/crash-guard.js?v=20261130a"></script>
+  <script src="js/crash-guard.js?v=20261202c"></script>
 
   <!-- three.js bootstrap: expose THREE (with the addon classes the game
        expects on it) and then load the game scripts in their original order.
@@ -2939,88 +2944,88 @@
 
     // Game scripts, in exactly the order this page used to list them.
     const GAME_SCRIPTS = [
-      'js/toon.js?v=20261127a',
-      'js/xray.js?v=20261008p',
-      'js/config.js?v=20261202c',
-      'js/vfx.js?v=1787330007',
-      'js/fireball.js?v=20260929m',
-      'js/mortar-blast.js?v=20261006a',
-      'js/muzzle-pop.js?v=20261112b',
-      'js/spark-lines.js?v=20261104b',
-      'js/cartoon-fx.js?v=20261121a',
-      'js/shaders.js?v=1787330007',
-      'js/video-vfx.js?v=20260926b',
-      'js/decal.js?v=20261127d',
+      'js/toon.js?v=20261202c',
+      'js/xray.js?v=20261202c',
+      'js/config.js?v=20261202f',
+      'js/vfx.js?v=20261202c',
+      'js/fireball.js?v=20261202c',
+      'js/mortar-blast.js?v=20261202c',
+      'js/muzzle-pop.js?v=20261202c',
+      'js/spark-lines.js?v=20261202c',
+      'js/cartoon-fx.js?v=20261202c',
+      'js/shaders.js?v=20261202c',
+      'js/video-vfx.js?v=20261202c',
+      'js/decal.js?v=20261202c',
       
-      'js/obj_data.js?v=1787330007',
-      'js/models.js?v=20261125a',
+      'js/obj_data.js?v=20261202c',
+      'js/models.js?v=20261202c',
       /* The pre-battle picker's card art: real model renders drawn from the
          roster angle, cached as data URLs. Needs THREE and Models, so it
          sits right after models.js. game.js reads window.TankPick. */
-      'js/tank-pick.js?v=20261127a',
-      'js/water-shader.js?v=20260929a',
-      'js/water-tsl.js?v=20260926a',
-      'js/world.js?v=20261129a',
+      'js/tank-pick.js?v=20261202c',
+      'js/water-shader.js?v=20261202c',
+      'js/water-tsl.js?v=20261202c',
+      'js/world.js?v=20261202c',
       /* BEFORE tank.js: Tank._drawHp calls HPBarStyles.draw for the nameplate,
          and falls back to a plain solid bar if the module is not there yet. The
          style preview page loads this same file to render the five options. */
-      'js/hpbar-styles.js?v=20261119b',
+      'js/hpbar-styles.js?v=20261202c',
       /* Camera motion blur (Settings > Camera). Loaded before game.js so the
          frame loop can call it from the first battle of a fresh install; every
          call site is guarded, so a stale cache without it still plays. */
-      'js/motion-blur.js?v=20261119f',
-      'js/tank.js?v=20261127g',
-      'js/tank-sprays.js?v=20261121a',
+      'js/motion-blur.js?v=20261202c',
+      'js/tank.js?v=20261202c',
+      'js/tank-sprays.js?v=20261202c',
       /* Styles (cosmetics): tank.js calls TankStyles.apply once the model is
          on, so the module has to exist by the tank build — place it with the
          other cosmetic modules, before the menus that show it. */
-      'js/tank-styles.js?v=20261121c',
+      'js/tank-styles.js?v=20261202c',
       /* PAINTS: per-part paint over the hull or the turret, beside the whole-
          tank styles above. It must exist before tank.js builds a tank (the
          battle hook reads it) and before tank-menu.js renders the Paint tab. */
-      'js/tank-paints.js?v=20261113b',
-      'js/projectile.js?v=20261121b',
-      'js/bullet-trail.js?v=20260929a',
-      'js/input.js?v=20261202a',
-      'js/bot-nav.js?v=20261026f',
-      'js/bot.js?v=20261124b',
+      'js/tank-paints.js?v=20261202c',
+      'js/projectile.js?v=20261202c',
+      'js/bullet-trail.js?v=20261202c',
+      'js/input.js?v=20261202d',
+      'js/bot-nav.js?v=20261202c',
+      'js/bot.js?v=20261202c',
       /* net.js BEFORE matchmaking.js. matchmaking.js binds itself to Net's
          callbacks, and it used to be listed first, so at load time Net did not
          exist and the binding silently never happened. matchmaking.js also
          wires lazily on first use, so this ordering is belt and braces rather
          than the only thing holding it up. */
-      'js/session-guard.js?v=20261127a',
-    'js/roster-factory.js?v=20261003a',
+      'js/session-guard.js?v=20261202c',
+    'js/roster-factory.js?v=20261202c',
           /* rtc-net BEFORE net.js: net.js's tail block bridges Rtc's hooks at file scope. If it loads after net.js that 	ypeof Rtc !== 'undefined' is false forever and the direct-link layer stays dead — which is exactly how production shipped it. */
-      'js/rtc-net.js?v=20261020a',
-      'js/net.js?v=20261025c',
-      'js/net-cursors.js?v=20261003a',
-      'js/matchmaking.js?v=20261027b',
-      'js/nakama-net.js?v=1787330007',
-      'js/audio.js?v=20261127d',
-      'js/shopdata.js?v=20261127a',
-      'js/clan-default-layout.js?v=1787330007',
+      'js/rtc-net.js?v=20261202c',
+      'js/net.js?v=20261202c',
+      'js/net-cursors.js?v=20261202c',
+      'js/matchmaking.js?v=20261202c',
+      'js/nakama-net.js?v=20261202c',
+      'js/audio.js?v=20261202c',
+      'js/shopdata.js?v=20261202c',
+      'js/clan-default-layout.js?v=20261202c',
       /* Offline pack. Before menu.js because the Settings -> Other panel reads
          window.OfflinePack to draw its button and progress bar; without this
          file the row says "not available" and everything else is unchanged. */
-      'js/offline-pack.js?v=20261127a',
+      'js/offline-pack.js?v=20261202c',
       /* Mouse drag-to-scroll for every menu panel. UI-only and independent of
          every game module (it only reads the DOM), so it sits beside the menus
          that rely on it rather than in the gameplay block above. */
-      'js/drag-scroll.js?v=20261121b',
+      'js/drag-scroll.js?v=20261202c',
       /* Menu guides: the first-visit briefings for the side menus. Before
          menu.js because _postMenuShow asks it whether this screen has an
          unseen guide. */
-      'js/menu-guides.js?v=20261127b',
+      'js/menu-guides.js?v=20261202c',
       /* HUD LAYOUT (Settings > Controls). Before menu.js: the settings screen
          wires its two buttons while menu.js initialises. It only reads the
          battle HUD at open time, so load order matters no further than this. */
-      'js/hud-layout.js?v=20261202k',
-      'js/menu.js?v=20261202c',
-      'js/trophy-roadmap.js?v=20261101a',
+      'js/hud-layout.js?v=20261202n',
+      'js/menu.js?v=20261202f',
+      'js/trophy-roadmap.js?v=20261202c',
       /* Tank Research. After menu.js because it walks Menu._COLLECTIONS and
          after config.js/TANKS for the roster; it wires itself on boot. */
-      'js/research.js?v=20261127b',
+      'js/research.js?v=20261202c',
       /* INK + ICONS.
 
          ink-outline.js must exist before garage.js and game.js: both ask
@@ -3032,29 +3037,29 @@
          svg-icon.js is the runtime parser behind the HUD's ammo bullet, so the
          icon comes from assets/icons/bullet-frame.svg with every vector in it
          instead of a hand-copied path. */
-      'js/ink-outline.js?v=20261119a',
-      'js/svg-icon.js?v=20261117a',
+      'js/ink-outline.js?v=20261202c',
+      'js/svg-icon.js?v=20261202c',
       /* Vector nameplates: the plate above every tank as DOM boxes and real text
          instead of a 360x100 canvas sprite. game.js calls enable() when a match
          begins and sync() after every draw; without this file the canvas plate
          is used unchanged, so a stale cache only costs the old behaviour. */
-      'js/nameplate-dom.js?v=20261121a',
+      'js/nameplate-dom.js?v=20261202c',
       /* The garage: 6pm hangar, WoT-style orbit camera, fog volumes, bloom.
          assets/garage/TL_garage_6pm.glb is Draco + WebP; garage.js wires its
          own DRACOLoader (assets/draco/) so the loader cannot throw. */
-      'js/garage.js?v=20261127a',
-      'js/missions.js?v=20261127a',
+      'js/garage.js?v=20261202c',
+      'js/missions.js?v=20261202c',
       /* PROGRESSION 2.0 — per-tank XP/levels/tree/currencies. Must precede
          tank-menu.js because the reworked tank window reads window.Progression
          at render time. */
-      'js/upgrade-tree.js?v=20261127a',
-      'js/tank-menu.js?v=20261127e',
-      'js/menu-editor.js?v=1787330007',
-      'js/editor123.js?v=20261127e',
-      'js/tank-editor.js?v=20261127a',
-      'js/map-importer.js?v=20260908a',
-      'js/graphics-settings.js?v=20261120a',
-      'js/capture-circle.js?v=20261112a',
+      'js/upgrade-tree.js?v=20261202c',
+      'js/tank-menu.js?v=20261202c',
+      'js/menu-editor.js?v=20261202c',
+      'js/editor123.js?v=20261202c',
+      'js/tank-editor.js?v=20261202c',
+      'js/map-importer.js?v=20261202c',
+      'js/graphics-settings.js?v=20261202c',
+      'js/capture-circle.js?v=20261202c',
       /* Base Defend. Must load BEFORE game.js: the mode starter calls
          BaseDefend.init(), and every file here is a plain script tag with no
          module resolution, so load order is the only dependency ordering there
@@ -3064,49 +3069,49 @@
          module must exist BEFORE game.js, because startStealFlag() calls
          StealFlag.init() inside the GLB-load callback and plain script tags
          have no other dependency ordering to rely on. */
-      'js/steal-flag.js?v=20261121a',
-      'js/base-defend.js?v=20261027e',
-      'js/map-voting.js?v=20261127a',
-      'js/default-map.js?v=1787330007',
-      'js/gladiator-map.js?v=1787330007',
-      'js/boot-watchdog.js?v=20261127a',
-      'js/bruno-explosion.js?v=20261102a',
-      'js/fog.js?v=20261126a',
+      'js/steal-flag.js?v=20261202c',
+      'js/base-defend.js?v=20261202c',
+      'js/map-voting.js?v=20261202c',
+      'js/default-map.js?v=20261202c',
+      'js/gladiator-map.js?v=20261202c',
+      'js/boot-watchdog.js?v=20261202c',
+      'js/bruno-explosion.js?v=20261202c',
+      'js/fog.js?v=20261202c',
       /* The autoreloader magazine HUD (SVG ring) that replaces the canvas
          reload indicator on magazine tanks. Before game.js because
          Game._updateHUD calls window.AutoReloadHud.update() every frame and
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
-      'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261202c',
+      'js/autoreload-hud.js?v=20261202c',
+      'js/game.js?v=20261202f',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
-      'js/tutorial.js?v=20261118a',
-      'js/results.js?v=20261127a',
-      'js/auth.js?v=20261127b',
-      '/js/login-gate.js?v=20261127a',
+      'js/tutorial.js?v=20261202c',
+      'js/results.js?v=20261202c',
+      'js/auth.js?v=20261202c',
+      '/js/login-gate.js?v=20261202b',
       /* Real-money store. After auth.js because the return trip calls into Auth,
          and before menu.js because the store render asks it for the table. */
-      'js/payments.js?v=20261012a',
-      'js/platoon.js?v=20261104b',
-      'js/sandbox-room.js?v=20261007a',
+      'js/payments.js?v=20261202c',
+      'js/platoon.js?v=20261202c',
+      'js/sandbox-room.js?v=20261202c',
       /* The Tab+P command panel. Loaded LAST on purpose: it registers a capture
          keydown listener and calls into Game (for the skip, the perf overlay and
          the scoreboard), so it needs Game to already exist. Nothing depends on
          it, so a failure here costs the panel and nothing else. */
-      'js/dev-commands.js?v=20261011c',
+      'js/dev-commands.js?v=20261202c',
       /* PROTOTYPE PARK + PHYSICS TUNER. After game.js because the park drops
          colliders into the running physics world and the tuner edits live
          tanks; both only do anything once typed/opened. */
       /* ONE DRAW CALL FOR EVERY TANK'S TREAD MARKS. Before tank.js uses it at
          runtime (Tank._updateTrails asks window.TrackTrails), and after
          three.js, which it needs only when the first mark is stamped. */
-      'js/track-trails.js?v=20261123a',
-      'js/physics-tuner.js?v=20261123a',
-      'js/prototype-park.js?v=20261124a',
+      'js/track-trails.js?v=20261202c',
+      'js/physics-tuner.js?v=20261202c',
+      'js/prototype-park.js?v=20261202c',
       /* Live render test window (Settings -> Other). Needs three.js + Models
          + Menu, all of which are defined by the time the load list finishes. */
-      'js/render-live-test.js?v=20261116a'
+      'js/render-live-test.js?v=20261202c'
     ];
 
     const loadScript = (src) => new Promise((resolve, reject) => {

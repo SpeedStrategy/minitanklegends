@@ -1912,6 +1912,13 @@ function loadSettings(){
       // Sprays: which ones you own, and which single one is currently on a tank.
       ownedSprays:  Array.isArray(s.ownedSprays) ? s.ownedSprays.slice() : [],
       equippedSpray: s.equippedSpray || null,
+      /* The style and paint mirrors (tank-styles.js / tank-paints.js write
+         these next to their own stores, and the comments there promise that
+         "either copy counts"). They were missing from this literal, so every
+         loadSettings() round trip dropped them and only the per-feature
+         store kept the purchase. Listed here so the mirror is real. */
+      ownedStyles: Array.isArray(s.ownedStyles) ? s.ownedStyles.filter(id => typeof id === 'string') : [],
+      ownedPaints: Array.isArray(s.ownedPaints) ? s.ownedPaints.filter(id => typeof id === 'string') : [],
       /* Trophies: which ones you have earned, and which one is your avatar.
 
          These have to be listed HERE, in the whitelist. loadSettings rebuilds the
@@ -1973,6 +1980,20 @@ function loadSettings(){
          silently dropped on every round trip. Without these three lines the
          research path would forget every unlocked tank the first time anything
          else saved settings, which is instantly. */
+      /* PROFILE STATISTICS (Menu.bumpStat, the play-time ticker, the profile
+         card). Missing from this literal they were dropped by every round trip,
+         so the profile always read 0 battles / 0 victories / 0s played and
+         "Account created" fell back to today. Sanitised field by field: the
+         value comes out of localStorage and must never poison the counters. */
+      stats: (s.stats && typeof s.stats === 'object' && !Array.isArray(s.stats)) ? {
+        battles:   Math.max(0, Number(s.stats.battles)   || 0),
+        wins:      Math.max(0, Number(s.stats.wins)      || 0),
+        kills:     Math.max(0, Number(s.stats.kills)     || 0),
+        assists:   Math.max(0, Number(s.stats.assists)   || 0),
+        damage:    Math.max(0, Number(s.stats.damage)    || 0),
+        playSec:   Math.max(0, Number(s.stats.playSec)   || 0),
+        createdAt: (typeof s.stats.createdAt === 'number' && isFinite(s.stats.createdAt)) ? s.stats.createdAt : 0
+      } : {},
       researchXP:      (typeof s.researchXP === 'number' && isFinite(s.researchXP)) ? Math.max(0, s.researchXP) : 0,
       researchClaimed: (s.researchClaimed && typeof s.researchClaimed === 'object' && !Array.isArray(s.researchClaimed)) ? s.researchClaimed : {},
       researchChoice:  (s.researchChoice && typeof s.researchChoice === 'object' && !Array.isArray(s.researchChoice)) ? s.researchChoice : {},
@@ -1989,7 +2010,7 @@ function loadSettings(){
             clanWeekWins:0, clanWeekWinsBonus:false, clanWeekLoginXP:0, clanLastLoginDay:0, tlPlus:false,
             screenShake:100, muzzleFx:true, showFps:false, invertCamRot:false, cameraMode:'dynamic', cameraMouseRotate:false, cameraSensitivity:100,
             camTwoMode:true, cameraStage:2, camPitchIdx:CONFIG.CAM_PITCH_DEFAULT_IDX, camPitchV2:true, zoomMode:'distance',
-            researchXP:0, researchClaimed:{}, researchChoice:{},
+            researchXP:0, researchClaimed:{}, researchChoice:{}, stats:{}, ownedStyles:[], ownedPaints:[],
             trophyOwnedIds:[], equippedTrophyId:null, trophyCount:0, winBoxes:null, brawlCamV1:false, camFollowHull:false, camFollowTurret:true,
             motionBlur:'off', motionBlurLine:'thin'};
   }

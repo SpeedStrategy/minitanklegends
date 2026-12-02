@@ -66,6 +66,7 @@ function nextStamp(previous) {
 
 const args = process.argv.slice(2);
 const checkOnly = args.includes('--check');
+const allMode = args.includes('--all');
 const files = args.filter(a => !a.startsWith('--'));
 
 const raw = readFileSync(INDEX, 'utf8');
@@ -80,6 +81,31 @@ if (!hasBom) problems.push('index.html has no UTF-8 BOM (it must keep one)');
 
 let out = raw;
 const changed = [];
+
+/* --all: stamp every local js/ and css/ reference with the build stamp.
+
+   Bumping only the files a pass touched is what produced the mixed-build bug:
+   54 references were older than their file, so a returning browser kept the
+   old bytes of a file the deploy had fixed. One build (the build you deploy)
+   applies to every file, so every URL changes together. Epoch stamps written
+   by older tooling are converted too - they are still just cache keys. */
+if (allMode) {
+  const byFile = new Map();
+  out = out.replace(
+    /(^|['"\s(])(\/?)((?:js|css)\/[A-Za-z0-9._\/-]*[A-Za-z0-9_-])\?v=(\d{8}[a-z]|\d{10})/g,
+    (whole, pre, slash, f, prev) => {
+      if (!existsSync(join(ROOT, f))) {
+        problems.push(`${f}: referenced in index.html but missing on disk`);
+        return whole;
+      }
+      if (!byFile.has(f)) {
+        const next = nextStamp(/^\d{8}[a-z]$/.test(prev) ? prev : null);
+        byFile.set(f, next);
+        changed.push(`${f}: ${prev} -> ${next}`);
+      }
+      return `${pre}${slash}${f}?v=${byFile.get(f)}`;
+    });
+}
 
 if (files.length) {
   for (const f of files) {

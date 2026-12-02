@@ -17,5 +17,5 @@
     {"reward":"rare_crate","amount":1,"price":500,"currency":"coins","priority":3,"stock":1}
   ],
   "sections": ["main","offers","bank","bundles","keys","tlplus"],
-  "backdrop": "assets/shop/background.png"
+  "backdrop": null
 }

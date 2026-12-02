@@ -217,6 +217,12 @@ const MapVoting = (() => {
      the fetch 404s and the game runs the built-in roster exactly as before.
      A silent skip, never an error. */
   const CUSTOM_URL = 'api/maps/custom';
+  /* The folder listing is a LOCAL SERVER route (server/mpserver.js, default
+     port 18123). Cloudflare Pages has no such endpoint, so calling it there
+     logged a 404 in every player's console on every page load -- and so did a
+     plain static preview of the tree. Only ask the server that actually has
+     the route; everything else keeps the built-in roster. */
+  const CUSTOM_LISTING = (typeof location !== 'undefined') && location.port === '18123';
   let _customSig = '';        /* last list we applied — repaint only on change */
 
   function _referer(){ return 'assets/maps/custom/'; }
@@ -252,6 +258,7 @@ const MapVoting = (() => {
      from boot and re-called every time a vote screen opens — when a file name
      showed up mid-session it lands on the cards that round. */
   async function refreshCustomMaps(){
+    if(!CUSTOM_LISTING) return false;
     let list = null;
     try {
       const r = await fetch(CUSTOM_URL, { cache: 'no-store' });
