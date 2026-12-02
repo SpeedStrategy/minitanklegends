@@ -1134,3 +1134,276 @@
   box-shadow:none;
   opacity:0;
 }
+/* ============================================================
+   HUD LAYOUT EDITOR 1.0  (Settings > Controls > HUD LAYOUT)
+
+   Two fixed layers and the real #hud between them:
+
+     #hud-editor-bg    100   the battlefield picture
+     #hud (editing)    200   the battle's own widgets, nothing else
+     #hud-editor-bar   300   the toolbar
+
+   Everything here is scoped to body.hud-editing or to the editor's own ids, so
+   a battle never sees any of it. The widgets themselves keep their battle CSS:
+   the editor only writes inline left/top/transform (js/hud-layout.js), which is
+   also exactly what a saved layout writes in a battle.
+   ============================================================ */
+
+/* ---------- the settings card ---------- */
+#card-hud-layout .hud-lay-actions{
+  display:flex;
+  flex-wrap:wrap;
+  gap:10px;
+  margin-top:12px;
+}
+.hud-lay-btn{
+  appearance:none;
+  border:2px solid #0b0c0e;
+  border-radius:12px;
+  padding:11px 18px;
+  font:inherit;
+  font-weight:800;
+  font-size:12px;
+  letter-spacing:.09em;
+  color:#12151a;
+  background:#e9edf2;
+  box-shadow:0 3px 0 #0b0c0e;
+  cursor:pointer;
+  transition:transform .08s ease, box-shadow .08s ease, background .12s ease;
+}
+.hud-lay-btn:hover{ background:#f4f7fa; }
+.hud-lay-btn:active{ transform:translateY(3px); box-shadow:0 0 0 #0b0c0e; }
+.hud-lay-btn.hud-lay-open{
+  color:#1a1405;
+  background:linear-gradient(180deg,#ffd45e,#f3b528);
+}
+.hud-lay-btn.hud-lay-open:hover{ background:linear-gradient(180deg,#ffe181,#f7c243); }
+.hud-lay-state{
+  margin-top:11px;
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  padding:5px 12px;
+  border-radius:999px;
+  border:2px solid #0b0c0e;
+  background:#2a2f36;
+  color:#aab3bd;
+  font-size:11px;
+  font-weight:800;
+  letter-spacing:.07em;
+}
+.hud-lay-state.is-custom{
+  color:#1a1405;
+  background:linear-gradient(180deg,#ffd45e,#f0b725);
+}
+
+/* ---------- the battlefield ---------- */
+body.hud-editing{ overflow:hidden !important; }
+body.hud-editing #mobile-back-btn,
+body.hud-editing #auth-overlay{ display:none !important; }
+
+#hud-editor-bg{
+  position:fixed;
+  inset:0;
+  z-index:100;
+  background:#171a1f url("../assets/ui/hud-layout-bg.webp") center center / cover no-repeat;
+}
+#hud-editor-bg::after{
+  content:"";
+  position:absolute;
+  inset:0;
+  background:
+    radial-gradient(ellipse at 50% 46%, rgba(0,0,0,0) 38%, rgba(0,0,0,.42) 100%),
+    repeating-linear-gradient(0deg, rgba(255,255,255,.032) 0 1px, rgba(0,0,0,0) 1px 64px),
+    repeating-linear-gradient(90deg, rgba(255,255,255,.032) 0 1px, rgba(0,0,0,0) 1px 64px);
+  pointer-events:none;
+}
+
+/* ---------- the battle HUD, on top of the picture ---------- */
+#hud.hud-editing{
+  display:block !important;
+  position:fixed;
+  inset:0;
+  z-index:200;
+  pointer-events:none;
+}
+#hud.hud-editing > *:not(.hud-ed-item){
+  visibility:hidden !important;
+  pointer-events:none !important;
+}
+#hud.hud-editing > .hud-ed-item{
+  visibility:visible !important;
+  pointer-events:auto !important;
+  touch-action:none;
+  cursor:grab;
+  user-select:none;
+  -webkit-user-select:none;
+  filter:drop-shadow(0 6px 10px rgba(0,0,0,.45));
+  transition:outline-color .1s ease;
+  outline:2px dashed rgba(255,255,255,.34);
+  outline-offset:6px;
+  border-radius:8px;
+}
+#hud.hud-editing > .hud-ed-item::after{
+  content:"";
+  position:absolute;
+  inset:-10px;
+  border-radius:12px;
+  border:2px solid rgba(0,0,0,0);
+}
+#hud.hud-editing > .hud-ed-item.hud-ed-sel{
+  outline:3px dashed #ffd45e;
+  outline-offset:6px;
+  cursor:grabbing;
+  filter:drop-shadow(0 0 10px rgba(255,212,94,.55)) drop-shadow(0 6px 10px rgba(0,0,0,.45));
+}
+#hud.hud-editing > .hud-ed-item.hud-ed-drag{ opacity:.96; }
+
+/* The super/gear wraps are display:none until the tank has them; the editor
+   shows every widget so it can be placed before that tank is ever played. */
+#hud.hud-editing > #super-wrap:not(.hidden),
+#hud.hud-editing > #gear-wrap:not(.hidden){ display:block !important; }
+#hud.hud-editing > #score-strip,
+#hud.hud-editing > #cash-indicator{ opacity:1 !important; }
+
+/* ---------- the toolbar ---------- */
+#hud-editor-bar{
+  position:fixed;
+  left:50%;
+  top:14px;
+  transform:translateX(-50%);
+  z-index:300;
+  width:min(560px, calc(100vw - 24px));
+  padding:11px 13px 12px;
+  border:3px solid #0b0c0e;
+  border-radius:16px;
+  background:linear-gradient(180deg,#31373f,#23282e);
+  box-shadow:0 5px 0 #0b0c0e, 0 14px 30px rgba(0,0,0,.55);
+  color:#eef3f8;
+  font-family:inherit;
+  user-select:none;
+  -webkit-user-select:none;
+}
+.hud-ed-row{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.hud-ed-row2{ margin-top:9px; }
+.hud-ed-title{
+  font-size:11px;
+  font-weight:900;
+  letter-spacing:.16em;
+  color:#ffd45e;
+  padding:4px 9px;
+  border-radius:7px;
+  background:rgba(0,0,0,.34);
+  border:2px solid #0b0c0e;
+}
+.hud-ed-picked{
+  font-size:12px;
+  font-weight:800;
+  letter-spacing:.06em;
+  color:#cfd7e0;
+  padding:4px 9px;
+  border-radius:7px;
+  background:rgba(255,255,255,.06);
+  border:2px solid rgba(0,0,0,.5);
+  min-width:96px;
+}
+.hud-ed-scale{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex:1 1 190px;
+  min-width:150px;
+}
+.hud-ed-scale > span{
+  font-size:10px;
+  font-weight:900;
+  letter-spacing:.12em;
+  color:#9aa7b4;
+}
+.hud-ed-scale > b{
+  font-size:11px;
+  font-weight:900;
+  color:#ffd45e;
+  min-width:42px;
+  text-align:right;
+}
+#hud-ed-range{
+  flex:1;
+  appearance:none;
+  height:8px;
+  border-radius:6px;
+  border:2px solid #0b0c0e;
+  background:linear-gradient(90deg,#4a5561,#6b7785);
+  outline:none;
+}
+#hud-ed-range:disabled{ opacity:.45; }
+#hud-ed-range::-webkit-slider-thumb{
+  appearance:none;
+  width:22px;
+  height:22px;
+  border-radius:50%;
+  border:2px solid #0b0c0e;
+  background:linear-gradient(180deg,#ffe081,#f0b725);
+  box-shadow:0 2px 0 #0b0c0e;
+  cursor:pointer;
+}
+#hud-ed-range::-moz-range-thumb{
+  width:20px;
+  height:20px;
+  border-radius:50%;
+  border:2px solid #0b0c0e;
+  background:linear-gradient(180deg,#ffe081,#f0b725);
+  cursor:pointer;
+}
+.hud-ed-btn{
+  appearance:none;
+  border:2px solid #0b0c0e;
+  border-radius:10px;
+  padding:9px 13px;
+  font:inherit;
+  font-size:11px;
+  font-weight:900;
+  letter-spacing:.1em;
+  color:#12151a;
+  background:#e9edf2;
+  box-shadow:0 3px 0 #0b0c0e;
+  cursor:pointer;
+}
+.hud-ed-btn:active{ transform:translateY(3px); box-shadow:0 0 0 #0b0c0e; }
+.hud-ed-btn.hud-ed-save{ background:linear-gradient(180deg,#7ce08c,#48b45c); }
+.hud-ed-btn.hud-ed-reset{ background:linear-gradient(180deg,#f6cf7a,#dda63a); }
+.hud-ed-btn.hud-ed-exit{ background:#c9d2db; }
+.hud-ed-hint{
+  margin-top:8px;
+  font-size:10px;
+  font-weight:700;
+  letter-spacing:.06em;
+  color:#a9b4bf;
+}
+
+/* A phone: the bar folds into two tight rows and never covers the top corners
+   where the map/menu buttons live - it is one row shorter than the widgets. */
+@media (max-width:640px){
+  #hud-editor-bar{
+    top:auto;
+    bottom:10px;
+    width:calc(100vw - 16px);
+    padding:9px 10px 10px;
+    border-radius:14px;
+  }
+  .hud-ed-row{ gap:7px; }
+  .hud-ed-row2{ margin-top:7px; }
+  .hud-ed-title{ font-size:10px; letter-spacing:.12em; padding:3px 7px; }
+  .hud-ed-picked{ font-size:11px; padding:3px 7px; min-width:80px; }
+  .hud-ed-btn{ padding:8px 10px; font-size:10px; }
+  .hud-ed-hint{ display:none; }
+}
+@media (max-height:430px){
+  #hud-editor-bar{ top:6px; bottom:auto; padding:7px 9px; }
+  .hud-ed-hint{ display:none; }
+}

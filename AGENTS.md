@@ -1190,3 +1190,85 @@ every your created style to support color changing".
    `--sk-col`; a colour change repainted the stick and its tile live; after a
    reload `tankparty_settings` held the chosen pair and the right tiles were
    active. Version v0.73.
+---
+
+## 2026-12-02, twenty-second pass (Buffy) — CUSTOM HUD LAYOUT + BATTLEFIELD CAPTURE
+
+Owner request: in Settings > Controls add an option where you "see the live
+battlefield" and move the UI buttons to build your own layout, with a size
+control that has limits, hitboxes that can never stack, save-and-use, working on
+PC and phone, a battlefield picture taken automatically by pointing a camera at
+a bot and keeping the cleanest frame (UI hidden), and a button that puts the
+original layout back.
+
+1. **`js/hud-layout.js` (NEW)** — the whole feature. A registry of the eight
+   widgets a battle actually draws:
+   `#minimap-btn, #menu-btn, #speed-readout, #hp-wrap, #score-strip,
+   #cash-indicator, #super-wrap, #gear-wrap`. Nothing is invented and nothing is
+   cloned: **the editor shows the real elements** by putting `#hud` on top of the
+   backdrop (`#hud.hud-editing`) and hiding every other child with `visibility`.
+   There is therefore only one set of buttons and the editor cannot drift from
+   the battle.
+2. **Saved shape** (`settings.hudLayout`): `{v:1, on, items:{key:{x,y,s}}}`
+   where x/y is the widget's CENTRE as a fraction of the viewport and s its
+   scale. `on:false` (or no items) leaves the responsive CSS alone, which is what
+   every player who never opens the editor keeps. `sanitizeHudLayout()` in
+   `js/config.js` is the only gate from localStorage to the battle: unknown keys
+   dropped, coordinates clamped to 0..1, scale clamped to **0.7..1.4**; the same
+   defaults were added to the catch fallback. Applied by
+   `Game.applySettings` (`try { HudLayout.apply(s) }`) as inline
+   `left/top/right/bottom/transform` with `!important` — the phone rules for
+   super/gear set those with `!important` too, and only an inline `!important`
+   beats them.
+3. **THE HUD IS display:none UNTIL A BATTLE STARTS** — the trap of this pass.
+   Every rect measures 0x0 then, so a fit/clamp pass dragged every widget to
+   (0,0) (one build really did park Super in the corner). `apply()` now skips
+   measurement-dependent fitting when a box is 0x0, and a one-shot
+   MutationObserver on `#hud`'s class re-applies the layout the moment the HUD is
+   shown (this is also why a programmatic battle start, which never calls
+   `applySettings`, still gets the layout). Keep both guards.
+4. **No stacking, three layers of it**: dragging refuses a position that does
+   not clear every other widget by 4px (snap back to the last legal spot);
+   scaling refuses a size that would collide ("Too big for that spot - move it
+   first"); and opening/applying a layout runs a fit pass — small axis steps
+   first, then a nearest-first sweep of the whole screen — so a layout saved on
+   a phone cannot land as a pile on a desktop. Widgets are also kept fully
+   on screen (the toolbar counts as an obstacle, or the bottom row would be
+   unreachable behind it on a narrow window).
+5. **Editor chrome** lives in `css/ui-pro-settings-cartoon.css`
+   ("HUD LAYOUT EDITOR 1.0"): `#hud-editor-bg` 100, `#hud` 200,
+   `#hud-editor-bar` 300, hatched battlefield with a vignette, cartoon toolbar
+   with the selected widget's name, a 70..140% slider and RESET / SAVE / EXIT.
+   Bar is top-centre on desktop and a bottom sheet under 640px. The entry points
+   are the two buttons on the new `#card-hud-layout` in the CONTROLS panel
+   (`#btn-hud-editor`, `#btn-hud-reset`), wired in `js/menu.js` with
+   `Menu._renderHudLayoutCard()` printing "Original layout" or "Custom layout:
+   N buttons placed".
+6. **RESET means original**: the editor's RESET returns every widget to the
+   positions measured from the battle's own CSS on that device (fitted if one
+   was half off-screen) and saving then stores `on:false`, so the battle goes
+   back to plain responsive CSS — not to a "custom" copy of the defaults. The
+   card's RESET does the same from outside the editor.
+7. **The battlefield picture** — `tools/hud-backdrop-capture.mjs` starts a bot
+   battle on a real roster map, flies a private camera (its own renderer, so the
+   DOM HUD cannot appear) across the map from outside each bot toward the map
+   centre, and keeps the first frame that passes: the bot in frame, no wall
+   within 18 units of the lens, no wall between camera and bot, mid brightness
+   and real contrast. For the shot it sets the sky pale blue and drops the fog
+   (the void past a map edge renders black under the game's top-down camera) and
+   hides the x-ray shell, the damage ghost and the world-space sprites/lines, so
+   no hull is drawn as a ghost. Writes `assets/ui/hud-layout-bg.webp`
+   (1600x900). It prints the snippet AND serves it at
+   `GET http://127.0.0.1:8793/snippet`, so the page can run it with
+   `eval(await (await fetch(...)).text())`. MapVoting is a **bare global**, not
+   `window.MapVoting` — reading `window.MapVoting` silently skipped the map and
+   rendered the grey test platform.
+8. Verified in the browser at 1280x800 and 430x844: the editor opens with zero
+   overlaps and nothing off-screen from a deliberately piled 8-widget layout;
+   dragging one widget onto another is refused; a touch-style drag moves a
+   widget; scale clamps to 140% and refuses a colliding size; SAVE persists
+   (`tankparty_settings.hudLayout`), the card shows the custom state, and a
+   reload keeps it; a battle then draws every widget at its saved spot with no
+   overlaps and fully on screen; RESET (editor and card) clears the inline
+   styles and stores `on:false`; EXIT restores the settings screen with no
+   leftover classes on `#hud` or `body`.

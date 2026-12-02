@@ -92,7 +92,7 @@
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fredoka:wght@500;600;700&family=Lilita+One&family=Nunito:wght@700;800;900&display=swap">
 <link rel="stylesheet" href="css/style.css?v=20261202a">
 <link rel="stylesheet" href="css/ui-pro.css?v=20261127e">
-  <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261202a">
+  <link rel="stylesheet" href="css/ui-pro-settings-cartoon.css?v=20261202c">
   <link rel="stylesheet" href="css/ui-pro-picker.css?v=20261121f">
 <link rel="stylesheet" href="css/results.css?v=20261121a">
 <link rel="stylesheet" href="css/login-gate.css?v=20261103b">
@@ -538,9 +538,13 @@
                    COMBAT, CAMERA, GRAPHICS, OTHER) on the cartoon slate, and
                    COMBAT is new: five joystick skins you pick and colour
                    separately for driving and for shooting.
+           v0.83 = the battle HUD is yours to arrange: Controls > HUD LAYOUT
+                   opens a real battlefield photo with the real battle buttons
+                   on it, drag them anywhere and size each one, and no two can
+                   ever share a hitbox. RESET puts the original back.
            This is the one place to edit; nothing else in the project prints a
            version, and no JS reads or rewrites it. -->
-      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.73</div>
+      <div class="main-menu-version" id="main-menu-version" aria-label="Game version">v0.83</div>
 
     </div>
 
@@ -1180,6 +1184,24 @@
                 <h3 class="set-card-title">KEY BINDS</h3>
                 <p class="set-card-sub">Click a key, then press the one you want. These are the desktop controls.</p>
                 <div id="bind-list"></div>
+              </section>
+
+              <!-- HUD LAYOUT
+
+                   Opens a battlefield picture with the REAL battle buttons on
+                   it (js/hud-layout.js puts #hud on top of the backdrop), so
+                   what you arrange here is exactly what a battle shows. It
+                   works with a mouse and with a thumb, and the two buttons
+                   below are the only entry points: none of this is drawn
+                   anywhere else in the game. -->
+              <section class="set-card set-card-wide" id="card-hud-layout">
+                <h3 class="set-card-title">HUD LAYOUT</h3>
+                <p class="set-card-sub">Open a battlefield and drag the battle buttons where you want them. Two buttons can never share the same hitbox, and each one has its own size.</p>
+                <div class="hud-lay-actions">
+                  <button class="hud-lay-btn hud-lay-open" id="btn-hud-editor" type="button">OPEN HUD EDITOR</button>
+                  <button class="hud-lay-btn hud-lay-reset" id="btn-hud-reset" type="button">RESET TO ORIGINAL</button>
+                </div>
+                <div class="hud-lay-state" id="hud-layout-state">Original layout</div>
               </section>
 
             </div>
@@ -2919,7 +2941,7 @@
     const GAME_SCRIPTS = [
       'js/toon.js?v=20261127a',
       'js/xray.js?v=20261008p',
-      'js/config.js?v=20261202a',
+      'js/config.js?v=20261202c',
       'js/vfx.js?v=1787330007',
       'js/fireball.js?v=20260929m',
       'js/mortar-blast.js?v=20261006a',
@@ -2990,7 +3012,11 @@
          menu.js because _postMenuShow asks it whether this screen has an
          unseen guide. */
       'js/menu-guides.js?v=20261127b',
-      'js/menu.js?v=20261202a',
+      /* HUD LAYOUT (Settings > Controls). Before menu.js: the settings screen
+         wires its two buttons while menu.js initialises. It only reads the
+         battle HUD at open time, so load order matters no further than this. */
+      'js/hud-layout.js?v=20261202k',
+      'js/menu.js?v=20261202c',
       'js/trophy-roadmap.js?v=20261101a',
       /* Tank Research. After menu.js because it walks Menu._COLLECTIONS and
          after config.js/TANKS for the roster; it wires itself on boot. */
@@ -3052,7 +3078,7 @@
          falls back to the canvas when the module is missing, so a stale
          cached copy only costs the old indicator. */
       'js/autoreload-hud.js?v=20261119a',
-      'js/game.js?v=20261202a',
+      'js/game.js?v=20261202c',
       /* The Testgrounds lesson. After game.js: it reads the arena the mode
          builds, and every entry point into it runs long after load. */
       'js/tutorial.js?v=20261118a',

@@ -899,6 +899,7 @@ const Menu = {
       /* The panels are rendered once at boot, before this screen is ever shown;
          decorating here means the first look is already the card grid. */
       this._decorateSettings();
+      this._renderHudLayoutCard();
     }
     if(id === 'menu-store'){
       this._renderShop();
@@ -1733,6 +1734,19 @@ const Menu = {
     if(btnSaveExit) btnSaveExit.onclick = ()=>{
       saveSettings(this.settings);
       this.show('menu-main');
+    };
+    /* HUD LAYOUT (Settings > Controls). The editor lives in js/hud-layout.js
+       and owns its own screen; this is only the door and the way back. */
+    const btnHudEdit = document.getElementById('btn-hud-editor');
+    if(btnHudEdit) btnHudEdit.onclick = ()=>{
+      if(!window.HudLayout){ this.toast('HUD editor unavailable'); return; }
+      saveSettings(this.settings);
+      HudLayout.open();
+    };
+    const btnHudReset = document.getElementById('btn-hud-reset');
+    if(btnHudReset) btnHudReset.onclick = ()=>{
+      if(window.HudLayout) HudLayout.resetSaved();
+      else { this.settings.hudLayout = {v:1, on:false, items:{}}; saveSettings(this.settings); }
     };
 
     // Preview back button
@@ -3480,6 +3494,19 @@ const Menu = {
      themselves on every pick). Moving nodes into cards keeps their handlers
      attached — nothing is cloned.
      ========================================================================= */
+
+  /* The one line under the HUD LAYOUT card: which layout the battle is using.
+     Rewritten by js/hud-layout.js after a save or a reset. */
+  _renderHudLayoutCard(){
+    const el = document.getElementById('hud-layout-state');
+    if(!el) return;
+    let text = 'Original layout';
+    try {
+      text = window.HudLayout ? HudLayout.describe(this.settings) : text;
+    } catch(e){}
+    el.textContent = text;
+    el.classList.toggle('is-custom', /^Custom/.test(text));
+  },
 
   _settingsIconSVG(key){
     const P = 'fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"';

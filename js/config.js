@@ -1729,6 +1729,36 @@ function generatePlayerName(){
 }
 window.generatePlayerName = generatePlayerName;
 
+/* THE CUSTOM HUD LAYOUT (Settings > Controls > HUD LAYOUT).
+
+   "on" is the decision, "items" the coordinates: every value is the widget's
+   CENTRE as a fraction of the viewport, plus a scale. This sanitizer is the
+   only gate between localStorage and the battle, so a stale, hand-edited or
+   half-written entry must land on a layout the editor could have produced:
+   unknown keys are dropped, coordinates are clamped into the screen, and the
+   scale is held to the editor's own limits (70%..140%) - a saved 800% button
+   would otherwise cover the whole screen with one hitbox. */
+function sanitizeHudLayout(raw){
+  var out = { v:1, on:false, items:{} };
+  if(!raw || typeof raw !== 'object') return out;
+  var keys = ['minimap','menu','speed','hp','score','cash','super','gear'];
+  var items = (raw.items && typeof raw.items === 'object') ? raw.items : {};
+  var clamp = function(v, lo, hi){ return v < lo ? lo : (v > hi ? hi : v); };
+  for(var i = 0; i < keys.length; i++){
+    var k = keys[i], it = items[k];
+    if(!it || typeof it !== 'object') continue;
+    if(typeof it.x !== 'number' || !isFinite(it.x)) continue;
+    if(typeof it.y !== 'number' || !isFinite(it.y)) continue;
+    out.items[k] = {
+      x: clamp(it.x, 0, 1),
+      y: clamp(it.y, 0, 1),
+      s: clamp(typeof it.s === 'number' && isFinite(it.s) ? it.s : 1, 0.7, 1.4)
+    };
+  }
+  out.on = !!raw.on && Object.keys(out.items).length > 0;
+  return out;
+}
+
 function loadSettings(){
   ensureStarterBoxes();
   const defaults = () => Object.fromEntries(Object.keys(DEFAULT_BINDS).map(k=>[k,DEFAULT_BINDS[k].key]));
@@ -1826,6 +1856,10 @@ function loadSettings(){
       stickAimSkin:    (['crosshair','pad','ring','octagon','dual'].includes(s.stickAimSkin)) ? s.stickAimSkin : 'crosshair',
       stickDriveColor: /^#[0-9a-f]{6}$/i.test(s.stickDriveColor || '') ? s.stickDriveColor : '#5ed36a',
       stickAimColor:   /^#[0-9a-f]{6}$/i.test(s.stickAimColor || '') ? s.stickAimColor : '#f7cf3d',
+      /* Where the battle buttons sit (Settings > Controls > HUD LAYOUT).
+         `on:false` means the game's own responsive layout, which is what every
+         player who never opens the editor keeps. */
+      hudLayout: sanitizeHudLayout(s.hudLayout),
       /* See-through the occluded part of a tank, in white stripes.
          `xrayStyle` is allow-listed rather than passed through: it is baked
          into the material as a compile-time branch, so a stale or hand-edited
@@ -1947,6 +1981,7 @@ function loadSettings(){
     return {binds:defaults(), selectedTank:'coolbuddy', playerName:generatePlayerName(), playerClan:'', cash:0, coins:0, gold:0,
             aimLineOpacity:CONFIG.AIM_LINE_OPACITY, aimLineColor:CONFIG.AIM_LINE_COLOR, aimLineDesign:'default', aimLineStyle:'fade',
             stickDriveSkin:'dual', stickAimSkin:'crosshair', stickDriveColor:'#5ed36a', stickAimColor:'#f7cf3d',
+            hudLayout:{v:1, on:false, items:{}},
             viewRangeOpacity:CONFIG.VIEW_RANGE_OPACITY, viewRangeColor:CONFIG.VIEW_RANGE_COLOR,
             viewRangeWidth:CONFIG.VIEW_RANGE_WIDTH, graphicsQuality:'default', camRotation:0, camMode:'arrows', pinchZoom:true, ricochetIndicator:true,
             xrayEnabled:true, xrayStyle:'stripes', xrayOpacity:0.22, xrayColor:'#ffffff', xrayScope:'all',
